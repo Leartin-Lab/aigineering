@@ -9,62 +9,20 @@ from aigineering.plugins.handoff import (
     project_task_handoffs,
 )
 from aigineering.protocol.immutability import deep_thaw
-
-_PLUGIN_ID = "task.handoff.operator.v1"
-_CAPABILITIES = (
-    "contract.cancel",
-    "contract.publish",
-    "task.block",
-    "task.handoff",
-)
-_EDIT_PLUGIN_ID = "task.edit.operator.v1"
-_EDIT_CAPABILITIES = (
-    "contract.cancel",
-    "contract.publish",
-    "task.block",
-    "task.edit",
-    "task.handoff",
-)
+from aigineering.protocol.runtime_record import RuntimeRecord
 
 
-def _durable_link_view(store, proposed, revision: int | None = None) -> dict:
-    if proposed is None:
-        raise RuntimeError("accepted task handoff produced no task.handed_off link")
-    durable = store.get_runtime_record(proposed.id)
-    if durable is None or durable.record_type != "task.handed_off":
-        raise RuntimeError(
-            "accepted task handoff link is missing from the durable Store"
-        )
-    # RuntimeRecord payloads are recursively frozen. Thaw the durable wire
-    # value before merging it into an application/CLI JSON view so nested
-    # mappings and tuples remain JSON objects and arrays.
-    payload = deep_thaw(durable.payload)
-    if revision is None:
-        revision = next(
-            (
-                item_revision
-                for item_revision, item in store.scan_runtime_records(
-                    record_type="task.handed_off"
-                )
-                if item.id == durable.id
-            ),
-            None,
-        )
-    if revision is None:
-        raise RuntimeError("durable task handoff link has no Store revision")
+def _historical_link_view(record: RuntimeRecord, revision: int) -> dict:
+    payload = deep_thaw(record.payload)
+    payload.pop("revision", None)
     successor_id = str(payload["successor_id"])
-    hold_id = str(payload.get("hold_id", ""))
     return {
-        "record_id": durable.id,
-        "record_type": durable.record_type,
+        "record_id": record.id,
+        "record_type": record.record_type,
         "revision": revision,
-        "recorded_at": durable.recorded_at,
+        "recorded_at": record.recorded_at,
         **payload,
-        "unblock_command": (
-            f"aig task unblock {successor_id} --hold {hold_id} --reason 'ready to continue'"
-            if hold_id
-            else ""
-        ),
+        "unblock_command": "",
         "run_command": f"aig run --task {successor_id}",
     }
 
@@ -83,11 +41,11 @@ def task_handoff_records(store, *, contract_id: str) -> tuple[list[dict], int]:
             (record for _revision, record in pairs), source_contract_id=contract_id
         )
     }
-    data = []
-    for revision, record in pairs:
-        if record.id in projected:
-            data.append(_durable_link_view(store, record, revision))
-            data[-1]["revision"] = revision
+    data = [
+        _historical_link_view(record, revision)
+        for revision, record in pairs
+        if record.id in projected
+    ]
     return data, current_revision
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 from click.testing import CliRunner
 
@@ -420,6 +421,70 @@ def test_historical_signed_handoff_is_read_only_and_rejects_materialization_drif
         )
         assert tuple(store.scan_runtime_records()) == before_records
         assert store.get_runtime_revision() == before_revision
+    finally:
+        store.close()
+
+
+def test_historical_edit_view_preserves_row_and_hold_without_retired_command(
+    tmp_path, monkeypatch
+):
+    from aigineering import task_handoff
+
+    store, source, target = _historical_handoff_fixture(tmp_path)
+    try:
+        revision, handoff = store.scan_runtime_records(record_type="task.handed_off")[0]
+        hold_id = "hold:historical"
+        edit = create_runtime_record(
+            "task.handed_off",
+            {
+                **handoff.payload,
+                "hold_id": hold_id,
+                "revision": -1,
+                "edit": {"source_hold_ids": [hold_id], "changed_fields": ["inputs"]},
+            },
+            causal_parents=handoff.causal_parents,
+        )
+        before = store.get_runtime_revision(), tuple(store.scan_runtime_records())
+        monkeypatch.setattr(task_handoff, "require_redis", lambda: None)
+        monkeypatch.setattr(
+            task_handoff,
+            "collaboration_service",
+            lambda _: SimpleNamespace(sync=lambda: None),
+        )
+
+        def scan(*, record_type):
+            assert record_type == "task.handed_off"
+            return [(revision, handoff), (revision + 1, edit)]
+
+        def unexpected_lookup(_record_id):
+            raise AssertionError("historical view must use the typed history row")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "scan_runtime_records", scan)
+            patch.setattr(store, "get_runtime_record", unexpected_lookup)
+            rows, latest = task_handoff.task_handoff_records(
+                store, contract_id=source.id
+            )
+            edits, edit_revision = task_handoff.task_edit_records(
+                store, contract_id=source.id
+            )
+
+        assert latest == edit_revision == before[0]
+        assert [(row["record_id"], row["revision"]) for row in rows] == [
+            (handoff.id, revision),
+            (edit.id, revision + 1),
+        ]
+        assert rows[1]["recorded_at"] == edit.recorded_at
+        assert rows[1]["record_type"] == "task.handed_off"
+        assert rows[1]["hold_id"] == hold_id
+        assert rows[1]["unblock_command"] == ""
+        assert rows[1]["run_command"] == f"aig run --task {target.id}"
+        assert edits[0]["source_hold_ids"] == [hold_id]
+        assert edits[0]["edit"]["changed_fields"] == ["inputs"]
+        assert (
+            store.get_runtime_revision(),
+            tuple(store.scan_runtime_records()),
+        ) == before
     finally:
         store.close()
 
