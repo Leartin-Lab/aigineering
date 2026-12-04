@@ -961,17 +961,7 @@ def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
     operational = require_operational_store(store)
     observed = datetime.now(timezone.utc)
     observed_at = observed.isoformat()
-    records = [record for _, record in store.scan_runtime_records()]
-    grant_ids = {
-        str(record.payload["claim_id"]): record.id
-        for record in records
-        if record.record_type == "claim.granted"
-    }
-
-    for contract in store.get_all_contracts():
-        claim = store.get_claim(contract.id)
-        if claim is None or claim.get("status") != "active":
-            continue
+    for claim in operational.get_active_claims():
         lease_until = str(claim.get("lease_until", ""))
         malformed = False
         try:
@@ -984,13 +974,13 @@ def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
             expired = True
         if not expired:
             continue
-        grant_id = grant_ids.get(str(claim["claim_id"]))
+        grant_id = operational.get_claim_grant_record_id(str(claim["claim_id"]))
         if grant_id is None:
             raise RuntimeError(
                 f"claim {claim['claim_id']!r} has no immutable grant fact"
             )
         entry = create_entry(
-            contract.id,
+            str(claim["contract_id"]),
             "claim_expired",
             worker_id=str(claim["worker_id"]),
             rejected_fragments=[
@@ -1004,7 +994,7 @@ def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
             "claim.expired",
             {
                 "claim_id": claim["claim_id"],
-                "contract_id": contract.id,
+                "contract_id": claim["contract_id"],
                 "epoch": claim["epoch"],
                 "lease_until": lease_until,
                 "package_id": claim["package_id"],
@@ -1025,16 +1015,13 @@ def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
             observed_at=observed_at,
         )
 
-    records = [record for _, record in store.scan_runtime_records()]
-    known_contract_ids = {
-        record.payload["contract"]["id"]
-        for record in records
-        if record.record_type == "contract.declared"
-    }
     processed: list[str] = []
-    for expiration in records:
-        if expiration.record_type != "claim.expired":
-            continue
+    emitted_recovery_ids: set[str] = set()
+    replay_baseline_revision = store.get_runtime_revision()
+    expirations = store.scan_runtime_records(
+        record_type="claim.expired", through_revision=replay_baseline_revision
+    )
+    for _, expiration in expirations:
         contract_id = str(expiration.payload["contract_id"])
         contract = store.get_contract(contract_id)
         if contract is None:
@@ -1067,11 +1054,18 @@ def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
             candidate_publishers=candidate_publishers,
             source_binding=source_binding,
         )
+        declaration_revision = (
+            operational.get_contract_declaration_revision(recovery.contract.id)
+            if recovery.contract is not None
+            else None
+        )
         if (
             recovery.contract is not None
-            and recovery.contract.id not in known_contract_ids
+            and declaration_revision is not None
+            and declaration_revision > replay_baseline_revision
+            and recovery.contract.id not in emitted_recovery_ids
         ):
-            known_contract_ids.add(recovery.contract.id)
+            emitted_recovery_ids.add(recovery.contract.id)
             processed.append(contract_id)
     return processed
 

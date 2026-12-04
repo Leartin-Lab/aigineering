@@ -1026,6 +1026,18 @@ class SQLiteStore:
         return self._row_to_runtime_record(row) if row is not None else None
 
     @_connection_scope
+    def get_contract_declaration_revision(self, contract_id: str) -> int | None:
+        """Read the declaration revision for one Contract through its index."""
+        row = self._conn.execute(
+            "SELECT revision FROM runtime_records "
+            "WHERE record_type = 'contract.declared' AND "
+            "json_extract(payload_json, '$.contract.id') = ? "
+            "ORDER BY revision LIMIT 1",
+            (contract_id,),
+        ).fetchone()
+        return int(row["revision"]) if row is not None else None
+
+    @_connection_scope
     def scan_runtime_records(
         self,
         *,
@@ -2701,6 +2713,29 @@ class SQLiteStore:
         }
 
     @_connection_scope
+    def get_active_claims(self) -> list[dict]:
+        """Return current active claim heads without enumerating Contracts."""
+        rows = self._conn.execute(
+            "SELECT w.claim_id, w.contract_id, w.worker_id, w.lease_until, "
+            "w.status, w.package_id, w.epoch FROM worker_claims w "
+            "INDEXED BY idx_worker_claims_one_active "
+            "CROSS JOIN contracts c ON c.id = w.contract_id "
+            "WHERE w.status = 'active' ORDER BY c.rowid"
+        ).fetchall()
+        return [
+            {
+                "claim_id": row["claim_id"],
+                "contract_id": row["contract_id"],
+                "worker_id": row["worker_id"],
+                "lease_until": row["lease_until"],
+                "status": row["status"],
+                "package_id": row["package_id"],
+                "epoch": int(row["epoch"]),
+            }
+            for row in rows
+        ]
+
+    @_connection_scope
     def claim_contract(
         self,
         contract_id: str,
@@ -3051,14 +3086,23 @@ class SQLiteStore:
 
     def _claim_granted_record_id(self, claim_id: str) -> str:
         """Return the canonical causal root for one claim lifecycle."""
-        rows = self._conn.execute(
-            "SELECT record_id, payload_json FROM runtime_records "
-            "WHERE record_type = 'claim.granted' ORDER BY revision DESC"
-        ).fetchall()
-        for row in rows:
-            if json.loads(row["payload_json"]).get("claim_id") == claim_id:
-                return str(row["record_id"])
-        raise RuntimeError(f"claim {claim_id!r} has no immutable grant fact")
+        record_id = self.get_claim_grant_record_id(claim_id)
+        if record_id is None:
+            raise RuntimeError(f"claim {claim_id!r} has no immutable grant fact")
+        return record_id
+
+    @_connection_scope
+    def get_claim_grant_record_id(self, claim_id: str) -> str | None:
+        """Read one exact immutable grant fact through its claim-id index."""
+        row = self._conn.execute(
+            "SELECT record_id FROM runtime_records "
+            "WHERE record_type = 'claim.granted' AND "
+            "json_type(payload_json, '$.claim_id') = 'text' AND "
+            "json_extract(payload_json, '$.claim_id') = ? "
+            "ORDER BY revision DESC LIMIT 1",
+            (claim_id,),
+        ).fetchone()
+        return str(row["record_id"]) if row is not None else None
 
     @_connection_scope
     def rebuild_claim_projection(self) -> None:
