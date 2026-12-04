@@ -56,6 +56,12 @@ unmet output with no eligible funded work remains an observable blocker. This
 failure and recovery behavior is covered by bounded deterministic and installed
 CLI checks.
 
+An operator-signed funding action may declare one ordinary successor root for
+an exact exhausted mechanical root obligation. The writer verifies the existing
+source publication, available allowance, and absence of a prior funded successor
+before committing the new declaration and grant together. This new allowance
+does not change any earlier allocation, claim, or qualification.
+
 ## 6. Independent review is ordinary publication
 
 A review request is an ordinary Task and descriptive Asset. A decision commits

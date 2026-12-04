@@ -29,6 +29,8 @@ def publish_effect(
     *,
     idempotency_key: str,
     causal_parents: tuple[str, ...] = (),
+    purpose: str | None = None,
+    validate_fresh=None,
 ) -> CommitmentDecision:
     """Sign and commit one effect for an explicitly selected actor key."""
     return publish_effects(
@@ -40,6 +42,8 @@ def publish_effect(
         (effect,),
         idempotency_key=idempotency_key,
         causal_parents=causal_parents,
+        purpose=purpose,
+        validate_fresh=validate_fresh,
     )
 
 
@@ -53,6 +57,8 @@ def publish_effects(
     *,
     idempotency_key: str,
     causal_parents: tuple[str, ...] = (),
+    purpose: str | None = None,
+    validate_fresh=None,
 ) -> CommitmentDecision:
     """Sign and atomically commit one Candidate effect batch."""
     if actor_key.public_key != signer.signer_id or actor_key.kind != signer.kind:
@@ -65,8 +71,13 @@ def publish_effects(
         signer=signer,
         causal_parents=causal_parents,
         idempotency_key=idempotency_key,
+        metadata={"purpose": purpose} if purpose is not None else None,
     )
-    return CandidateCommitter(store, trace).commit(candidate, genesis)
+    return CandidateCommitter(store, trace).commit(
+        candidate,
+        genesis,
+        validate_fresh=validate_fresh,
+    )
 
 
 @dataclass(frozen=True)
@@ -85,6 +96,8 @@ class CandidatePublisher:
         *,
         idempotency_key: str,
         causal_parents: tuple[str, ...] = (),
+        purpose: str | None = None,
+        validate_fresh=None,
     ) -> CommitmentDecision:
         return publish_effects(
             self.store,
@@ -95,6 +108,8 @@ class CandidatePublisher:
             effects,
             idempotency_key=idempotency_key,
             causal_parents=causal_parents,
+            purpose=purpose,
+            validate_fresh=validate_fresh,
         )
 
 

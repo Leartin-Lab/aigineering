@@ -26,6 +26,10 @@ from aigineering.protocol.immutability import deep_thaw
 from aigineering.runtime_services import RedisSyncPending, sync_runtime
 from aigineering.task_views import project_task_status
 from aigineering.plugins.task_semantics import retry_contract
+from aigineering.core.funded_recovery import (
+    PURPOSE as FUNDED_RECOVERY_PURPOSE,
+    funded_recovery_contract,
+)
 from aigineering.protocol.wire import contract_to_dict
 from aigineering.protocol.runtime_record import (
     runtime_record_effective_payload,
@@ -91,6 +95,144 @@ class CancelPublicationRejected(ValueError):
         self.data = data
         self.revision = revision
         super().__init__(str(data.get("rejection_reason", "Candidate rejected")))
+
+
+class FundedRecoveryPublicationRejected(ValueError):
+    """A signed funded-recovery declaration was rejected by fresh admission."""
+
+    def __init__(self, data: dict, revision: int) -> None:
+        self.data = data
+        self.revision = revision
+        super().__init__(str(data.get("rejection_reason", "Candidate rejected")))
+
+
+def funded_recovery_local_result(
+    store, source_contract_id: str, *, budget: int, request_id: str
+) -> tuple[dict, int]:
+    """Publish one operator-signed funded successor through ordinary admission."""
+    from aigineering.core.commitment import CandidateCommitRejected
+    from aigineering.protocol.effect_builders import contract_declaration_effect
+
+    source = store.get_contract(source_contract_id)
+    if source is None:
+        raise LookupError(f"Contract '{source_contract_id}' not found")
+    proposed = funded_recovery_contract(source, budget=budget, request_id=request_id)
+    key = f"funded-recovery:{source.id}:{request_id}"
+    try:
+        decision = commit_local_effect(
+            store,
+            contract_declaration_effect(proposed),
+            idempotency_key=key,
+            causal_parents=(source.id,),
+            purpose=FUNDED_RECOVERY_PURPOSE,
+        )
+    except CandidateCommitRejected as exc:
+        data, revision = _funded_recovery_rejection_result(store, exc.decision, key)
+        try:
+            sync_runtime(store, accepted=False)
+        except RedisSyncPending as pending:
+            pending.decision = exc.decision
+            pending.revision = revision
+            pending.data = data
+            pending.accepted = False
+            raise
+        raise FundedRecoveryPublicationRejected(data, revision) from exc
+    except RedisSyncPending as pending:
+        decision = pending.decision
+        if decision is None:
+            raise
+        if decision.accepted:
+            data, revision = _funded_recovery_accepted_result(
+                store, decision, source.id, proposed, request_id
+            )
+        else:
+            data, revision = _funded_recovery_rejection_result(store, decision, key)
+        pending.data = data
+        pending.revision = revision
+        raise
+    if not decision.accepted:
+        data, revision = _funded_recovery_rejection_result(store, decision, key)
+        raise FundedRecoveryPublicationRejected(data, revision)
+    return _funded_recovery_accepted_result(
+        store, decision, source.id, proposed, request_id
+    )
+
+
+def _funded_recovery_accepted_result(store, decision, source_id, proposed, request_id):
+    if not decision.accepted:
+        raise RuntimeError("funded recovery Candidate did not accept its declaration")
+    fields = deep_thaw(contract_to_dict(proposed))
+    declarations = tuple(
+        row
+        for row in decision.runtime_records
+        if row.record_type == "contract.declared"
+        and row.payload.get("candidate_id") == decision.candidate_id
+        and deep_thaw(row.payload.get("contract", {})) == fields
+    )
+    receipts = tuple(
+        row
+        for row in decision.runtime_records
+        if row.record_type == "candidate.received"
+        and row.payload.get("candidate_id") == decision.candidate_id
+    )
+    grants = tuple(
+        row
+        for row in decision.runtime_records
+        if row.record_type == "allowance.granted"
+        and row.payload.get("contract_id") == proposed.id
+    )
+    if len(declarations) != 1 or len(receipts) != 1 or len(grants) != 1:
+        raise RuntimeError("funded recovery result lacks declaration, receipt or grant")
+    receipt, declaration, grant = receipts[0], declarations[0], grants[0]
+    if (
+        receipt.payload.get("metadata", {}).get("purpose") != FUNDED_RECOVERY_PURPOSE
+        or receipt.causal_parents != (source_id,)
+        or grant.payload.get("amount") != proposed.budget
+        or grant.payload.get("purpose") != "root"
+        or grant.causal_parents != (receipt.id,)
+    ):
+        raise RuntimeError("funded recovery publication proof differs from request")
+    durable_declaration = verify_durable_candidate_member(store, decision, declaration)
+    durable_grant = verify_durable_candidate_member(store, decision, grant)
+    record_revision = store.get_contract_declaration_revision(proposed.id)
+    if record_revision is None:
+        raise RuntimeError("funded recovery declaration has no Store revision")
+    return (
+        {
+            "accepted": True,
+            "source_contract_id": source_id,
+            "successor_contract_id": proposed.id,
+            "budget": proposed.budget,
+            "request_id": request_id,
+            "candidate_id": decision.candidate_id,
+            "receipt_id": receipt.id,
+            "declaration_id": durable_declaration.id,
+            "grant_id": durable_grant.id,
+            "head_id": next(
+                row.id
+                for row in decision.runtime_records
+                if row.record_type == "candidate.committed"
+                and row.payload.get("candidate_id") == decision.candidate_id
+            ),
+        },
+        record_revision,
+    )
+
+
+def _funded_recovery_rejection_result(store, decision, key):
+    rejection = verify_durable_rejection_member(store, decision)
+    return (
+        {
+            "accepted": False,
+            "idempotency_key": key,
+            "candidate_id": decision.candidate_id,
+            "rejection_id": rejection.id,
+            "rejection_reason": str(
+                rejection.payload.get("reason", "Candidate rejected")
+            ),
+        },
+        store.get_runtime_revision(),
+    )
 
 
 def retry_local_task_result(store, contract_id: str) -> tuple[dict, int]:

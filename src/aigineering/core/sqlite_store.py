@@ -3363,6 +3363,32 @@ class SQLiteStore:
         return self._candidate_transaction_owner == get_ident()
 
     @_connection_scope
+    def read_funded_recovery_receipts(
+        self, source_contract_id: str
+    ) -> tuple[RuntimeRecord, ...]:
+        """Select matching receipts without inferring accepted funding."""
+        rows = self._conn.execute(
+            "SELECT * FROM runtime_records WHERE record_type = 'candidate.received' "
+            "AND json_extract(payload_json, '$.metadata.purpose') = 'operator-funded-recovery' "
+            "AND json_extract(causal_parents, '$[0]') = ? ORDER BY revision",
+            (source_contract_id,),
+        )
+        return tuple(self._row_to_runtime_record(row) for row in rows)
+
+    @_connection_scope
+    def read_funded_recovery_receipt_members(
+        self, receipt_id: str
+    ) -> tuple[RuntimeRecord, ...]:
+        """Select funding or rejection evidence referencing one receipt."""
+        rows = self._conn.execute(
+            "SELECT * FROM runtime_records WHERE "
+            "record_type IN ('candidate.rejected', 'contract.declared', 'allowance.granted') "
+            "AND json_extract(causal_parents, '$[0]') = ? ORDER BY revision",
+            (receipt_id,),
+        )
+        return tuple(self._row_to_runtime_record(row) for row in rows)
+
+    @_connection_scope
     def read_candidate_publication(
         self, candidate_id: str
     ) -> tuple[RuntimeRecord, ...]:

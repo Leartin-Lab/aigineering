@@ -70,6 +70,7 @@ from aigineering.cli.replay import replay  # noqa: E402
 from aigineering.cli.session import session  # noqa: E402
 from aigineering.cli.worker import worker  # noqa: E402
 from aigineering.cli.retry import retry  # noqa: E402
+from aigineering.cli.fund_recovery import fund_recovery  # noqa: E402
 from aigineering.cli.verify import verify, readiness  # noqa: E402
 from aigineering.cli.asset import asset_group  # noqa: E402
 from aigineering.cli.contract import contract_group  # noqa: E402
@@ -112,6 +113,7 @@ cli.add_command(session)
 cli.add_command(worker)
 cli.add_command(recover)
 cli.add_command(retry)
+cli.add_command(fund_recovery)
 cli.add_command(verify)
 cli.add_command(readiness)
 cli.add_command(asset_group)

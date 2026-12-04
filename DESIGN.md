@@ -78,8 +78,15 @@ same Candidate transaction. The allowance is not a mutable Worker balance or
 token bill. A declaration does not itself pay for later work. A root recovery
 cannot mint a new grant; when no valid funded parent exists, no recovery
 publication is committed. Root retry also remains rejected without a causal
-parent funder, preserving the source funding obligation. Integrated validation
-is tracked separately from release qualification.
+parent funder, preserving the source funding obligation.
+
+An operator can explicitly fund a new ordinary root for an exhausted,
+unmet mechanical root obligation. The signed action binds the exact source,
+new amount and request identity. Admission proves the existing source and its
+grant, rechecks current eligibility and allows one funded successor per source.
+The new declaration and its grant commit together. Old claims, grants and
+costs remain in the original history. See
+[change 148](changes/148-operator-funded-recovery-successor.md).
 
 ## Assets and task completion
 

@@ -38,6 +38,13 @@ and [earlier import changes](../../changes/133-cli-guidance-and-runtime-contract
   requires an actually available causal grant. No root grant is fabricated.
   Bounded deterministic and installed CLI cases verify these paths; broad
   real-provider reliability remains unestablished.
+- `aig fund-recovery --contract ID --budget N --request-id REQUEST` authorizes
+  new allowance for an exhausted mechanical root with an unmet output. The
+  JSON result identifies the original and successor Contracts and their funding
+  publication. Reuse the same request ID and amount after an uncertain reply.
+  Each source permits one funded successor. If the successor itself later
+  exhausts its allowance, use its exact ID for a separate request. See
+  [change 148](../../changes/148-operator-funded-recovery-successor.md).
 - Planning, tool continuation, review and recovery publish ordinary Tasks and
   Assets. There is no post-completion controller or runtime execution DAG.
   Continuations retain prior declared inputs. Native tool responses must use

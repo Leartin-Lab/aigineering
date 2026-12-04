@@ -172,7 +172,10 @@ class CandidateCommitter:
         try:
             with self._store.candidate_transaction():
                 decision = self._commit_locked(
-                    candidate, genesis, verifier_factory, validate_fresh
+                    candidate,
+                    genesis,
+                    verifier_factory,
+                    validate_fresh,
                 )
         except CandidateCommitRejected as exc:
             rejection = record_authenticated_candidate_rejection(
@@ -185,7 +188,13 @@ class CandidateCommitter:
             self._trace_exporter.export(decision.trace_entries)
         return decision
 
-    def _commit_locked(self, candidate, genesis, verifier_factory, validate_fresh):
+    def _commit_locked(
+        self,
+        candidate,
+        genesis,
+        verifier_factory,
+        validate_fresh,
+    ):
         if genesis is None:
             from aigineering.core.domain import load_genesis
 
@@ -217,6 +226,32 @@ class CandidateCommitter:
             raise CandidateHistoryError(
                 "Candidate committed history is incomplete or invalid"
             ) from exc
+        purpose = candidate.metadata.get("purpose")
+        if purpose == "operator-funded-recovery":
+            try:
+                validate_candidate_usage_metadata(candidate)
+            except ValueError as exc:
+                decision = candidate_rejection_decision(candidate, receipt, str(exc))
+                raise CandidateCommitRejected(str(exc), decision) from exc
+            capabilities = candidate_actor_capabilities(candidate, actor_keys)
+            if "contract.publish" not in capabilities:
+                decision = candidate_rejection_decision(
+                    candidate,
+                    receipt,
+                    "actor lacks required capability 'contract.publish'",
+                )
+                raise CandidateCommitRejected(
+                    "actor lacks required capability 'contract.publish'", decision
+                )
+            try:
+                from aigineering.core.funded_recovery import (
+                    validate_funded_recovery_candidate,
+                )
+
+                validate_funded_recovery_candidate(self._store, candidate)
+            except (TypeError, ValueError) as exc:
+                decision = candidate_rejection_decision(candidate, receipt, str(exc))
+                raise CandidateCommitRejected(str(exc), decision) from exc
         if validate_fresh is not None:
             validate_fresh()
         projection_context = context_inputs.load_candidate_projection_context(

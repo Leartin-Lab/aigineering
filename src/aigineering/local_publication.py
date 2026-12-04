@@ -22,6 +22,8 @@ def commit_local_effect(
     idempotency_key: str,
     causal_parents: tuple[str, ...] = (),
     key_path=None,
+    purpose: str | None = None,
+    validate_fresh=None,
 ) -> CommitmentDecision:
     return commit_local_effects(
         store,
@@ -29,6 +31,8 @@ def commit_local_effect(
         idempotency_key=idempotency_key,
         causal_parents=causal_parents,
         key_path=key_path,
+        purpose=purpose,
+        validate_fresh=validate_fresh,
     )
 
 
@@ -137,6 +141,8 @@ def commit_local_effects(
     idempotency_key: str,
     causal_parents: tuple[str, ...] = (),
     key_path=None,
+    purpose: str | None = None,
+    validate_fresh=None,
 ) -> CommitmentDecision:
     require_redis()
     genesis = load_genesis(store)
@@ -158,6 +164,8 @@ def commit_local_effects(
         effects,
         idempotency_key=idempotency_key,
         causal_parents=causal_parents,
+        purpose=purpose,
+        validate_fresh=validate_fresh,
     )
     try:
         sync_runtime(store, accepted=decision.accepted)

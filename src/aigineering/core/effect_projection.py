@@ -14,6 +14,8 @@ from aigineering.core.acceptance import (
     validate_output_shape,
     validate_output_qualification_batch,
 )
+from aigineering.core.funded_recovery import ORIGIN as FUNDED_RECOVERY_ORIGIN
+from aigineering.core.funded_recovery import PURPOSE as FUNDED_RECOVERY_PURPOSE
 from aigineering.core.authority import (
     matched_reserved_prefix,
     validate_reserved_name_authority,
@@ -68,6 +70,16 @@ def project_effect_batch(
         handler = BUILTIN_EFFECTS.get(effect.effect_type)
         if handler is None:
             raise ValueError(f"unsupported effect type {effect.effect_type!r}")
+        if effect.effect_type == "contract.declare":
+            declaration = effect.payload.get("contract")
+            if (
+                isinstance(declaration, Mapping)
+                and declaration.get("origin") == FUNDED_RECOVERY_ORIGIN
+                and candidate.metadata.get("purpose") != FUNDED_RECOVERY_PURPOSE
+            ):
+                raise ValueError(
+                    "operator-funded-recovery origin requires its signed purpose"
+                )
         required_capability, projector = handler
         claim_delegated = claimed_parent is not None and effect.effect_type in {
             "asset.assert",
