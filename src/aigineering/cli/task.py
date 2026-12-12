@@ -22,7 +22,6 @@ from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.task_productivity import project_task_productivity
 from aigineering.protocol.wire import trace_entry_to_dict
 from aigineering.task_publication import prepare_task_contract, publish_task_contract
-from aigineering.cli.task_priority import register_task_priority_commands
 from aigineering.cli.task_diagnostics import register_task_diagnostic_commands
 from aigineering.cli.task_context import register_task_context_command
 from aigineering.cli.task_logs import register_task_log_command
@@ -377,7 +376,6 @@ def _emit_inspection_error(error: Exception, as_json: bool) -> None:
     raise click.exceptions.Exit(1)
 
 
-register_task_priority_commands(task_group)
 register_task_diagnostic_commands(task_group)
 register_task_context_command(task_group)
 register_task_log_command(task_group)

@@ -122,22 +122,14 @@ cli.add_command(contract_group)
 cli.add_command(method_group)
 
 from aigineering.cli.task_board import register_task_board_commands  # noqa: E402
-from aigineering.cli.task_collaboration import register_task_collaboration_commands  # noqa: E402
-from aigineering.cli.task_handoff import register_task_handoff_commands  # noqa: E402
 from aigineering.cli.task_events import register_task_event_commands  # noqa: E402
 from aigineering.cli.task_policy_review import register_task_policy_review_commands  # noqa: E402
-from aigineering.cli.task_revision import register_task_revision_commands  # noqa: E402
-from aigineering.cli.task_dependencies import register_task_dependency_commands  # noqa: E402
-from aigineering.cli.task_assignment import register_task_assignment_commands  # noqa: E402
+from aigineering.cli.task_history import register_task_history_commands  # noqa: E402
 
+register_task_history_commands(task_group)
 register_task_board_commands(task_group)
-register_task_collaboration_commands(task_group)
-register_task_handoff_commands(task_group)
 register_task_event_commands(task_group)
 register_task_policy_review_commands(task_group)
-register_task_revision_commands(task_group)
-register_task_dependency_commands(task_group)
-register_task_assignment_commands(task_group)
 
 from aigineering.cli.infrastructure import protect_commands  # noqa: E402
 

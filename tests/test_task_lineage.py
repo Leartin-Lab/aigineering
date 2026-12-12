@@ -445,7 +445,6 @@ def test_historical_edit_view_preserves_row_and_hold_without_retired_command(
             causal_parents=handoff.causal_parents,
         )
         before = store.get_runtime_revision(), tuple(store.scan_runtime_records())
-        monkeypatch.setattr(task_handoff, "require_redis", lambda: None)
         monkeypatch.setattr(
             task_handoff,
             "collaboration_service",

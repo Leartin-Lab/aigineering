@@ -3,49 +3,12 @@
 from __future__ import annotations
 
 
-from aigineering.application import collaboration_service, require_redis
+from aigineering.application import collaboration_service
 from aigineering.core.claim_constraints import claim_constraint_history
-from aigineering.protocol.immutability import deep_thaw
-
-_PLUGIN_ID = "task.dependencies.operator.v1"
-_CAPABILITIES = ("task.dependency.manage",)
-_MAX_TEXT_BYTES = 64 * 1024
-
-
-def _view(store, proposed, revision: int | None = None) -> dict:
-    if proposed is None:
-        raise RuntimeError("accepted dependency Candidate produced no constraint fact")
-    durable = store.get_runtime_record(proposed.id)
-    if durable is None:
-        raise RuntimeError("accepted dependency fact is missing from the durable Store")
-    if revision is None:
-        revision = next(
-            (
-                item_revision
-                for item_revision, record in store.scan_runtime_records(
-                    record_type=durable.record_type
-                )
-                if record.id == durable.id
-            ),
-            None,
-        )
-    if revision is None:
-        raise RuntimeError("durable dependency fact has no Store revision")
-    data = {
-        "record_id": durable.id,
-        "record_type": durable.record_type,
-        "revision": revision,
-        "recorded_at": durable.recorded_at,
-        **deep_thaw(durable.payload),
-    }
-    if durable.record_type == "claim.constraint.placed":
-        data["constraint_id"] = durable.id
-    return data
 
 
 def task_dependency_records(store, *, contract_id: str) -> tuple[list[dict], int]:
     """Return immutable link and release history for a target Contract."""
-    require_redis()
     if store.get_contract(contract_id) is None:
         raise LookupError(f"unknown target Contract {contract_id!r}")
     collaboration_service(store).sync()

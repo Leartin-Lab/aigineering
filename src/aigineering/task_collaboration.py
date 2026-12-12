@@ -3,23 +3,16 @@
 from __future__ import annotations
 
 
-from aigineering.application import require_redis
+from aigineering.application import collaboration_service
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.plugins.collaboration import (
     project_task_holds,
     project_task_comments,
 )
 
-_COMMENT_PLUGIN_ID = "task.collaboration.operator.v1"
-_COMMENT_CAPABILITIES = ("task.comment",)
-_HOLDS_PLUGIN_ID = "task.collaboration.holds.operator.v1"
-_HOLDS_CAPABILITIES = ("task.block", "task.unblock")
-
 
 def task_comment_records(store, *, contract_id: str | None = None):
     """Read projected comments with their immutable Store revisions."""
-    require_redis()
-    from aigineering.application import collaboration_service
 
     collaboration_service(store).sync()
     pairs = store.scan_runtime_records(record_type="task.commented")
@@ -60,10 +53,8 @@ def _record_view(record, revision: int) -> dict:
 
 def task_promotion_records(store, *, contract_id: str) -> tuple[list[dict], int]:
     """Return immutable task.promoted audit history in durable order."""
-    require_redis()
     if store.get_contract(contract_id) is None:
         raise LookupError(f"unknown Contract {contract_id!r}")
-    from aigineering.application import collaboration_service
 
     collaboration_service(store).sync()
     pairs = store.scan_runtime_records(record_type="task.promoted")
@@ -80,13 +71,15 @@ def task_promotion_records(store, *, contract_id: str) -> tuple[list[dict], int]
 
 def task_hold_records(store, *, contract_id: str):
     """Return every hold placement, including active state and release record refs."""
-    require_redis()
-    from aigineering.application import collaboration_service
 
     if store.get_contract(contract_id) is None:
         raise LookupError(f"unknown Contract {contract_id!r}")
     collaboration_service(store).sync()
-    pairs = store.scan_runtime_records()
+    pairs = sorted(
+        store.scan_runtime_records(record_type="claim.hold.placed")
+        + store.scan_runtime_records(record_type="claim.hold.released"),
+        key=lambda pair: pair[0],
+    )
     records = tuple(record for _revision, record in pairs)
     active_ids = {
         record.id for record in project_task_holds(records, contract_id=contract_id)

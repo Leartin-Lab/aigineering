@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from aigineering.application import collaboration_service, require_redis
+from aigineering.application import collaboration_service
 from aigineering.plugins.handoff import (
     project_task_handoffs,
 )
@@ -29,7 +29,6 @@ def _historical_link_view(record: RuntimeRecord, revision: int) -> dict:
 
 def task_handoff_records(store, *, contract_id: str) -> tuple[list[dict], int]:
     """Read immutable handoff links and their successor/hold references."""
-    require_redis()
     if store.get_contract(contract_id) is None:
         raise LookupError(f"unknown Contract {contract_id!r}")
     collaboration_service(store).sync()
