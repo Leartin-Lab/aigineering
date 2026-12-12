@@ -15,6 +15,7 @@ from typing import Optional
 import click
 
 from aigineering.application import collaboration_service
+from aigineering.cli.task_acceptance import acceptance_guidance
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.runtime_services import (
     sync_runtime,
@@ -39,6 +40,8 @@ from aigineering.agent.tool_registry_loader import (
 from aigineering.agent.tool_worker import ToolWorker
 
 from aigineering.cli._common import (
+    WORKSPACE_INIT_MESSAGE,
+    _existing_store,
     _asset_names_for,
     _contract_tree_ids,
     _get_trace_dir,
@@ -739,11 +742,26 @@ def _run_task_pool(
     response_format: str | None = None,
     worker_id: str | None = None,
 ) -> None:
-    store = _persistent_store()
+    try:
+        store = _existing_store()
+    except FileNotFoundError:
+        _emit_run_result(
+            {
+                "ok": False,
+                "status": "idle" if target_task_id is None else "error",
+                "error": "workspace_uninitialized",
+                "cycles": [],
+                "next_step": WORKSPACE_INIT_MESSAGE,
+            },
+            json_output,
+        )
+        raise click.exceptions.Exit(1)
     cycles: list[dict] = []
     capture_warnings: list[str] = []
     worker_failure_details: list[dict] = []
     try:
+        if target_task_id is not None:
+            _require_target(store, target_task_id, cycles, json_output)
         tool_registry = (
             load_tool_registry(tool_registry_reference)
             if tool_registry_reference is not None
@@ -846,6 +864,8 @@ def _run_task_pool(
             )
             if safe_errors:
                 status["error"] = "; ".join(safe_errors)
+            if not safe_errors and (hint := acceptance_guidance(status)):
+                status["next_step"] = hint
             _emit_run_result(status, json_output)
             if not result.completed:
                 raise click.exceptions.Exit(1)
@@ -967,6 +987,22 @@ def _configure_pool_worker(
         )
 
 
+def _require_target(store, target_task_id, cycles, json_output):
+    target = store.get_contract(target_task_id)
+    if target is None:
+        _emit_run_result(
+            {
+                "ok": False,
+                "status": "error",
+                "error": f"Task '{target_task_id}' not found.",
+                "cycles": cycles,
+            },
+            json_output,
+        )
+        raise click.exceptions.Exit(1)
+    return target
+
+
 def _run_target_pool(
     store,
     hosts,
@@ -984,18 +1020,7 @@ def _run_target_pool(
         worker_failure_details if worker_failure_details is not None else []
     )
     while True:
-        target = store.get_contract(target_task_id)
-        if target is None:
-            _emit_run_result(
-                {
-                    "ok": False,
-                    "status": "error",
-                    "error": f"Task '{target_task_id}' not found.",
-                    "cycles": cycles,
-                },
-                json_output,
-            )
-            raise click.exceptions.Exit(1)
+        target = _require_target(store, target_task_id, cycles, json_output)
         sync_runtime(store)
         status = project_task_status(target, store)
         if status["terminal"]:
@@ -1168,6 +1193,8 @@ def _target_next_step(status: dict, stop_reason: str) -> str:
             "Inspect aig task audit for the recorded failure category and recovery; "
             "run a recovery successor explicitly if one was published."
         )
+    if hint := acceptance_guidance(status):
+        return hint
     if stop_reason == "timeout":
         return (
             "Inspect aig task status and aig task audit; rerun after resolving "
@@ -1190,16 +1217,6 @@ def _target_next_step(status: dict, stop_reason: str) -> str:
     if task_status == "claimed":
         return "Wait for the active claim to finish, then inspect status and rerun if work remains."
     if task_status == "submitted":
-        if "qualification:independent_acceptance" in status.get("blockers", ()):
-            return (
-                "The signed Worker claim is already submitted and the exact declared "
-                "business outputs await independent qualification. Inspect `aig task "
-                "reviews <CONTRACT_ID>` and task audit for an existing decision. If "
-                "that decision requests changes, publish ordinary funded follow-up "
-                "work with the frozen requirements and exact report as input "
-                "(see `aig task create --help`). Request review for the exact new Asset. "
-                "Do not rerun or reset this claim."
-            )
         return (
             "The Worker claim is already submitted. Inspect task audit for incomplete "
             "or malformed outputs and any explicitly published recovery; do not reset "

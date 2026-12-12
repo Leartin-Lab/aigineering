@@ -38,19 +38,21 @@ The correction is a new signed Asset. The rejected version stays inspectable.
 
 ```bash
 aig verify attest --contract "$task" --output report --asset "$first" \
-  --evidence-asset "$source_id" --verdict rejected
+  --evidence-asset "$source_id" --verdict rejected --json
 aig task acceptance "$task" --json
 second=$(aig asset add --name report --content '{"total":54}' --json | field id)
 aig asset show --id "$second" --json
 aig verify attest --contract "$task" --output report --asset "$second" \
-  --evidence-asset "$source_id" --verdict accepted
+  --evidence-asset "$source_id" --verdict accepted --json
 aig task acceptance "$task" --json
 aig task status "$task" --json
 ```
 
-Inspect the two `candidates`. Both pass `shape_matches`. Only the second has a
+Both signed reviews have `accepted` set to true because the actions were
+admitted. Compare their `verdict`, `attestation_id` and `qualification_id`
+against the two `candidates` in the final acceptance view. Both pass `shape_matches`. Only the second has a
 `qualification_id` and is selected as the output's `asset_id`. Verification
 binds the evidence IDs and signer to this policy. The reviewer remains
-responsible for checking the calculation. Omitting `--evidence-asset` fails
-before attestation. A different authorized reviewer may still assess a
+responsible for checking the calculation. Omitting `--evidence-asset` returns
+`evidence_mismatch` and the required IDs before signing. A different authorized reviewer may still assess a
 previously rejected Asset.

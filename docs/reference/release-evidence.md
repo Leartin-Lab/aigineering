@@ -4,7 +4,10 @@ Use the repository version and a clean commit when publishing acceptance
 results. A local implementation commit is not a GitHub release or PyPI upload.
 CI runs deterministic tests on Ubuntu with Python 3.11, 3.12, and 3.13 with API dependencies
 and a Redis 7 service. It builds and checks distributions and installs a wheel
-in a fresh environment outside the repository. Publication reuses that wheel
+in a fresh environment outside the repository. The installed check first
+runs a local acceptance case without the Redis package. It then installs
+the Redis extra from the same wheel for relay and reconstruction checks.
+Publication reuses that wheel
 and sdist after the complete reusable CI job succeeds.
 
 ## Diagnose reconstruction without changing the source

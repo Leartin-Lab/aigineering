@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from contextlib import contextmanager
 
 import click
 
 from aigineering.asset_publication import slice_publication_effects
-from aigineering.cli._common import _output_json, _persistent_store, _query_projection
+from aigineering.application import persistent_store
+from aigineering.cli._common import (
+    _cli_failure,
+    _output_json,
+    _persistent_store,
+    _query_projection,
+)
 from aigineering.cli._candidate import (
     commit_local_effect,
     commit_local_effects,
@@ -128,12 +135,18 @@ def asset_add(
         click.echo(f"  trust_tier: {asset.trust_tier}")
 
 
+@contextmanager
+def _asset_reader():
+    with persistent_store(read_only=True) as store, store.read_transaction():
+        yield store
+
+
 @asset_group.command("ls")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def asset_list(as_json: bool) -> None:
     """List injected (control-plane) assets in the store."""
-    store = _persistent_store()
-    all_assets = _query_projection(store).get_all_assets()
+    with _asset_reader() as store:
+        all_assets = _query_projection(store).get_all_assets()
     if as_json:
         result = [
             {
@@ -163,17 +176,19 @@ def asset_show(name: str | None, asset_id: str | None, as_json: bool) -> None:
     if asset_id is not None and not asset_id.strip():
         raise click.UsageError("--id must be a non-empty Asset ID")
 
-    store = _persistent_store()
-    projection = _query_projection(store)
-    if asset_id is not None:
-        asset = projection.get_asset(asset_id)
-        if asset is None:
-            raise click.ClickException(f"No asset with ID '{asset_id}'")
-    else:
-        matches = projection.get_assets_by_name(name)
-        if not matches:
-            raise click.ClickException(f"No asset named '{name}'")
-        asset = matches[0]
+    with _asset_reader() as store:
+        projection = _query_projection(store)
+        if asset_id is not None:
+            asset = projection.get_asset(asset_id)
+            if asset is None:
+                _cli_failure(
+                    "asset_not_found", f"No asset with ID '{asset_id}'", as_json
+                )
+        else:
+            matches = projection.get_assets_by_name(name)
+            if not matches:
+                _cli_failure("asset_not_found", f"No asset named '{name}'", as_json)
+            asset = matches[0]
     asset = redact_for_disclosure(asset)
     if as_json:
         data = {
@@ -348,10 +363,10 @@ def asset_replace(
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def asset_versions(name: str, as_json: bool) -> None:
     """List all versions of an asset by name."""
-    with _persistent_store() as store, store.read_transaction():
+    with _asset_reader() as store:
         versions = list_versions(store, name)
         latest = resolve_latest(store, name) if versions and not as_json else None
-    if not versions:
+    if not versions and not as_json:
         click.echo(f"No versions found for '{name}'.")
         return
 
@@ -381,46 +396,26 @@ def asset_versions(name: str, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def asset_lineage(name: str, as_json: bool) -> None:
     """Show the lineage chain for an asset by name."""
-    store = _persistent_store()
-    matches = store.get_assets_by_name(name)
-    if not matches:
-        raise click.ClickException(f"No asset named '{name}' found.")
-
-    asset = matches[0]
-    lineage_chain: list[dict] = []
-    current = asset
-    visited: set[str] = set()
-
-    while current and current.lineage_id and current.lineage_id not in visited:
-        visited.add(current.id)
-        lineage_chain.append(
-            {
-                "id": current.id,
-                "name": current.name,
-                "lineage_id": current.lineage_id,
-                "definition_hash": current.definition_hash,
-            }
-        )
-        # Find the source asset with matching lineage_id
-        found = False
-        for a in store.get_all_assets():
-            if a.id == current.lineage_id:
-                current = a
-                found = True
-                break
-        if not found:
-            break
-
-    # Add final node
-    if current.id not in visited:
-        lineage_chain.append(
-            {
-                "id": current.id,
-                "name": current.name,
-                "lineage_id": current.lineage_id,
-                "definition_hash": current.definition_hash,
-            }
-        )
+    with _asset_reader() as store:
+        matches = store.get_assets_by_name(name)
+        if not matches:
+            _cli_failure("asset_not_found", f"No asset named '{name}' found.", as_json)
+        current = matches[0]
+        lineage_chain = []
+        visited = set()
+        while current is not None and current.id not in visited:
+            visited.add(current.id)
+            lineage_chain.append(
+                {
+                    "id": current.id,
+                    "name": current.name,
+                    "lineage_id": current.lineage_id,
+                    "definition_hash": current.definition_hash,
+                }
+            )
+            current = (
+                store.get_asset(current.lineage_id) if current.lineage_id else None
+            )
 
     if as_json:
         _output_json(lineage_chain)

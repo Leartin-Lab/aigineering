@@ -350,6 +350,7 @@ def test_query_error_does_not_echo_store_exception_text(tmp_path, monkeypatch):
     result = _invoke(["list", "--json"])
     assert result.exit_code == 1
     assert "sealed-provider-secret" not in result.output
+    assert json.loads(result.stdout)["error"]["code"] == "query_unavailable"
     assert "RuntimeError" in result.output
 
 

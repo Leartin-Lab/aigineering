@@ -253,6 +253,39 @@ def _persistent_store() -> SQLiteStore:
     return persistent_store()
 
 
+WORKSPACE_INIT_MESSAGE = (
+    "Workspace not initialized. Run 'aig domain init' in this workspace."
+)
+
+
+def _existing_store() -> SQLiteStore:
+    """Open a writer only for operations requiring an existing domain."""
+    from aigineering.core.domain import load_genesis
+
+    if not Path(".aig/store.db").is_file():
+        raise FileNotFoundError(WORKSPACE_INIT_MESSAGE)
+    store = _persistent_store()
+    try:
+        load_genesis(store)
+    except LookupError as exc:
+        store.close()
+        raise FileNotFoundError(WORKSPACE_INIT_MESSAGE) from exc
+    except Exception:
+        store.close()
+        raise
+    return store
+
+
+def _cli_failure(code, message, as_json, *, exit_code=1, **details):
+    """Emit one safe, callback-owned failure without changing Click parsing."""
+    if as_json:
+        _output_json({"ok": False, "error": code, "message": message, **details})
+        raise click.exceptions.Exit(exit_code)
+    if exit_code == 2:
+        raise click.UsageError(message)
+    raise click.ClickException(message)
+
+
 def _persistent_snapshot(db_path: str | Path = ".aig/store.db") -> SQLiteStore:
     """Open a read-only snapshot of the configured local SQLite Store."""
     return SQLiteStore.snapshot_from_path(db_path)

@@ -6,6 +6,11 @@ must use the same workspace and deployment settings. Local mode polls the
 committed revision with bounded backoff. It supports ordinary writes and
 execution. The separate `--offline` flag restricts the CLI to selected reads.
 
+In an empty directory, run `aig domain init` before `task create` or
+`run --once`. A missing Store returns `workspace_uninitialized` and an
+initialization hint. A misspelled task ID cannot register a Worker or load
+tools through an unconfigured `run --task` or `run --resume`.
+
 To use the Redis relay, install the extra and configure its URL in each process.
 
 ```bash
@@ -51,6 +56,20 @@ for independent review. `rejected` identifies negative evidence and leaves
 the obligation open. `satisfied` reports canonical selection for that slot.
 Read [the example](../../examples/layered_acceptance/README.md) for a complete
 local review. A signed decision is evidence under its policy.
+
+When a strict relay is down, use
+`aig --offline task acceptance CONTRACT_ID --json` to inspect the local
+snapshot. This grants no permission to sign, export or execute work.
+
+For `verify attest --json`, `accepted` describes admission of the signed
+action. The reviewer's decision is `verdict`. A committed rejection has
+`accepted: true`, `verdict: "rejected"` and `qualified: false`. Use the
+attestation ID to find that decision in the acceptance view. A non-null
+`qualification_id` identifies a qualification produced by this action.
+On `evidence_mismatch`, check the source material and pass the exact
+`required_evidence_asset_ids` in order, repeating `--evidence-asset` for
+each. A refused submission returns `attestation_rejected` with its rejection
+ID. Review the current selection before deciding how to proceed.
 
 ## Create and run a task
 

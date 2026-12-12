@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from sqlite3 import Error as SQLiteError
 
 import click
 
@@ -13,7 +14,12 @@ from aigineering.application import (
     query_projection,
     require_collaboration,
 )
-from aigineering.cli._common import _output_json, _persistent_snapshot
+from aigineering.cli._common import (
+    WORKSPACE_INIT_MESSAGE,
+    _output_json,
+    _persistent_snapshot,
+)
+from aigineering.cli.task_acceptance import acceptance_guidance
 from aigineering.cli._retry_result import emit_retry_error, emit_retry_success
 from aigineering.cli._task_batch import (
     collect_task_batch,
@@ -192,11 +198,15 @@ def _cards(store, contracts, query_context) -> list[dict]:
     return cards
 
 
+class _UnknownRoot(LookupError):
+    """The requested root is absent from the query snapshot."""
+
+
 def _select_cards(cards, contracts, *, statuses, root_id):
     if root_id is not None and not any(
         contract.id == root_id for contract in contracts
     ):
-        raise LookupError(f"Contract {root_id!r} does not exist")
+        raise _UnknownRoot(f"Contract {root_id!r} does not exist")
     selected = cards
     if statuses:
         selected = [item for item in selected if item["status"] in statuses]
@@ -226,7 +236,20 @@ def _fetch_cards(store, projection, contracts, revision: int) -> list[dict]:
     return _cards(store, contracts, query_context)
 
 
-def _query_cards(*, as_json, statuses=(), root_id=None, not_found=True):
+def _read_failure(exc, context, as_json, *, result=False):
+    revision = context[3] if context else None
+    if isinstance(exc, FileNotFoundError) and context is None:
+        _emit_failure(
+            WORKSPACE_INIT_MESSAGE, None, as_json, code="workspace_uninitialized"
+        )
+    code = "result_unavailable" if result else "query_unavailable"
+    if isinstance(exc, QueryProjectionUnavailable):
+        code = "redis_unavailable"
+    label = "Task result unavailable" if result else "Task query unavailable"
+    _emit_failure(_safe_error(label, exc), revision, as_json, code=code)
+
+
+def _query_cards(*, as_json, statuses=(), root_id=None):
     """Open, project, select, and close one revision-bound task query."""
     context = None
     try:
@@ -235,26 +258,12 @@ def _query_cards(*, as_json, statuses=(), root_id=None, not_found=True):
         cards = _fetch_cards(store, projection, contracts, revision)
         selected = _select_cards(cards, contracts, statuses=statuses, root_id=root_id)
         return cards, selected, revision
-    except LookupError as exc:
-        if not_found:
-            _emit_failure(
-                str(exc), context[3] if context else None, as_json, code="not_found"
-            )
-        _emit_failure(
-            _safe_error("Task query unavailable", exc),
-            context[3] if context else None,
-            as_json,
-            code="redis_unavailable",
-        )
+    except _UnknownRoot as exc:
+        _emit_failure(str(exc), context[3], as_json, code="not_found")
     except click.exceptions.Exit:
         raise
-    except (OSError, RuntimeError, ValueError) as exc:
-        _emit_failure(
-            _safe_error("Task query unavailable", exc),
-            context[3] if context else None,
-            as_json,
-            code="redis_unavailable",
-        )
+    except (OSError, RuntimeError, ValueError, SQLiteError, LookupError) as exc:
+        _read_failure(exc, context, as_json)
     finally:
         _close_context(context)
 
@@ -355,7 +364,7 @@ def task_board(root_id: str | None, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True, help="Output a JSON envelope.")
 def task_stats(as_json: bool) -> None:
     """Count tasks by projected status."""
-    cards, _selected, revision = _query_cards(as_json=as_json, not_found=False)
+    cards, _selected, revision = _query_cards(as_json=as_json)
     counts: dict[str, int] = {}
     for item in cards:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
@@ -413,13 +422,8 @@ def task_show(contract_id: str, as_json: bool) -> None:
         }
     except click.exceptions.Exit:
         raise
-    except (OSError, RuntimeError, ValueError) as exc:
-        _emit_failure(
-            _safe_error("Task query unavailable", exc),
-            context[3] if context else None,
-            as_json,
-            code="redis_unavailable",
-        )
+    except (OSError, RuntimeError, ValueError, SQLiteError, LookupError) as exc:
+        _read_failure(exc, context, as_json)
     finally:
         _close_context(context)
     if as_json:
@@ -522,7 +526,8 @@ def task_result(
             )
         if status["status"] != "completed" or not status["outputs_satisfied"]:
             _emit_failure(
-                "task is not completed with all declared outputs satisfied",
+                acceptance_guidance(status)
+                or "task is not completed with all declared outputs satisfied",
                 revision,
                 as_json,
                 code="not_completed",
@@ -580,13 +585,8 @@ def task_result(
         }
     except click.exceptions.Exit:
         raise
-    except (OSError, RuntimeError, ValueError) as exc:
-        _emit_failure(
-            _safe_error("Task result unavailable", exc),
-            context[3] if context else None,
-            as_json,
-            code="result_unavailable",
-        )
+    except (OSError, RuntimeError, ValueError, SQLiteError, LookupError) as exc:
+        _read_failure(exc, context, as_json, result=True)
     finally:
         _close_context(context)
     if as_json:
@@ -750,7 +750,7 @@ def task_cancel(
         )
     except FileNotFoundError:
         _emit_failure(
-            "Workspace Store missing; initialize this workspace first.",
+            WORKSPACE_INIT_MESSAGE,
             None,
             as_json,
             code="workspace_uninitialized",

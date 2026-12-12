@@ -318,7 +318,7 @@ def test_latest_asset_uses_first_commit_revision_across_reopen(monkeypatch, tmp_
 
     with SQLiteStore(str(db_path)) as store:
         assert resolve_latest(store, "report").id == latest.id
-        monkeypatch.setattr(asset_cli, "_persistent_store", lambda: store)
+        monkeypatch.setattr(asset_cli, "_asset_reader", store.snapshot)
         listed = CliRunner().invoke(asset_cli.asset_group, ["versions", "report"])
         assert listed.exit_code == 0, listed.output
         assert f"→ {latest.id[:24]}" in listed.output
@@ -392,7 +392,7 @@ class TestAssetShow:
             json.loads(result.output)  # does not raise
 
     def _use_store(self, monkeypatch, store):
-        monkeypatch.setattr(asset_cli, "_persistent_store", lambda: store)
+        monkeypatch.setattr(asset_cli, "_asset_reader", store.snapshot)
         monkeypatch.setattr(
             asset_cli, "_query_projection", lambda _store: StoreQueryProjection(_store)
         )
@@ -460,7 +460,7 @@ class TestAssetShow:
         def fail_if_opened():
             raise AssertionError("selector validation must precede Store setup")
 
-        monkeypatch.setattr(asset_cli, "_persistent_store", fail_if_opened)
+        monkeypatch.setattr(asset_cli, "_asset_reader", fail_if_opened)
         result = CliRunner().invoke(asset_cli.asset_show, args[2:])
         assert result.exit_code != 0
         assert (
@@ -531,7 +531,6 @@ class TestAssetShow:
             monkeypatch.setattr(
                 "aigineering.cli.infrastructure.require_collaboration", lambda: None
             )
-            assert asset_cli._persistent_store() is store
             assert isinstance(asset_cli._query_projection(store), StoreQueryProjection)
             before_revision = store.get_runtime_revision()
             before = store.get_asset(stored.id)

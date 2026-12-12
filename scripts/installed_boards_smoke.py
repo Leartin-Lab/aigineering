@@ -984,7 +984,7 @@ print(json.dumps({"before": before, "after": after, "exit": result.exit_code, "o
                     raise RuntimeError(
                         "foreign task did not return its safe not-found result"
                     )
-            run(
+            foreign_asset, _, _ = run(
                 f"foreign-asset-denied-{alias}",
                 [
                     "--board",
@@ -996,16 +996,15 @@ print(json.dumps({"before": before, "after": after, "exit": result.exit_code, "o
                     "--json",
                 ],
                 expected=1,
-                json_output=False,
             )
-            if alias == "alpha":
-                # Verify the safe not-found path without depending on human text.
-                foreign_stderr = (
-                    evidence
-                    / f"{len(invocations):03d}-foreign-asset-denied-alpha.stderr.raw"
-                ).read_bytes()
-                if not foreign_stderr:
-                    raise RuntimeError("foreign Asset denial omitted its diagnostic")
+            if (
+                not isinstance(foreign_asset, dict)
+                or set(foreign_asset) != {"ok", "error", "message"}
+                or foreign_asset["ok"] is not False
+                or foreign_asset["error"] != "asset_not_found"
+                or not foreign_asset["message"]
+            ):
+                raise RuntimeError("foreign Asset did not return a safe JSON denial")
 
         # Archive/restore is only registry metadata: compare the full SQLite
         # table map, including sqlite_sequence, around both transitions.

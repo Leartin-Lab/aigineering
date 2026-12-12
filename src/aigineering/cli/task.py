@@ -14,7 +14,8 @@ from aigineering.cli._common import (
     _cli_json_object_option as _parse_json_object,
     _output_json,
     _persistent_snapshot,
-    _persistent_store,
+    _existing_store as _persistent_store,
+    _cli_failure,
 )
 from aigineering.cli.task_state import project_task_status
 from aigineering.core.session import runtime_record_contract_references
@@ -23,7 +24,10 @@ from aigineering.core.task_productivity import project_task_productivity
 from aigineering.protocol.wire import trace_entry_to_dict
 from aigineering.task_publication import prepare_task_contract, publish_task_contract
 from aigineering.cli.task_diagnostics import register_task_diagnostic_commands
-from aigineering.cli.task_acceptance import register_task_acceptance_command
+from aigineering.cli.task_acceptance import (
+    acceptance_guidance,
+    register_task_acceptance_command,
+)
 from aigineering.cli.task_context import register_task_context_command
 from aigineering.cli.task_logs import register_task_log_command
 from aigineering.cli.task_attachments import register_task_attachment_command
@@ -116,17 +120,25 @@ def task_create(
     as_json: bool,
 ) -> None:
     """Create one ordinary task through authenticated Candidate commitment."""
-    if budget < 1:
-        raise click.BadParameter("must be a positive integer", param_hint="--budget")
-    if description_file is not None:
-        try:
-            description = Path(description_file).read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError) as error:
-            raise click.UsageError(
-                f"--description-file must be readable UTF-8 text: {description_file}"
-            ) from error
-    policy = _parse_json_object(sensitive_input_policy, "--sensitive-input-policy")
-    output_policy = _parse_json_object(acceptance_policy, "--acceptance-policy")
+    try:
+        if budget < 1:
+            raise click.BadParameter(
+                "must be a positive integer", param_hint="--budget"
+            )
+        if description_file is not None:
+            try:
+                description = Path(description_file).read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError) as error:
+                raise click.UsageError(
+                    f"--description-file must be readable UTF-8 text: {description_file}"
+                ) from error
+        policy = _parse_json_object(sensitive_input_policy, "--sensitive-input-policy")
+        output_policy = _parse_json_object(acceptance_policy, "--acceptance-policy")
+
+    except click.UsageError as error:
+        if not as_json:
+            raise
+        _cli_failure("invalid_task", error.format_message(), True, exit_code=2)
 
     try:
         contract = prepare_task_contract(
@@ -148,12 +160,18 @@ def task_create(
             }
         )
     except (LookupError, TypeError, ValueError) as e:
-        raise click.ClickException(str(e)) from e
+        _cli_failure("invalid_task", str(e), as_json)
 
     store = _persistent_store()
     try:
         contract = publish_task_contract(store, contract)
     except (LookupError, TypeError, ValueError) as e:
+        if as_json:
+            _cli_failure(
+                "task_publication_failed",
+                "Could not publish task. Check the domain, labels and task inputs.",
+                True,
+            )
         raise click.ClickException(str(e)) from e
     finally:
         store.close()
@@ -185,17 +203,21 @@ def task_status(contract_id: str, as_json: bool) -> None:
             status = project_task_status(contract, store, check_integrity=True)
         finally:
             store.close()
-    except (click.exceptions.Exit, click.ClickException):
+    except (click.exceptions.Exit, click.ClickException, FileNotFoundError):
         raise
     except Exception as error:
         _emit_inspection_error(error, as_json)
         return
+    if hint := acceptance_guidance(status):
+        status["next_step"] = hint
     if as_json:
         _output_json(status)
         if not status["integrity"]["consistent"]:
             raise click.exceptions.Exit(1)
         return
     click.echo(f"{status['contract_id']} {status['status']}")
+    if hint:
+        click.echo(hint)
     if status["outputs"]:
         for name, asset_id in status["outputs"].items():
             click.echo(f"  output {name}: {asset_id}")
@@ -264,12 +286,16 @@ def task_wait(
                         ],
                     }
                     payload["ok"] = False
+                    if hint := acceptance_guidance(payload):
+                        payload["next_step"] = hint
                     if as_json:
                         _output_json(payload)
                     else:
                         click.echo(f"{contract_id} {last_status['status']} (timed out)")
+                        if hint:
+                            click.echo(hint)
                     raise click.exceptions.Exit(1)
-        except (click.exceptions.Exit, click.ClickException):
+        except (click.exceptions.Exit, click.ClickException, FileNotFoundError):
             raise
         except Exception as error:
             _emit_inspection_error(error, as_json)
@@ -328,7 +354,7 @@ def task_audit(contract_id: str, as_json: bool) -> None:
             }
         finally:
             store.close()
-    except (click.exceptions.Exit, click.ClickException):
+    except (click.exceptions.Exit, click.ClickException, FileNotFoundError):
         raise
     except Exception as error:
         _emit_inspection_error(error, as_json)

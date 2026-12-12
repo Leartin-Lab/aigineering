@@ -6,9 +6,15 @@ import sqlite3
 
 import click
 
-from aigineering.cli._common import _output_json, _persistent_store
+from aigineering.cli._common import (
+    _cli_failure,
+    _existing_store,
+    _output_json,
+    _persistent_store,
+)
 from aigineering.application import persistent_store
-from aigineering.cli._candidate import require_accepted
+from aigineering.cli.task_acceptance import acceptance_command
+from aigineering.core.commitment import CandidateCommitRejected
 from aigineering.core.sufficiency import check_sufficiency
 from aigineering.core.disclosure import disclosure_blocker
 from aigineering.core.ids import acceptance_policy_id
@@ -51,62 +57,110 @@ def verify_attest(
     evidence_asset_ids: tuple[str, ...],
     json_output: bool,
 ) -> None:
-    """Publish a signed independent attestation for one exact output Asset."""
-    store = _persistent_store()
+    """Publish a signed independent attestation for one exact output Asset.
+
+    Inspect the frozen evidence IDs with aig task acceptance CONTRACT_ID --json.
+    A committed rejection records a review and leaves the output unqualified.
+    """
+    store = _existing_store()
     try:
         contract = store.get_contract(contract_id)
         if contract is None:
-            raise LookupError(f"unknown Contract {contract_id!r}")
+            _cli_failure(
+                "contract_not_found",
+                "Unknown Contract. Check the ID with 'aig task list'.",
+                json_output,
+            )
+        next_step = acceptance_command(contract.id)
         policy = contract.acceptance_policy
         if policy is None:
-            raise ValueError("Contract has no acceptance policy")
+            _cli_failure(
+                "no_acceptance_policy",
+                "Contract has no acceptance policy.",
+                json_output,
+                next_step=next_step,
+            )
         policy_version = str(policy.get("policy_version", ""))
         rubric_asset_ids = tuple(policy.get("rubric_asset_ids", ()))
         required_evidence_ids = tuple(policy.get("evidence_asset_ids", ()))
         if evidence_asset_ids != required_evidence_ids:
-            raise ValueError(
-                "--evidence-asset values must exactly match the Contract policy"
+            _cli_failure(
+                "evidence_mismatch",
+                f"Supply --evidence-asset once per required ID in policy order. Inspect `{next_step}`.",
+                json_output,
+                required_evidence_asset_ids=list(required_evidence_ids),
+                next_step=next_step,
             )
+
         publisher = ensure_local_plugin_publisher(
             store,
             "human.verify.v1",
             ("asset.attest", "verify.human"),
         )
-        decision = publisher.publish(
-            (
-                asset_attestation_effect(
-                    contract_id,
-                    output_name,
-                    asset_id,
-                    policy_id=acceptance_policy_id(policy),
-                    policy_version=policy_version,
-                    verdict=verdict,
-                    rubric_asset_ids=rubric_asset_ids,
-                    evidence_asset_ids=evidence_asset_ids,
+        try:
+            decision = publisher.publish(
+                (
+                    asset_attestation_effect(
+                        contract_id,
+                        output_name,
+                        asset_id,
+                        policy_id=acceptance_policy_id(policy),
+                        policy_version=policy_version,
+                        verdict=verdict,
+                        rubric_asset_ids=rubric_asset_ids,
+                        evidence_asset_ids=evidence_asset_ids,
+                    ),
                 ),
-            ),
-            idempotency_key=(
-                f"attest:{contract_id}:{output_name}:{asset_id}:{verdict}:"
-                f"{','.join(evidence_asset_ids)}"
-            ),
-            causal_parents=(asset_id, *evidence_asset_ids),
-        )
+                idempotency_key=(
+                    f"attest:{contract_id}:{output_name}:{asset_id}:{verdict}:"
+                    f"{','.join(evidence_asset_ids)}"
+                ),
+                causal_parents=(asset_id, *evidence_asset_ids),
+            )
+        except CandidateCommitRejected as exc:
+            decision = exc.decision
         sync_runtime(store, decision=decision)
-        require_accepted(decision)
-    except (LookupError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+        if not decision.accepted:
+            rejection = next(
+                (
+                    r.id
+                    for r in decision.runtime_records
+                    if r.record_type
+                    in {"candidate.rejected", "candidate.authentication_rejected"}
+                ),
+                None,
+            )
+            _cli_failure(
+                "attestation_rejected",
+                f"Attestation was not admitted. Check the output, verifier and policy with `{next_step}`.",
+                json_output,
+                accepted=False,
+                rejection_id=rejection,
+                next_step=next_step,
+            )
+    except (LookupError, ValueError, TypeError, sqlite3.Error):
+        _cli_failure(
+            "attestation_unavailable",
+            "Could not verify the local signer or read the frozen acceptance policy.",
+            json_output,
+        )
     finally:
         store.close()
+    records = {record.record_type: record for record in decision.runtime_records}
+    attestation = records["asset.attested"]
+    qualification = records.get("output.qualified")
     payload = {
         "accepted": decision.accepted,
         "asset_id": asset_id,
         "contract_id": contract_id,
         "output_name": output_name,
-        "qualified": any(
-            record.record_type == "output.qualified"
-            for record in decision.runtime_records
-        ),
+        "qualified": qualification is not None,
         "verdict": verdict,
+        "candidate_id": decision.candidate_id,
+        "attestation_id": attestation.id,
+        "verifier_actor_id": attestation.payload["verifier_actor_id"],
+        "qualification_id": qualification.id if qualification else None,
+        "next_step": next_step,
     }
     if json_output:
         _output_json(payload)
@@ -114,6 +168,10 @@ def verify_attest(
         click.echo(
             f"Attestation committed: {verdict} {contract_id}/{output_name} -> {asset_id}"
         )
+        click.echo(
+            f"Verifier: {payload['verifier_actor_id']}  Attestation: {attestation.id}"
+        )
+        click.echo(f"Inspect acceptance with `{next_step}`.")
 
 
 @verify.command("hash")

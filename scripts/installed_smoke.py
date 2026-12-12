@@ -28,6 +28,7 @@ _FAILURE_PHASES = frozenset(
         "fixture_seed",
         "root_task_smoke",
         "feature_smokes",
+        "feature_acceptance",
         "feature_boards",
         "feature_registration_digest",
         "feature_task_context",
@@ -1057,18 +1058,8 @@ def main() -> int:
             env["AIGINEERING_REDIS_URL"] = os.environ["AIGINEERING_REDIS_URL"]
 
         _set_phase("wheel_install")
-        run(
-            [
-                str(python),
-                "-m",
-                "pip",
-                "install",
-                "--disable-pip-version-check",
-                f"{wheel}[redis]",
-            ],
-            cwd=workdir,
-            env=env,
-        )
+        install = [str(python), "-m", "pip", "install", "--disable-pip-version-check"]
+        run([*install, str(wheel)], cwd=workdir, env=env)
         _set_phase("installed_import")
         module_path = run(
             [
@@ -1090,6 +1081,12 @@ def main() -> int:
                 f"installed version {module_path[1]!r} != {options.expected_version!r}"
             )
 
+        from installed_acceptance_smoke import installed_acceptance_smoke
+
+        _set_phase("feature_acceptance")
+        acceptance = installed_acceptance_smoke(aig, python, cwd=workdir, env=env)
+        _set_phase("wheel_install")
+        run([*install, f"{wheel}[redis]"], cwd=workdir, env=env)
         _set_phase("domain_init")
         domain = json_command(aig, ["domain", "init"], cwd=workdir, env=env)
         if not domain.get("domain_id"):
@@ -1180,7 +1177,7 @@ def main() -> int:
         from installed_task_logs_smoke import installed_task_logs_smoke
         from installed_task_attachment_smoke import installed_task_attachment_smoke
 
-        current_helper_results = {}
+        current_helper_results = {"acceptance": acceptance}
         for name, helper in (
             ("boards", installed_boards_smoke),
             ("registration_digest", installed_registration_digest_smoke),

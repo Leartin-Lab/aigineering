@@ -1,10 +1,31 @@
 """CLI renderer for Contract output acceptance."""
 
+import shlex
+
 import click
 
 from aigineering.application import persistent_store
 from aigineering.cli._common import _output_json
 from aigineering.task_acceptance import ContractNotFound, read_task_acceptance
+
+
+def acceptance_command(contract_id):
+    return f"aig task acceptance {shlex.quote(contract_id)} --json"
+
+
+def acceptance_guidance(status):
+    """Point to the frozen policy without inferring a verdict or rerunning a claim."""
+    if (
+        "qualification:independent_acceptance" not in status.get("blockers", ())
+        or status.get("terminal")
+        or (status.get("integrity") or {}).get("consistent") is False
+    ):
+        return None
+    command = acceptance_command(status["contract_id"])
+    return (
+        f"Outputs await independent qualification. Inspect exact outputs, evidence and decisions with `{command}`. "
+        "Do not rerun or reset a submitted claim."
+    )
 
 
 def register_task_acceptance_command(group):

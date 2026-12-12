@@ -10,12 +10,13 @@ import click
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.application import require_collaboration
 from aigineering.auto_collaboration import observe_relay
-from aigineering.cli._common import _output_json
+from aigineering.cli._common import WORKSPACE_INIT_MESSAGE, _cli_failure, _output_json
 from aigineering.runtime_services import RedisSyncPending
 
 _OFFLINE_READS = {
     ("task", "status"),
     ("task", "audit"),
+    ("task", "acceptance"),
     ("trace",),
     ("audit",),
     ("session", "show"),
@@ -47,7 +48,7 @@ def protect_commands(group: click.Group, path: tuple[str, ...] = ()) -> None:
                 )
                 if offline and operation not in _OFFLINE_READS:
                     raise click.UsageError(
-                        "--offline permits only task status/audit, trace/audit, "
+                        "--offline permits only task status/audit/acceptance, trace/audit, "
                         "session show/ls and domain show; omit --offline for execution and mutation."
                     )
                 try:
@@ -89,20 +90,10 @@ def protect_commands(group: click.Group, path: tuple[str, ...] = ()) -> None:
                         if identifiers:
                             message = f"{message}\n{json.dumps(identifiers)}"
                     raise click.ClickException(message) from exc
-                except FileNotFoundError as exc:
-                    message = (
-                        "Workspace Store missing; initialize with 'aig domain init'."
+                except FileNotFoundError:
+                    _cli_failure(
+                        "workspace_uninitialized", WORKSPACE_INIT_MESSAGE, as_json
                     )
-                    if as_json:
-                        _output_json(
-                            {
-                                "ok": False,
-                                "error": "workspace_uninitialized",
-                                "message": message,
-                            }
-                        )
-                        raise click.exceptions.Exit(1) from exc
-                    raise click.ClickException(message) from exc
 
             invoke._redis_protected = True
             return invoke

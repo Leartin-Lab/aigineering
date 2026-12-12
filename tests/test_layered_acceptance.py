@@ -84,6 +84,18 @@ def test_layered_review_rejection_and_correction(local, monkeypatch):
     )
     assert attempt.exit_code == 1
     assert json.loads(attempt.stdout)["submission_status"] == "accepted"
+    hint = f"aig task acceptance {task}"
+    assert hint in json.loads(attempt.stdout)["next_step"]
+    for args, code in [
+        (("status", task), 0),
+        (("wait", task, "--timeout", "0"), 1),
+        (("result", task), 1),
+    ]:
+        for output in ([], ["--json"]):
+            observed = local.invoke(cli, ["task", *args, *output])
+            assert observed.exit_code == code and hint in observed.output
+            if output:
+                assert json.loads(observed.stdout)["ok"] is False
     (wrong,) = [
         item["asset_id"]
         for item in view("pending")["candidates"]
@@ -95,23 +107,39 @@ def test_layered_review_rejection_and_correction(local, monkeypatch):
     before = revision()
     result = local.invoke(cli, [*attest, wrong, "--verdict", "accepted"])
     assert result.exit_code == 1 and "evidence" in result.output
+    missing = local.invoke(cli, [*attest, wrong, "--json"])
+    assert missing.exit_code == 1
+    error = json.loads(missing.stdout)
+    assert error["error"] == "evidence_mismatch"
+    assert (
+        error["required_evidence_asset_ids"] == [source] and hint in error["next_step"]
+    )
     assert before == revision()
-    assert not invoke(
-        local, *attest, wrong, "--evidence-asset", source, "--verdict", "rejected"
-    )["qualified"]
+    reject = (*attest, wrong, "--evidence-asset", source, "--verdict", "rejected")
+    receipt = invoke(local, *reject)
+    assert receipt["accepted"] and receipt["verdict"] == "rejected"
+    assert not receipt["qualified"] and receipt["qualification_id"] is None
+    assert receipt["attestation_id"] and hint in receipt["next_step"]
+    before = revision()
+    assert invoke(local, *reject) == receipt
+    assert revision() == before
     rejected = view("rejected")
     assert rejected["asset_id"] is None
     assert invoke(local, "task", "status", task)["status"] != "completed"
     right = publish("report", '{"total":54}')
     assert view("pending")["asset_id"] is None
-    assert invoke(
+    accepted = invoke(
         local, *attest, right, "--evidence-asset", source, "--verdict", "accepted"
-    )["qualified"]
+    )
+    assert accepted["qualified"]
     output = view("satisfied")
     assert output["asset_id"] == right and output["next_action"] is None
     items = {item["asset_id"]: item for item in output["candidates"]}
     assert items[wrong]["rejected_verifier_actor_ids"] and items[wrong]["shape_matches"]
-    assert items[right]["qualification_id"] and items[right]["attestation_ids"]
+    assert items[right]["qualification_id"] == accepted["qualification_id"]
+    assert items[right]["attestation_ids"] == [accepted["attestation_id"]]
+    assert items[wrong]["attestation_ids"] == [receipt["attestation_id"]]
+    assert receipt["verifier_actor_id"] in items[wrong]["rejected_verifier_actor_ids"]
     assert (
         items[right]["accepted_verifier_actor_ids"]
         == items[wrong]["rejected_verifier_actor_ids"]
@@ -125,6 +153,19 @@ def test_layered_review_rejection_and_correction(local, monkeypatch):
         patch.setattr(SQLiteStore, "read_candidate_publication", lambda *_: ())
         broken = local.invoke(cli, ["task", "acceptance", task, "--json"])
         assert broken.exit_code == 1 and "invalid_acceptance_history" in broken.output
+    assert view("satisfied") == output
+    conflicting = local.invoke(
+        cli,
+        [*attest, wrong, "--verdict", "accepted", "--evidence-asset", source, "--json"],
+    )
+    assert conflicting.exit_code == 1
+    failure = json.loads(conflicting.stdout)
+    assert failure["error"] == "attestation_rejected" and failure["accepted"] is False
+    with SQLiteStore(".aig/store.db", read_only=True) as store:
+        assert (
+            store.get_runtime_record(failure["rejection_id"]).record_type
+            == "candidate.rejected"
+        )
     assert view("satisfied") == output
     text = local.invoke(cli, ["task", "acceptance", task])
     assert text.exit_code == 0

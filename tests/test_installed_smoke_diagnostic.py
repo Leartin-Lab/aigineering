@@ -37,6 +37,7 @@ def test_safe_failure_schema_is_closed_and_sanitizes_untrusted_values():
         "fixture_seed",
         "root_task_smoke",
         "feature_smokes",
+        "feature_acceptance",
         "feature_boards",
         "feature_registration_digest",
         "feature_task_context",

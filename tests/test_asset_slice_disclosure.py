@@ -42,7 +42,7 @@ def test_slices_inherit_non_original_view_and_are_redacted_on_reads(
     assert redact_for_disclosure(sliced).content == "[redacted]"
     assert store.get_asset(source.id) == source_before
 
-    monkeypatch.setattr(asset_cli, "_persistent_store", lambda: store)
+    monkeypatch.setattr(asset_cli, "_asset_reader", store.snapshot)
     monkeypatch.setattr(
         asset_cli, "_query_projection", lambda _store: StoreQueryProjection(_store)
     )
