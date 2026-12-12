@@ -273,3 +273,64 @@ def test_jsonl_empty_file(tmp_path):
     store = JsonLTraceStore(str(path))
     assert store.get_all() == []
     assert store.sequence == 0
+
+
+def test_old_duplicate_does_not_move_contract_tail(trace_store):
+    first = trace_store.new_entry("c1", "activation")
+    second = trace_store.new_entry("c1", "disclosure", parent_id="explicit")
+    assert second.parent_id == "explicit"
+    trace_store.new_entry("c2", "activation")
+    trace_store.append(replace(first, timestamp="later"))
+    assert trace_store.get_all()[0] == first
+    assert trace_store.sequence == 3
+    assert (
+        trace_store.new_entry("c1", "projection", parent_id=None).parent_id == second.id
+    )
+
+
+def test_jsonl_load_checks_duplicates_without_writing(tmp_path):
+    path = tmp_path / "duplicate.jsonl"
+    store = JsonLTraceStore(str(path))
+    first = store.new_entry("c1", "activation")
+    second = store.new_entry("c1", "disclosure")
+    duplicate = json.loads(path.read_text().splitlines()[0])
+    duplicate["timestamp"] = "later"
+    with path.open("a") as file:
+        print(json.dumps(duplicate), file=file)
+    before = path.read_bytes()
+    loaded = JsonLTraceStore(str(path))
+    assert loaded.get_all() == [first, second]
+    assert path.read_bytes() == before
+    assert loaded.new_entry("c1", "projection").parent_id == second.id
+    duplicate["event_type"] = "conflict"
+    with path.open("a") as file:
+        print(json.dumps(duplicate), file=file)
+    before = path.read_bytes()
+    with pytest.raises(ImmutableRecordConflict, match=first.id):
+        JsonLTraceStore(str(path))
+    assert path.read_bytes() == before
+
+
+def test_failed_jsonl_append_leaves_sequence_and_parent_unchanged(tmp_path):
+    path = tmp_path / "events.jsonl"
+    store = JsonLTraceStore(str(path))
+    first = store.new_entry("c1", "activation")
+    backup = path.rename(tmp_path / "backup")
+    path.mkdir()
+    with pytest.raises(OSError):
+        store.new_entry("c1", "disclosure")
+    assert store.get_all() == [first]
+    assert store.sequence == 1
+    path.rmdir()
+    backup.rename(path)
+    second = store.new_entry("c1", "disclosure")
+    assert second.parent_id == first.id
+    assert JsonLTraceStore(str(path)).get_all() == [first, second]
+
+
+def test_memory_trace_entries_is_a_snapshot():
+    store = MemoryTraceStore()
+    first = store.new_entry("c1", "activation")
+    store.entries.clear()
+    assert store.get_all() == [first]
+    assert store.new_entry("c1", "disclosure").parent_id == first.id

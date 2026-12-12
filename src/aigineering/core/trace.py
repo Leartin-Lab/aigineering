@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional, Protocol, runtime_checkable
 
+from aigineering.core.record_conflict import ImmutableRecordConflict
 from aigineering.core.ids import now_iso, hash_event
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.types import TraceEntry
@@ -141,126 +142,98 @@ class TraceStoreExportAdapter:
             self.destination.append(entry)
 
 
-class _TraceReadMixin:
-    """Shared read queries over each trace adapter's in-memory view."""
+class _TraceStore:
+    """Keep unique events in insertion order and a parent pointer per Contract."""
 
-    def _trace_entries(self) -> list[TraceEntry]:
-        entries = getattr(self, "entries", None)
-        if entries is None:
-            entries = self._entries
-        return entries
-
-    def get_by_contract(self, contract_id: str) -> list[TraceEntry]:
-        return [
-            entry for entry in self._trace_entries() if entry.contract_id == contract_id
-        ]
-
-    def get_by_event_type(self, event_type: str) -> list[TraceEntry]:
-        return [
-            entry for entry in self._trace_entries() if entry.event_type == event_type
-        ]
-
-    def get_by_relation_target(self, relation_target: str) -> list[TraceEntry]:
-        return [
-            entry
-            for entry in self._trace_entries()
-            if entry.relation_target == relation_target
-        ]
-
-    def get_all(self) -> list[TraceEntry]:
-        return list(self._trace_entries())
-
-    def get_reverse_lineage(self, asset_id: str) -> list[TraceEntry]:
-        return [
-            entry
-            for entry in self._trace_entries()
-            if entry_references_asset(entry, asset_id)
-        ]
-
-
-class MemoryTraceStore(_TraceReadMixin):
     def __init__(self) -> None:
-        self.entries: list[TraceEntry] = []
-        self._seq: int = 0
+        self._by_id: dict[str, TraceEntry] = {}
+        self._last_id: dict[str, str] = {}
 
     @property
     def sequence(self) -> int:
-        return self._seq
+        return len(self._by_id)
+
+    def _insert(self, entry: TraceEntry, *, persist: bool) -> None:
+        existing = self._by_id.get(entry.id)
+        if existing is not None:
+            if trace_effective_payload(existing) != trace_effective_payload(entry):
+                raise ImmutableRecordConflict("trace event", entry.id)
+            return
+        if persist:
+            self._write_line(entry)
+        self._by_id[entry.id] = entry
+        self._last_id[entry.contract_id] = entry.id
+
+    def _write_line(self, entry: TraceEntry) -> None:
+        """Optional export hook. A write error must leave the index unchanged."""
 
     def append(self, entry: TraceEntry) -> None:
-        from aigineering.core.record_conflict import ImmutableRecordConflict
-
-        for existing in self.entries:
-            if existing.id != entry.id:
-                continue
-            if trace_effective_payload(existing) == trace_effective_payload(entry):
-                return
-            raise ImmutableRecordConflict("trace event", entry.id)
-        self.entries.append(entry)
-        self._seq += 1
+        self._insert(entry, persist=True)
 
     def new_entry(
-        self,
-        contract_id: str,
-        event_type: str,
-        **kwargs: object,
+        self, contract_id: str, event_type: str, **kwargs: object
     ) -> TraceEntry:
         if kwargs.get("parent_id") is None:
-            for e in reversed(self.entries):
-                if e.contract_id == contract_id:
-                    kwargs["parent_id"] = e.id
-                    break
+            kwargs["parent_id"] = self._last_id.get(contract_id)
         entry = create_entry(
             contract_id=contract_id,
             event_type=event_type,
-            sequence=self._seq,
+            sequence=self.sequence,
             **kwargs,  # type: ignore[arg-type]
         )
         self.append(entry)
         return entry
 
+    def get_by_contract(self, contract_id: str) -> list[TraceEntry]:
+        return [
+            entry for entry in self._by_id.values() if entry.contract_id == contract_id
+        ]
 
-class JsonLTraceStore(_TraceReadMixin):
+    def get_by_event_type(self, event_type: str) -> list[TraceEntry]:
+        return [
+            entry for entry in self._by_id.values() if entry.event_type == event_type
+        ]
+
+    def get_by_relation_target(self, relation_target: str) -> list[TraceEntry]:
+        return [
+            entry
+            for entry in self._by_id.values()
+            if entry.relation_target == relation_target
+        ]
+
+    def get_all(self) -> list[TraceEntry]:
+        return list(self._by_id.values())
+
+    def get_reverse_lineage(self, asset_id: str) -> list[TraceEntry]:
+        return [
+            entry
+            for entry in self._by_id.values()
+            if entry_references_asset(entry, asset_id)
+        ]
+
+
+class MemoryTraceStore(_TraceStore):
+    @property
+    def entries(self) -> list[TraceEntry]:
+        """Return a snapshot. Append through the immutable event interface."""
+        return self.get_all()
+
+
+class JsonLTraceStore(_TraceStore):
     """Persistent JSONL trace store — one JSON object per line."""
 
     def __init__(self, file_path: str) -> None:
+        super().__init__()
         self._file_path = file_path
-        self._entries: list[TraceEntry] = []
-        self._seq: int = 0
-        parent = Path(file_path).parent
-        if str(parent) and not parent.exists():
-            parent.mkdir(parents=True, exist_ok=True)
-        self._entries = self._load_existing()
-        self._seq = len(self._entries)
-
-    @property
-    def sequence(self) -> int:
-        return self._seq
-
-    def _load_existing(self) -> list[TraceEntry]:
-        if not os.path.exists(self._file_path):
-            return []
-        entries: list[TraceEntry] = []
-        by_id: dict[str, TraceEntry] = {}
-        with open(self._file_path, "r", encoding="utf-8") as f:
-            for line in f:
-                stripped = line.strip()
-                if stripped:
-                    entry = trace_entry_from_dict(json.loads(stripped))
-                    existing = by_id.get(entry.id)
-                    if existing is not None:
-                        if trace_effective_payload(existing) != trace_effective_payload(
-                            entry
-                        ):
-                            from aigineering.core.record_conflict import (
-                                ImmutableRecordConflict,
-                            )
-
-                            raise ImmutableRecordConflict("trace event", entry.id)
-                        continue
-                    entries.append(entry)
-                    by_id[entry.id] = entry
-        return entries
+        path = Path(file_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            with path.open(encoding="utf-8") as file:
+                for line in file:
+                    if line.strip():
+                        self._insert(
+                            trace_entry_from_dict(json.loads(line)), persist=False
+                        )
 
     def _write_line(self, entry: TraceEntry) -> None:
         line = (
@@ -279,39 +252,6 @@ class JsonLTraceStore(_TraceReadMixin):
                 os.fsync(f.fileno())
             except OSError:
                 _logger.warning("fsync failed for %s", self._file_path)
-
-    def append(self, entry: TraceEntry) -> None:
-        from aigineering.core.record_conflict import ImmutableRecordConflict
-
-        for existing in self._entries:
-            if existing.id != entry.id:
-                continue
-            if trace_effective_payload(existing) == trace_effective_payload(entry):
-                return
-            raise ImmutableRecordConflict("trace event", entry.id)
-        self._write_line(entry)
-        self._entries.append(entry)
-        self._seq += 1
-
-    def new_entry(
-        self,
-        contract_id: str,
-        event_type: str,
-        **kwargs: object,
-    ) -> TraceEntry:
-        if kwargs.get("parent_id") is None:
-            for e in reversed(self._entries):
-                if e.contract_id == contract_id:
-                    kwargs["parent_id"] = e.id
-                    break
-        entry = create_entry(
-            contract_id=contract_id,
-            event_type=event_type,
-            sequence=self._seq,
-            **kwargs,  # type: ignore[arg-type]
-        )
-        self.append(entry)
-        return entry
 
 
 # Backward compatibility: TraceStore alias points to MemoryTraceStore
