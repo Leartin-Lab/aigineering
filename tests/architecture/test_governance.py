@@ -244,14 +244,46 @@ def test_contract_cli_uses_candidate_commitment_not_legacy_ingress():
     assert "inject_contract" not in source
 
 
-def test_asset_add_uses_candidate_commitment_not_legacy_ingress():
-    source = (ROOT / "src/aigineering/cli/asset.py").read_text(encoding="utf-8")
-    add_body = source.split('@asset_group.command("ls")', 1)[0]
-
-    assert "commit_local_effect" in add_body
-    assert "asset_proposal_effect" in add_body
-    assert "inject_asset" not in add_body
-    assert "RuntimeIngress(" not in add_body
+def test_cli_asset_publication_uses_only_the_signed_candidate_path():
+    directory = ROOT / "src/aigineering/cli"
+    for module, function in (
+        ("asset", "asset_add"),
+        ("artifact", "_publish"),
+        ("behavior", "behavior_add"),
+        ("skill", "skill_load"),
+        ("capability", "_store_descriptor"),
+        ("mcp", "mcp_add"),
+        ("_candidate", "publish_cli_asset"),
+    ):
+        tree = ast.parse((directory / f"{module}.py").read_text(encoding="utf-8"))
+        owner = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == function
+        )
+        calls = {
+            ast.unparse(node.func)
+            for node in ast.walk(owner)
+            if isinstance(node, ast.Call)
+        }
+        assert not {name.split(".")[-1] for name in calls} & {
+            "accept_asset",
+            "inject_asset",
+            "RuntimeIngress",
+        }
+        if module == "_candidate":
+            assert calls == {
+                "require_accepted",
+                "commit_local_effect",
+                "asset_proposal_effect",
+            }
+        else:
+            assert "publish_cli_asset" in calls
+            assert not calls & {
+                "commit_local_effect",
+                "commit_local_effects",
+                "asset_proposal_effect",
+            }
 
 
 def test_asset_slice_uses_candidate_commitment_and_preserves_lineage():
@@ -298,16 +330,6 @@ def test_task_create_uses_candidate_commitment_not_legacy_ingress():
     assert "contract_declaration_effect" in owner
     assert "inject_contract" not in create_body
     assert "RuntimeIngress(" not in create_body
-
-
-def test_behavior_add_uses_asset_candidate_path():
-    source = (ROOT / "src/aigineering/cli/behavior.py").read_text(encoding="utf-8")
-    add_body = source.split('@behavior_group.command("list")', 1)[0]
-
-    assert "commit_local_effect" in add_body
-    assert "asset_proposal_effect" in add_body
-    assert "inject_asset" not in add_body
-    assert "RuntimeIngress(" not in add_body
 
 
 def test_http_asset_and_contract_creation_require_signed_candidates():
@@ -388,18 +410,6 @@ def test_retry_cli_publishes_an_ordinary_contract_candidate():
     assert "RetryMethodHandler" not in source
 
 
-def test_capability_and_mcp_descriptors_use_protected_asset_candidates():
-    for relative in (
-        "src/aigineering/cli/capability.py",
-        "src/aigineering/cli/mcp.py",
-    ):
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        assert "commit_local_effect" in source
-        assert "asset_proposal_effect" in source
-        assert "accept_asset" not in source
-        assert "RuntimeIngress" not in source
-
-
 def test_demo_bootstrap_publishes_all_ordinary_state_as_candidates():
     source = (ROOT / "src/aigineering/cli/_common.py").read_text(encoding="utf-8")
     demo = source.split("def _run_demo", 1)[1].split("def _redact_sealed", 1)[0]
@@ -442,8 +452,7 @@ def test_skill_loader_builds_assets_and_cli_owns_candidate_publication():
     assert "RuntimeIngress" not in loader
     assert "accept_asset" not in loader
     assert "build_assets" in loader
-    assert "commit_local_effect" in cli
-    assert "asset_proposal_effect" in cli
+    assert "publish_cli_asset(" in cli
     assert "RuntimeIngress" not in cli
 
 

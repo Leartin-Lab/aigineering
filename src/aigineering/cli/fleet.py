@@ -25,19 +25,22 @@ from aigineering.fleet_service import (
 from pathlib import Path
 
 
-@click.group("fleet")
-def fleet_group() -> None:
-    """Run multiple capability-routed local Workers."""
-
-
-@fleet_group.command("run")
-@click.option(
+config_option = click.option(
     "--config",
     "config_path",
     required=True,
     type=click.Path(exists=True, dir_okay=False),
     help="TOML Worker fleet configuration.",
 )
+
+
+@click.group("fleet")
+def fleet_group() -> None:
+    """Run multiple capability-routed local Workers."""
+
+
+@fleet_group.command("run")
+@config_option
 @click.option("--task", "target_contract_id", required=True, help="Root task ID.")
 @click.option(
     "--wait-timeout",
@@ -140,13 +143,7 @@ def _service_error(exc: FleetServiceError, *, as_json: bool) -> None:
 
 
 @fleet_group.command("start")
-@click.option(
-    "--config",
-    "config_path",
-    required=True,
-    type=click.Path(exists=True, dir_okay=False),
-    help="TOML Worker fleet configuration.",
-)
+@config_option
 @click.option("--json", "as_json", is_flag=True, help="Output JSON.")
 def fleet_start(config_path: str, as_json: bool) -> None:
     """Start one persistent local Fleet for the selected workspace."""
@@ -196,13 +193,7 @@ def fleet_stop(wait_timeout: float, as_json: bool) -> None:
 
 
 @fleet_group.command("restart")
-@click.option(
-    "--config",
-    "config_path",
-    required=True,
-    type=click.Path(exists=True, dir_okay=False),
-    help="TOML Worker fleet configuration.",
-)
+@config_option
 @click.option(
     "--wait-timeout",
     type=float,

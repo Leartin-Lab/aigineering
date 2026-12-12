@@ -7,7 +7,7 @@ from typing import Optional
 import click
 from pathlib import Path
 
-from aigineering.cli._common import _output_json, _redact_sealed
+from aigineering.cli._common import _output_json, _redact_sealed, json_output_option
 from aigineering.core.replay import replay_all, replay_session
 from aigineering.protocol.wire import session_to_dict, trace_entry_to_dict
 
@@ -28,13 +28,7 @@ from aigineering.protocol.wire import session_to_dict, trace_entry_to_dict
     show_default=True,
     help="SQLite runtime store used to verify replayed facts.",
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def replay(
     session_id: Optional[str],
     replay_all_flag: bool,

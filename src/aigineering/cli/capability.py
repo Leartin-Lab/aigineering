@@ -8,8 +8,9 @@ from typing import Any
 
 import click
 
+from aigineering.cli._asset_views import emit_asset_list
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
-from aigineering.cli._candidate import commit_local_effect, require_accepted
+from aigineering.cli._candidate import publish_cli_asset
 from aigineering.core.capability_descriptors import (
     create_memory_descriptor,
     create_persona_descriptor,
@@ -20,7 +21,6 @@ from aigineering.core.tool_schema import (
     DEFAULT_MAX_OUTPUT_BYTES,
     validate_schema_document,
 )
-from aigineering.protocol.effect_builders import asset_proposal_effect
 from aigineering.protocol.types import ToolSpec
 
 _PREFIXES = (
@@ -30,13 +30,21 @@ _PREFIXES = (
 )
 
 
+descriptor_trust_option = click.option(
+    "--trust-tier",
+    default="configured",
+    show_default=True,
+    help="Trust tier for the descriptor.",
+)
+
+
 @click.group("capability")
 def capability_group() -> None:
     """Manage tool, memory, and persona capability descriptors."""
     pass
 
 
-def _read_json_object(path: str) -> dict[str, Any]:
+def read_json_object(path: str) -> dict[str, Any]:
     try:
         data = json.loads(Path(path).read_text())
     except json.JSONDecodeError as e:
@@ -53,16 +61,10 @@ def _store_descriptor(descriptor, kind: str):
         )
     store = _persistent_store()
     try:
-        decision = require_accepted(
-            commit_local_effect(
-                store,
-                asset_proposal_effect(descriptor),
-                idempotency_key=f"capability:{kind}:{descriptor.id}",
-            )
-        )
-        if len(decision.assets) != 1:
+        assets = publish_cli_asset(store, descriptor, f"capability:{kind}")
+        if len(assets) != 1:
             raise ValueError("accepted capability publication returned no descriptor")
-        return decision.assets[0]
+        return assets[0]
     except (LookupError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -107,12 +109,7 @@ def _descriptor_json(asset) -> dict[str, object]:
     show_default=True,
     help="Maximum UTF-8 result size.",
 )
-@click.option(
-    "--trust-tier",
-    default="configured",
-    show_default=True,
-    help="Trust tier for the descriptor.",
-)
+@descriptor_trust_option
 @click.option("--source-uri", default="", help="Public source URI.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def add_tool(
@@ -127,8 +124,8 @@ def add_tool(
     as_json: bool,
 ) -> None:
     """Create a tool capability descriptor."""
-    input_schema = _read_json_object(input_schema_json)
-    output_schema = _read_json_object(output_schema_json) if output_schema_json else {}
+    input_schema = read_json_object(input_schema_json)
+    output_schema = read_json_object(output_schema_json) if output_schema_json else {}
     try:
         validate_schema_document(input_schema, path="$.input_schema")
         validate_schema_document(output_schema, path="$.output_schema")
@@ -159,12 +156,7 @@ def add_tool(
 @capability_group.command("add-memory")
 @click.option("--name", required=True, help="Memory capability name.")
 @click.option("--source-uri", required=True, help="Public memory source URI.")
-@click.option(
-    "--trust-tier",
-    default="configured",
-    show_default=True,
-    help="Trust tier for the descriptor.",
-)
+@descriptor_trust_option
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def add_memory(name: str, source_uri: str, trust_tier: str, as_json: bool) -> None:
     """Create a memory capability descriptor."""
@@ -186,12 +178,7 @@ def add_memory(name: str, source_uri: str, trust_tier: str, as_json: bool) -> No
     type=click.Path(exists=True),
     help="Persona text file.",
 )
-@click.option(
-    "--trust-tier",
-    default="configured",
-    show_default=True,
-    help="Trust tier for the descriptor.",
-)
+@descriptor_trust_option
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def add_persona(
     name: str,
@@ -218,19 +205,14 @@ def list_capabilities(as_json: bool) -> None:
         (
             asset
             for asset in _query_projection(store).get_all_assets()
-            if any(asset.name.startswith(prefix) for prefix in _PREFIXES)
+            if asset.name.startswith(_PREFIXES)
         ),
         key=lambda asset: (asset.name, asset.id),
     )
 
-    if as_json:
-        _output_json([_descriptor_json(asset) for asset in descriptors])
-        return
-    if not descriptors:
-        click.echo("No capability descriptors found.")
-        return
-    for asset in descriptors:
-        click.echo(f"{asset.id[:20]:<22} {asset.trust_tier:<12} {asset.name}")
+    emit_asset_list(
+        descriptors, as_json, noun="capability descriptors", row=_descriptor_json
+    )
 
 
 @capability_group.command("show")
@@ -247,30 +229,32 @@ def show_capability(name: str | None, descriptor_id: str | None, as_json: bool) 
         raise click.UsageError("--id must be a non-empty descriptor ID")
 
     store = _persistent_store()
-    projection = _query_projection(store)
-    descriptors = [
-        asset
-        for asset in projection.get_all_assets()
-        if any(asset.name.startswith(prefix) for prefix in _PREFIXES)
-    ]
-    if descriptor_id is not None:
-        matches = [asset for asset in descriptors if asset.id == descriptor_id]
-        if not matches:
-            raise click.ClickException(
-                f"No capability descriptor with ID '{descriptor_id}'"
-            )
-    else:
-        assert name is not None
-        if any(name.startswith(prefix) for prefix in _PREFIXES):
-            matches = [asset for asset in descriptors if asset.name == name]
+    with store.read_transaction():
+        projection = _query_projection(store)
+        if descriptor_id is not None:
+            asset = projection.get_asset(descriptor_id)
+            if (
+                asset is None
+                or asset.id != descriptor_id
+                or not asset.name.startswith(_PREFIXES)
+            ):
+                raise click.ClickException(
+                    f"No capability descriptor with ID '{descriptor_id}'"
+                )
+            matches = [asset]
         else:
-            matches = [
-                asset
-                for asset in descriptors
-                if _descriptor_logical_name(asset.name) == name
-            ]
-        if not matches:
-            raise click.ClickException(f"No capability descriptor named '{name}'")
+            assert name is not None
+            if name.startswith(_PREFIXES):
+                matches = [
+                    a for a in projection.get_assets_by_name(name) if a.name == name
+                ]
+            else:
+                # The local projection assembles graph Assets on every query.
+                # Resolve all three candidate names in one consistent view.
+                names = {prefix + name for prefix in _PREFIXES}
+                matches = [a for a in projection.get_all_assets() if a.name in names]
+            if not matches:
+                raise click.ClickException(f"No capability descriptor named '{name}'")
     if len(matches) > 1:
         choices = "\n".join(
             f"  {asset.name} version={_descriptor_version(asset)} id={asset.id}"
@@ -280,13 +264,6 @@ def show_capability(name: str | None, descriptor_id: str | None, as_json: bool) 
             f"Capability selector is ambiguous; select one descriptor with --id:\n{choices}"
         )
     _emit_descriptor(matches[0], as_json)
-
-
-def _descriptor_logical_name(asset_name: str) -> str:
-    for prefix in _PREFIXES:
-        if asset_name.startswith(prefix):
-            return asset_name[len(prefix) :]
-    return asset_name
 
 
 def _descriptor_version(asset) -> str:
@@ -304,6 +281,10 @@ def _emit_descriptor(asset, as_json: bool) -> None:
         _output_json(data)
         return
 
+    print_descriptor(asset, data["content"])
+
+
+def print_descriptor(asset, content) -> None:
     click.echo(f"id:              {asset.id}")
     click.echo(f"name:            {asset.name}")
     click.echo(f"trust_tier:      {asset.trust_tier}")
@@ -311,6 +292,4 @@ def _emit_descriptor(asset, as_json: bool) -> None:
     click.echo(f"definition_hash: {asset.definition_hash}")
     click.echo(f"content_hash:    {asset.content_hash}")
     click.echo("--- descriptor ---")
-    click.echo(
-        json.dumps(data["content"], ensure_ascii=False, indent=2, sort_keys=True)
-    )
+    click.echo(json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True))

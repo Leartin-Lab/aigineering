@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import click
 
-from aigineering.cli._common import _output_json, _persistent_store
+from aigineering.cli._common import _output_json, _persistent_store, json_output_option
 from aigineering.cli._candidate import (
     commit_local_effect,
     commit_local_effects,
@@ -272,13 +272,7 @@ def _recreate_and_cancel(store):
     default=False,
     help="Recreate recovery-required contracts as new replacement contracts.",
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def recover(
     do_cancel: bool,
     do_recreate: bool,

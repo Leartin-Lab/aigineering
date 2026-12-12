@@ -10,6 +10,7 @@ import click
 
 from aigineering.application import validate_worker_id
 from aigineering.cli._common import (
+    json_output_option,
     _output_json,
     _persistent_snapshot,
     _persistent_store,
@@ -81,13 +82,7 @@ def _worker_next_error(message: str, *, json_output: bool) -> None:
 @click.option(
     "--contract", "contract_id", required=True, help="Contract ID to build package for"
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def worker_package(contract_id: str, json_output: bool) -> None:
     """Preview operator package metadata; this is not a claimable package.
 
@@ -259,13 +254,7 @@ def worker_registrations(worker_id: str, json_output: bool) -> None:
     default=None,
     help="Signed claim Candidate JSON for an externally registered Worker; pass the exact Candidate.",
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def worker_next(
     worker_id: str | None,
     lease_seconds: int | None,

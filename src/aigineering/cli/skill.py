@@ -7,9 +7,8 @@ import json
 import click
 
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
-from aigineering.cli._candidate import commit_local_effect, require_accepted
+from aigineering.cli._candidate import publish_cli_asset
 from aigineering.core.skill_loader import SkillLoader
-from aigineering.protocol.effect_builders import asset_proposal_effect
 
 
 @click.group("skill")
@@ -26,17 +25,9 @@ def skill_load(directory: str, as_json: bool) -> None:
     loader = SkillLoader()
     try:
         manifests = loader.scan([directory])
-        proposed_assets = loader.build_assets()
         assets = []
-        for asset in proposed_assets:
-            decision = require_accepted(
-                commit_local_effect(
-                    store,
-                    asset_proposal_effect(asset),
-                    idempotency_key=f"skill:{asset.id}",
-                )
-            )
-            assets.extend(decision.assets)
+        for asset in loader.build_assets():
+            assets.extend(publish_cli_asset(store, asset, "skill"))
     except ValueError as e:
         raise click.ClickException(str(e)) from e
 

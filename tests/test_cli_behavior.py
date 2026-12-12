@@ -1,12 +1,16 @@
 """Tests for the CLI aig behavior add/list/show commands."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from aigineering.cli.main import cli
+from aigineering.core.control_plane import build_control_plane_asset
+from aigineering.core.sqlite_store import SQLiteStore
+from conftest import candidate_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -203,6 +207,37 @@ class TestBehaviorShow:
             result = runner.invoke(cli, ["behavior", "show", "behavior:custom"])
             assert result.exit_code == 0
             assert "Custom instructions" in result.output
+
+    @pytest.mark.parametrize("view", ["original", "redacted", "transformed"])
+    def test_behavior_show_applies_disclosure_without_changing_fields_or_facts(
+        self, view, monkeypatch
+    ):
+        runner = CliRunner()
+        monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
+        with runner.isolated_filesystem():
+            original = build_control_plane_asset(
+                name="behavior:review", content="private-marker"
+            )
+            with SQLiteStore(".aig/store.db") as store:
+                stored = candidate_runtime(store).accept_asset(
+                    replace(original, disclosure_view=view)
+                )
+                revision = store.get_runtime_revision()
+                expected = original.content if view == "original" else "[redacted]"
+                for args in (["review"], ["behavior:review", "--json"]):
+                    result = runner.invoke(cli, ["behavior", "show", *args])
+                    assert result.exit_code == 0, result.output
+                    assert expected in result.output
+                    assert "disclosure_view" not in result.output
+                    if view != "original":
+                        assert original.content not in result.output
+                    if "--json" in args:
+                        data = json.loads(result.output)
+                        assert data["content"] == expected
+                        assert data["id"] == stored.id
+                        assert data["content_hash"] == stored.content_hash
+                assert store.get_runtime_revision() == revision
+                assert store.get_asset(stored.id) == stored
 
     def test_show_nonexistent_fails(self):
         """aig behavior show <missing> fails with an error."""

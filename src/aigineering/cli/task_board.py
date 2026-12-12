@@ -26,6 +26,7 @@ from aigineering.cli._task_batch import (
     emit_batch,
     new_batch_key_base,
     preflight_task_batch,
+    validate_batch_key,
     validate_task_ids,
 )
 from aigineering.core.output_satisfaction import selected_output_assets
@@ -268,6 +269,14 @@ def _query_cards(*, as_json, statuses=(), root_id=None):
         _close_context(context)
 
 
+root_option = click.option(
+    "--root",
+    "root_id",
+    default=None,
+    help="Exact root Contract ID; include its descendants.",
+)
+
+
 @click.command("list")
 @click.option(
     "--status",
@@ -291,12 +300,7 @@ def _query_cards(*, as_json, statuses=(), root_id=None):
     ),
     help="Filter by projected status (repeatable).",
 )
-@click.option(
-    "--root",
-    "root_id",
-    default=None,
-    help="Exact root Contract ID; include its descendants.",
-)
+@root_option
 @click.option(
     "--limit", type=click.IntRange(min=1, max=1000), default=50, show_default=True
 )
@@ -337,12 +341,7 @@ def task_list(
 
 
 @click.command("board")
-@click.option(
-    "--root",
-    "root_id",
-    default=None,
-    help="Exact root Contract ID; include its descendants.",
-)
+@root_option
 @click.option("--json", "as_json", is_flag=True, help="Output a JSON envelope.")
 def task_board(root_id: str | None, as_json: bool) -> None:
     """Show a Kanban-style grouping of projected task states."""
@@ -614,14 +613,6 @@ def task_cancel(
     as_json: bool,
 ) -> None:
     """Cancel unfinished tasks by publishing signed Candidates."""
-    from aigineering.cli._task_batch import (
-        collect_task_batch,
-        emit_batch,
-        new_batch_key_base,
-        preflight_task_batch,
-        validate_batch_key,
-        validate_task_ids,
-    )
     from aigineering.cli._common import _persistent_store
     from aigineering.task_publication import (
         CancelPublicationRejected,
@@ -740,7 +731,7 @@ def task_cancel(
         return
     base = idempotency_key or new_batch_key_base("cancel")
     try:
-        preflight_task_batch(lambda: _persistent_snapshot())
+        preflight_task_batch(_persistent_snapshot)
     except QueryProjectionUnavailable as exc:
         _emit_failure(
             _safe_error("Task batch preflight failed", exc),

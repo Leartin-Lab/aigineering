@@ -4,8 +4,8 @@ import pytest
 
 from aigineering.cli._task_batch import (
     collect_task_batch,
-    exact_target_mapping,
     target_key,
+    validate_batch_key,
     validate_task_ids,
 )
 from aigineering.runtime_services import RedisSyncPending
@@ -16,8 +16,8 @@ from aigineering.protocol.runtime_record import create_runtime_record
 
 def test_batch_validation_and_key_are_target_stable():
     ids = validate_task_ids(("task:a", "task:b"))
-    assert target_key("block", "base", ids[0]) == target_key("block", "base", ids[0])
-    assert target_key("block", "base", ids[0]) != target_key("block", "base", ids[1])
+    assert target_key("cancel", "base", ids[0]) == target_key("cancel", "base", ids[0])
+    assert target_key("cancel", "base", ids[0]) != target_key("cancel", "base", ids[1])
     with pytest.raises(ValueError, match="duplicates"):
         validate_task_ids(("task:a", "task:a"))
     with pytest.raises(ValueError, match="64"):
@@ -26,16 +26,14 @@ def test_batch_validation_and_key_are_target_stable():
         validate_task_ids(("\ud800",))
 
 
-def test_exact_target_map_requires_complete_unique_inputs():
-    assert exact_target_mapping(
-        ("a=hold-1", "b=hold-2"), ("a", "b"), multiple_per_target=False
-    ) == {"a": ("hold-1",), "b": ("hold-2",)}
-    with pytest.raises(ValueError, match="every target"):
-        exact_target_mapping(("a=h",), ("a", "b"), multiple_per_target=False)
+def test_cancel_key_is_scoped_to_batch_and_action():
+    with pytest.raises(ValueError, match="blank"):
+        validate_batch_key(" ")
     with pytest.raises(ValueError, match="UTF-8"):
-        exact_target_mapping(("a=\ud800",), ("a",), multiple_per_target=False)
-    with pytest.raises(ValueError, match="duplicates"):
-        exact_target_mapping(("a=h", "a=h"), ("a",), multiple_per_target=True)
+        validate_batch_key("\ud800")
+    key = target_key("cancel", "first", "task:a")
+    assert key != target_key("cancel", "second", "task:a")
+    assert key != target_key("retry", "first", "task:a")
 
 
 def test_collector_preserves_pending_and_continues_known_rejection():

@@ -1,6 +1,7 @@
 """Tests for aig capability descriptor commands."""
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from click.testing import CliRunner
 import aigineering.cli.capability as capability_cli
 import aigineering.cli.infrastructure as cli_infrastructure
 from aigineering.cli.main import cli
+from aigineering.core.control_plane import build_control_plane_asset
 from aigineering.core.sqlite_store import SQLiteStore
 
 
@@ -37,6 +39,9 @@ def initialize_candidate_domain_before_capability_publication(monkeypatch):
 class _MemoryCapabilityProjection:
     def __init__(self):
         self.assets = []
+
+    def read_transaction(self):
+        return nullcontext()
 
     def get_all_assets(self):
         return list(self.assets)
@@ -225,7 +230,7 @@ def test_capability_add_tool_rejects_invalid_contract_without_publication(
 
 
 def test_capability_show_requires_exact_selector_when_name_is_ambiguous(
-    tmp_path: Path, memory_capability_cli
+    tmp_path: Path, memory_capability_cli, monkeypatch
 ):
     schema = tmp_path / "schema.json"
     schema.write_text(json.dumps({"type": "object"}))
@@ -251,13 +256,20 @@ def test_capability_show_requires_exact_selector_when_name_is_ambiguous(
         ]
         assert all(result.exit_code == 0 for result in results)
         first, second = [json.loads(result.output) for result in results]
-
         ambiguous = runner.invoke(cli, ["capability", "show", "shared"])
         assert ambiguous.exit_code != 0
         assert "ambiguous" in ambiguous.output.lower()
         assert first["id"] in ambiguous.output
         assert second["id"] in ambiguous.output
 
+        monkeypatch.setattr(
+            memory_capability_cli,
+            "get_all_assets",
+            lambda: pytest.fail("show scanned unrelated assets"),
+        )
+
+        by_name = runner.invoke(cli, ["capability", "show", "_tool_capability_shared"])
+        assert "ambiguous" in by_name.output.lower()
         by_id = runner.invoke(
             cli, ["capability", "show", "--id", second["id"], "--json"]
         )
@@ -270,6 +282,19 @@ def test_capability_show_requires_exact_selector_when_name_is_ambiguous(
         )
         assert by_storage_name.exit_code != 0
         assert "exactly one" in by_storage_name.output
+
+
+def test_capability_show_rejects_an_exact_non_descriptor_id(memory_capability_cli):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ordinary = build_control_plane_asset(name="sample", content="ordinary body")
+        memory_capability_cli.assets.append(ordinary)
+        result = runner.invoke(
+            cli, ["capability", "show", "--id", ordinary.id, "--json"]
+        )
+        assert result.exit_code == 1
+        assert "No capability descriptor with ID" in result.output
+        assert ordinary.content not in result.output
 
 
 def test_capability_show_reports_cross_kind_logical_name_ambiguity(

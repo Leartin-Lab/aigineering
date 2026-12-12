@@ -10,6 +10,11 @@ import click
 
 from aigineering.asset_publication import slice_publication_effects
 from aigineering.application import persistent_store
+from aigineering.cli._asset_views import (
+    emit_asset_details,
+    emit_asset_list,
+    emit_injected_asset,
+)
 from aigineering.cli._common import (
     _cli_failure,
     _output_json,
@@ -19,6 +24,7 @@ from aigineering.cli._common import (
 from aigineering.cli._candidate import (
     commit_local_effect,
     commit_local_effects,
+    publish_cli_asset,
     require_accepted,
 )
 from aigineering.core.asset_versions import (
@@ -28,12 +34,8 @@ from aigineering.core.asset_versions import (
     resolve_latest,
 )
 from aigineering.core.control_plane import build_control_plane_asset
-from aigineering.core.disclosure import redact_for_disclosure
 from aigineering.core.verification import verify_replacement_claims
-from aigineering.protocol.effect_builders import (
-    asset_proposal_effect,
-    replacement_claim_effect,
-)
+from aigineering.protocol.effect_builders import replacement_claim_effect
 
 
 @click.group("asset")
@@ -115,24 +117,11 @@ def asset_add(
             promptable=promptable,
             content_type="application/json" if content_json else "text",
         )
-        decision = require_accepted(
-            commit_local_effect(
-                store,
-                asset_proposal_effect(proposal),
-                idempotency_key=f"asset:{proposal.id}",
-            )
-        )
-        asset = decision.assets[0]
+        asset = publish_cli_asset(store, proposal, "asset")[0]
     except (LookupError, ValueError) as e:
         raise click.ClickException(str(e)) from e
 
-    if as_json:
-        _output_json(
-            {"id": asset.id, "name": asset.name, "trust_tier": asset.trust_tier}
-        )
-    else:
-        click.echo(f"Asset injected: {asset.name} ({asset.id[:16]}...)")
-        click.echo(f"  trust_tier: {asset.trust_tier}")
+    emit_injected_asset(asset, as_json)
 
 
 @contextmanager
@@ -147,22 +136,7 @@ def asset_list(as_json: bool) -> None:
     """List injected (control-plane) assets in the store."""
     with _asset_reader() as store:
         all_assets = _query_projection(store).get_all_assets()
-    if as_json:
-        result = [
-            {
-                "id": a.id,
-                "name": a.name,
-                "trust_tier": a.trust_tier,
-                "origin": a.origin,
-            }
-            for a in all_assets
-        ]
-        _output_json(result)
-    else:
-        if not all_assets:
-            click.echo("No assets found.")
-        for a in all_assets:
-            click.echo(f"{a.id[:20]:<22} {a.trust_tier:<12} {a.name}")
+    emit_asset_list(all_assets, as_json)
 
 
 @asset_group.command("show")
@@ -189,34 +163,7 @@ def asset_show(name: str | None, asset_id: str | None, as_json: bool) -> None:
             if not matches:
                 _cli_failure("asset_not_found", f"No asset named '{name}'", as_json)
             asset = matches[0]
-    asset = redact_for_disclosure(asset)
-    if as_json:
-        data = {
-            "id": asset.id,
-            "name": asset.name,
-            "content": asset.content,
-            "content_type": asset.content_type,
-            "origin": asset.origin,
-            "trust_tier": asset.trust_tier,
-            "source_uri": asset.source_uri,
-            "promptable": asset.promptable,
-            "disclosure_view": asset.disclosure_view,
-            "signed_by": asset.signed_by,
-            "definition_hash": asset.definition_hash,
-            "content_hash": asset.content_hash,
-        }
-        _output_json(data)
-    else:
-        click.echo(f"id:              {asset.id}")
-        click.echo(f"name:            {asset.name}")
-        click.echo(f"origin:          {asset.origin}")
-        click.echo(f"trust_tier:      {asset.trust_tier}")
-        click.echo(f"promptable:      {asset.promptable}")
-        click.echo(f"disclosure_view: {asset.disclosure_view}")
-        click.echo(f"definition_hash: {asset.definition_hash}")
-        click.echo(f"content_hash:    {asset.content_hash}")
-        click.echo("--- content ---")
-        click.echo(asset.content)
+    emit_asset_details(asset, as_json)
 
 
 @asset_group.command("slice")

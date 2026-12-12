@@ -14,9 +14,8 @@ from aigineering.business import artifacts
 from aigineering.business.document_tools import extract_pdf, extract_text
 from aigineering.business.export import export_bundle
 from aigineering.business.fulltext import fulltext_locations
-from aigineering.cli._candidate import commit_local_effect, require_accepted
+from aigineering.cli._candidate import publish_cli_asset
 from aigineering.cli._common import _output_json, _persistent_store
-from aigineering.protocol.effect_builders import asset_proposal_effect
 
 
 def _errors(function):
@@ -45,14 +44,7 @@ def _publish(store, proposal):
         proposal.id,
         lambda key: proposal if key == proposal.id else store.get_asset(key),
     )
-    decision = require_accepted(
-        commit_local_effect(
-            store,
-            asset_proposal_effect(proposal),
-            idempotency_key=f"artifact:{proposal.id}",
-        )
-    )
-    asset = decision.assets[0]
+    asset = publish_cli_asset(store, proposal, "artifact")[0]
     _output_json(
         {"id": asset.id, "name": asset.name, "kind": artifacts.envelope(asset)["kind"]}
     )

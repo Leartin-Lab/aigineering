@@ -3,8 +3,14 @@
 Ordinary development lands on **dev**. The runtime described here supports
 bounded local single-machine workflows. Delivery claims depend on evidence for
 the exact artifact and case. Python integrations should
-consult the [primitive runtime migration](../../changes/137-closed-primitive-task-runtime.md#public-compatibility)
-and [earlier import changes](../../changes/133-cli-guidance-and-runtime-contraction.md#python-import-migration).
+consult the [primitive runtime migration](../../changes/137-closed-primitive-task-runtime.md#public-compatibility),
+[earlier import changes](../../changes/133-cli-guidance-and-runtime-contraction.md#python-import-migration),
+[Store migration](../../changes/159-store-consolidation.md#python-migration),
+[historical readers](../../changes/160-historical-readers.md#python-migration)
+and [trace snapshots](../../changes/161-trace-index.md).
+
+[Asset and behavior inspection](../../changes/162-cli-asset-views.md) shares
+one disclosure check for text and JSON.
 
 | Area | Current scope |
 | --- | --- |

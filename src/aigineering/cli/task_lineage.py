@@ -79,31 +79,17 @@ def register_task_lineage_command(group: click.Group) -> None:
                     f"target_head={edge['target_head_id']} "
                     f"candidate={edge['candidate_id']}"
                 )
-            elif edge["kind"] == "handoff_publication":
+            elif edge["kind"] in {"handoff_publication", "revision_publication"}:
+                relation = edge["kind"].removesuffix("_publication")
                 click.echo(
                     f"{edge['kind']}: {edge['source_contract_id']} -> "
                     f"{edge['target_contract_id']} "
                     f"source_declaration={edge['source_declaration_id']} "
                     f"source_receipt={edge['source_receipt_id']} "
                     f"source_head={edge['source_head_id']} "
-                    f"handoff_link={edge['handoff_link_id']} "
-                    f"handoff_receipt={edge['handoff_receipt_id']} "
-                    f"handoff_head={edge['handoff_head_id']} "
-                    f"cancelled_terminal={edge['cancelled_terminal_id']} "
-                    f"target_declaration={edge['target_declaration_id']} "
-                    f"target_receipt={edge['target_receipt_id']} "
-                    f"target_head={edge['target_head_id']}"
-                )
-            elif edge["kind"] == "revision_publication":
-                click.echo(
-                    f"{edge['kind']}: {edge['source_contract_id']} -> "
-                    f"{edge['target_contract_id']} "
-                    f"source_declaration={edge['source_declaration_id']} "
-                    f"source_receipt={edge['source_receipt_id']} "
-                    f"source_head={edge['source_head_id']} "
-                    f"revision_link={edge['revision_link_id']} "
-                    f"revision_receipt={edge['revision_receipt_id']} "
-                    f"revision_head={edge['revision_head_id']} "
+                    f"{relation}_link={edge[relation + '_link_id']} "
+                    f"{relation}_receipt={edge[relation + '_receipt_id']} "
+                    f"{relation}_head={edge[relation + '_head_id']} "
                     f"cancelled_terminal={edge['cancelled_terminal_id']} "
                     f"target_declaration={edge['target_declaration_id']} "
                     f"target_receipt={edge['target_receipt_id']} "

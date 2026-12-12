@@ -13,11 +13,8 @@ from typing import Optional
 
 import click
 
-from aigineering.core.ids import (
-    contract_from_fields,
-    hash_asset_content,
-    hash_asset_definition,
-)
+from aigineering.core.control_plane import build_control_plane_asset
+from aigineering.core.ids import contract_from_fields
 from aigineering.core.session import runtime_record_contract_references
 from aigineering.application import (
     build_worker,
@@ -43,6 +40,15 @@ from aigineering.protocol.effect_builders import (
 from aigineering.protocol.types import Asset, Contract, TraceEntry
 from aigineering.protocol.wire import trace_entry_from_dict
 from aigineering.task_views import read_contract_tree
+
+json_output_option = click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Output machine-readable JSON instead of human-readable text.",
+)
+
 
 _QUICK_INPUT_MAX_BYTES = 1_048_576
 _QUICK_INPUT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]*\Z")
@@ -105,18 +111,7 @@ def _load_quick_goal_inputs(
     slot_sources: list[str] = []
     for index, (source_name, content) in enumerate(sources):
         slot = f"aig_input_{run_key}_{index}"
-        content_hash = hash_asset_content(slot, content)
-        assets.append(
-            Asset(
-                id=content_hash,
-                name=slot,
-                content=content,
-                definition_hash=hash_asset_definition(slot),
-                content_hash=content_hash,
-                origin="human",
-                trust_tier="human",
-            )
-        )
+        assets.append(build_control_plane_asset(name=slot, content=content))
         slot_sources.append(f"{slot} (from {source_name})")
     return assets, ", ".join(slot_sources)
 
@@ -422,27 +417,14 @@ def _run_demo(
         effects.append(asset_proposal_effect(config_asset))
 
     if quick_inputs is None:
-        data_file = Asset(
-            id=hash_asset_content("data_file", "Sample data for report generation"),
-            name="data_file",
-            content="Sample data for report generation",
-            definition_hash=hash_asset_definition("data_file"),
-            content_hash=hash_asset_content(
-                "data_file", "Sample data for report generation"
+        input_assets = [
+            build_control_plane_asset(
+                name="data_file", content="Sample data for report generation"
             ),
-            origin="human",
-            trust_tier="human",
-        )
-        citation_db = Asset(
-            id=hash_asset_content("citation_db", "Sample citation database"),
-            name="citation_db",
-            content="Sample citation database",
-            definition_hash=hash_asset_definition("citation_db"),
-            content_hash=hash_asset_content("citation_db", "Sample citation database"),
-            origin="human",
-            trust_tier="human",
-        )
-        input_assets = [data_file, citation_db]
+            build_control_plane_asset(
+                name="citation_db", content="Sample citation database"
+            ),
+        ]
         input_description = "Sample data and citation assets from `aig demo`."
     else:
         input_assets = quick_inputs

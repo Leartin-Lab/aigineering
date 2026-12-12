@@ -8,6 +8,7 @@ from typing import Optional
 import click
 
 from aigineering.cli._common import (
+    json_output_option,
     _asset_names_for,
     _build_asset_name_map,
     _find_trace_for_session,
@@ -34,13 +35,7 @@ from aigineering.protocol.wire import trace_entry_to_dict
 @click.option(
     "--session", "session_id", default=None, help="Read from a specific session ID"
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 @click.option(
     "--tree",
     "tree_output",
@@ -556,13 +551,7 @@ def _print_trace_dag(entries: list[TraceEntry]) -> None:
 @click.option(
     "--session", "session_id", default=None, help="Read from a specific session ID"
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def audit(
     asset_id_filter: Optional[str],
     asset_name_filter: Optional[str],

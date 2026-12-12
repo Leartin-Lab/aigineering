@@ -7,6 +7,7 @@ import sqlite3
 import click
 
 from aigineering.cli._common import (
+    json_output_option,
     _cli_failure,
     _existing_store,
     _output_json,
@@ -181,13 +182,7 @@ def verify_attest(
     required=True,
     help="Definition hash (def:<hex>) to verify content hashes for.",
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def verify_hash(def_hash: str, json_output: bool) -> None:
     """Batch-verify content hashes for all assets under a definition hash."""
     store = _persistent_store()
@@ -222,13 +217,7 @@ def verify_hash(def_hash: str, json_output: bool) -> None:
     default=None,
     help="Filter claims by definition hash.",
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def verify_replacements(def_hash: str | None, json_output: bool) -> None:
     """Verify all replacement claims in the store."""
     store = _persistent_store()
@@ -278,13 +267,7 @@ def verify_replacements(def_hash: str | None, json_output: bool) -> None:
     required=True,
     help="Contract ID to check readiness for",
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def readiness(
     contract_id: str,
     json_output: bool,

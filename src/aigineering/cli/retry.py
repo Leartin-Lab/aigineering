@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import click
 
-from aigineering.cli._common import _persistent_store
+from aigineering.cli._common import _persistent_store, json_output_option
 from aigineering.cli._retry_result import emit_retry_error, emit_retry_success
 from aigineering.task_publication import retry_local_task_result
 
@@ -13,13 +13,7 @@ from aigineering.task_publication import retry_local_task_result
 @click.option(
     "--contract", "contract_id", required=True, help="Original contract ID to retry."
 )
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def retry(
     contract_id: str,
     json_output: bool,

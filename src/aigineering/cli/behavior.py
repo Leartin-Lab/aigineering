@@ -11,10 +11,14 @@ from pathlib import Path
 
 import click
 
-from aigineering.cli._common import _output_json, _persistent_store, _query_projection
-from aigineering.cli._candidate import commit_local_effect, require_accepted
+from aigineering.cli._asset_views import (
+    emit_asset_details,
+    emit_asset_list,
+    emit_injected_asset,
+)
+from aigineering.cli._common import _persistent_store, _query_projection
+from aigineering.cli._candidate import publish_cli_asset
 from aigineering.core.control_plane import build_control_plane_asset
-from aigineering.protocol.effect_builders import asset_proposal_effect
 
 
 BEHAVIOR_PREFIX = "behavior:"
@@ -70,25 +74,11 @@ def behavior_add(
             promptable=True,
             content_type="text",
         )
-        decision = require_accepted(
-            commit_local_effect(
-                store,
-                asset_proposal_effect(proposal),
-                idempotency_key=f"asset:{proposal.id}",
-            )
-        )
-        asset = decision.assets[0]
+        asset = publish_cli_asset(store, proposal, "asset")[0]
     except (LookupError, ValueError) as e:
         raise click.ClickException(str(e)) from e
 
-    if as_json:
-        _output_json(
-            {"id": asset.id, "name": asset.name, "trust_tier": asset.trust_tier}
-        )
-    else:
-        click.echo(f"Behaviour asset injected: {asset.name} ({asset.id[:16]}...)")
-        click.echo(f"  trust_tier: {asset.trust_tier}")
-        click.echo(f"  source:     {file_path}")
+    emit_injected_asset(asset, as_json, source=file_path)
 
 
 @behavior_group.command("list")
@@ -99,24 +89,9 @@ def behavior_list(as_json: bool) -> None:
     all_assets = _query_projection(store).get_all_assets()
     behavior_assets = [a for a in all_assets if a.name.startswith(BEHAVIOR_PREFIX)]
 
-    if as_json:
-        result = [
-            {
-                "id": a.id,
-                "name": a.name,
-                "trust_tier": a.trust_tier,
-                "origin": a.origin,
-            }
-            for a in behavior_assets
-        ]
-        _output_json(result)
-    else:
-        if not behavior_assets:
-            click.echo("No behaviour assets found.")
-            return
-        for a in behavior_assets:
-            display_name = a.name[len(BEHAVIOR_PREFIX) :]
-            click.echo(f"{a.id[:20]:<22} {a.trust_tier:<12} {display_name}")
+    emit_asset_list(
+        behavior_assets, as_json, noun="behaviour assets", prefix=BEHAVIOR_PREFIX
+    )
 
 
 @behavior_group.command("show")
@@ -135,30 +110,4 @@ def behavior_show(name: str, as_json: bool) -> None:
     if not matches:
         raise click.ClickException(f"No behaviour asset named '{name}'")
 
-    asset = matches[0]
-    if as_json:
-        data = {
-            "id": asset.id,
-            "name": asset.name,
-            "content": asset.content,
-            "content_type": asset.content_type,
-            "origin": asset.origin,
-            "trust_tier": asset.trust_tier,
-            "source_uri": asset.source_uri,
-            "promptable": asset.promptable,
-            "signed_by": asset.signed_by,
-            "definition_hash": asset.definition_hash,
-            "content_hash": asset.content_hash,
-        }
-        _output_json(data)
-    else:
-        click.echo(f"id:              {asset.id}")
-        click.echo(f"name:            {asset.name}")
-        click.echo(f"origin:          {asset.origin}")
-        click.echo(f"trust_tier:      {asset.trust_tier}")
-        click.echo(f"promptable:      {asset.promptable}")
-        click.echo(f"definition_hash: {asset.definition_hash}")
-        click.echo(f"content_hash:    {asset.content_hash}")
-        click.echo(f"source_uri:      {asset.source_uri}")
-        click.echo("--- content ---")
-        click.echo(asset.content)
+    emit_asset_details(matches[0], as_json, behavior=True)

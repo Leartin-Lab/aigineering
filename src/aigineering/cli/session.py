@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import click
 
-from aigineering.cli._common import _output_json, _redact_sealed
+from aigineering.cli._common import _output_json, _redact_sealed, json_output_option
 from aigineering.core.session import SessionStore
 from aigineering.protocol.wire import session_to_dict
 
@@ -15,13 +15,7 @@ def session() -> None:
 
 
 @session.command("ls")
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@json_output_option
 def session_ls(json_output: bool) -> None:
     """List sessions with id and created_at."""
     store = SessionStore()

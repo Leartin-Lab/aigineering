@@ -56,44 +56,6 @@ def target_key(action: str, base: str, contract_id: str) -> str:
     return f"task-bulk-v1:{action}:{digest}"
 
 
-def exact_target_mapping(
-    values: Sequence[str],
-    contract_ids: Sequence[str],
-    *,
-    multiple_per_target: bool,
-) -> dict[str, tuple[str, ...]]:
-    """Parse complete ``TASK=RECORD`` mappings without normalizing IDs."""
-    targets = set(contract_ids)
-    parsed: dict[str, list[str]] = {contract_id: [] for contract_id in contract_ids}
-    seen: set[tuple[str, str]] = set()
-    for value in values:
-        if not isinstance(value, str):
-            raise ValueError("target mappings must be text")
-        target, separator, record_id = value.partition("=")
-        if not separator or not target.strip() or not record_id.strip():
-            raise ValueError("target mapping must be TASK_ID=RECORD_ID")
-        try:
-            target.encode("utf-8", errors="strict")
-            record_id.encode("utf-8", errors="strict")
-        except UnicodeEncodeError as exc:
-            raise ValueError("target mapping must contain valid UTF-8") from exc
-        if target not in targets:
-            raise ValueError(f"mapping references unselected Contract {target!r}")
-        pair = (target, record_id)
-        if pair in seen:
-            raise ValueError("target mappings must not contain duplicates")
-        seen.add(pair)
-        if parsed[target] and not multiple_per_target:
-            raise ValueError(f"Contract {target!r} must have exactly one mapping")
-        parsed[target].append(record_id)
-    missing = [contract_id for contract_id, records in parsed.items() if not records]
-    if missing:
-        raise ValueError(f"every target needs an exact mapping: {', '.join(missing)}")
-    return {
-        contract_id: tuple(sorted(records)) for contract_id, records in parsed.items()
-    }
-
-
 def preflight_task_batch(open_snapshot: Callable[[], object]) -> None:
     """Complete collaboration and domain preflight before any target publication."""
     require_collaboration()

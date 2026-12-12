@@ -40,6 +40,7 @@ from aigineering.agent.tool_registry_loader import (
 from aigineering.agent.tool_worker import ToolWorker
 
 from aigineering.cli._common import (
+    json_output_option,
     WORKSPACE_INIT_MESSAGE,
     _existing_store,
     _asset_names_for,
@@ -282,6 +283,56 @@ def _validate_run_options(ctx: click.Context, params: dict) -> None:
         )
 
 
+worker_option = click.option(
+    "--worker",
+    "worker_kind",
+    type=click.Choice(["mock", "llm"]),
+    default="llm",
+    show_default=True,
+    help="Worker implementation; mock is only for explicit tests and dry runs.",
+)
+model_option = click.option(
+    "--model",
+    default=None,
+    envvar="AIGINEERING_MODEL",
+    help="LLM model name (or AIGINEERING_MODEL).",
+)
+base_url_option = click.option(
+    "--base-url",
+    default="https://api.openai.com/v1",
+    envvar="AIGINEERING_BASE_URL",
+    show_default=True,
+    help="OpenAI-compatible base URL when --worker llm.",
+)
+timeout_option = click.option(
+    "--timeout",
+    type=float,
+    default=60.0,
+    show_default=True,
+    help="Request timeout in seconds.",
+)
+capability_option = click.option(
+    "--capability",
+    "capabilities_str",
+    default=None,
+    help="Comma-separated provider capabilities (e.g. tool_calling,json_schema).",
+)
+behavior_label_option = click.option(
+    "--behavior-label",
+    "behavior_labels",
+    multiple=True,
+    default=(),
+    help="Behavior label to inject (repeatable).",
+)
+save_config_option = click.option(
+    "--save-config",
+    "save_config",
+    is_flag=True,
+    default=False,
+    help="Persist a sealed provider config snapshot before running.",
+)
+
+
 @click.command("run")
 @click.option(
     "--config",
@@ -335,39 +386,15 @@ def _validate_run_options(ctx: click.Context, params: dict) -> None:
     multiple=True,
     help="Explicit mock preset as contract_name=raw_output (repeatable).",
 )
-@click.option(
-    "--worker",
-    "worker_kind",
-    type=click.Choice(["mock", "llm"]),
-    default="llm",
-    show_default=True,
-    help="Worker implementation; mock is only for explicit tests and dry runs.",
-)
+@worker_option
 @click.option(
     "--worker-id",
     default=None,
     help="Durable execution identity; use a separate ID for an independent reviewer.",
 )
-@click.option(
-    "--model",
-    default=None,
-    envvar="AIGINEERING_MODEL",
-    help="LLM model name (or AIGINEERING_MODEL).",
-)
-@click.option(
-    "--base-url",
-    default="https://api.openai.com/v1",
-    envvar="AIGINEERING_BASE_URL",
-    show_default=True,
-    help="OpenAI-compatible base URL when --worker llm.",
-)
-@click.option(
-    "--timeout",
-    type=float,
-    default=60.0,
-    show_default=True,
-    help="Request timeout in seconds.",
-)
+@model_option
+@base_url_option
+@timeout_option
 @click.option(
     "--max-retries",
     type=click.IntRange(min=0),
@@ -394,39 +421,16 @@ def _validate_run_options(ctx: click.Context, params: dict) -> None:
     default=None,
     help="Provider response wire format; omitted leaves provider defaults unchanged.",
 )
-@click.option(
-    "--capability",
-    "capabilities_str",
-    default=None,
-    help="Comma-separated provider capabilities (e.g. tool_calling,json_schema).",
-)
+@capability_option
 @click.option(
     "--tool-registry",
     default=None,
     metavar="MODULE:FACTORY",
     help="Explicit local ToolRegistry factory; loads trusted operator code.",
 )
-@click.option(
-    "--behavior-label",
-    "behavior_labels",
-    multiple=True,
-    default=(),
-    help="Behavior label to inject (repeatable).",
-)
-@click.option(
-    "--save-config",
-    "save_config",
-    is_flag=True,
-    default=False,
-    help="Persist a sealed provider config snapshot before running.",
-)
-@click.option(
-    "--json",
-    "json_output",
-    is_flag=True,
-    default=False,
-    help="Output machine-readable JSON instead of human-readable text.",
-)
+@behavior_label_option
+@save_config_option
+@json_output_option
 @click.option(
     "--input",
     "input_specs",
@@ -1279,34 +1283,10 @@ def _emit_run_result(payload: dict, json_output: bool) -> None:
 
 @click.command("demo")
 @click.argument("goal")
-@click.option(
-    "--worker",
-    "worker_kind",
-    type=click.Choice(["mock", "llm"]),
-    default="llm",
-    show_default=True,
-    help="Worker implementation; mock is only for explicit tests and dry runs.",
-)
-@click.option(
-    "--model",
-    default=None,
-    envvar="AIGINEERING_MODEL",
-    help="LLM model name (or AIGINEERING_MODEL).",
-)
-@click.option(
-    "--base-url",
-    default="https://api.openai.com/v1",
-    envvar="AIGINEERING_BASE_URL",
-    show_default=True,
-    help="OpenAI-compatible base URL when --worker llm.",
-)
-@click.option(
-    "--timeout",
-    type=float,
-    default=60.0,
-    show_default=True,
-    help="Request timeout in seconds.",
-)
+@worker_option
+@model_option
+@base_url_option
+@timeout_option
 @click.option(
     "--max-retries",
     type=int,
@@ -1314,26 +1294,9 @@ def _emit_run_result(payload: dict, json_output: bool) -> None:
     show_default=True,
     help="Maximum retries for transient errors.",
 )
-@click.option(
-    "--capability",
-    "capabilities_str",
-    default=None,
-    help="Comma-separated provider capabilities (e.g. tool_calling,json_schema).",
-)
-@click.option(
-    "--behavior-label",
-    "behavior_labels",
-    multiple=True,
-    default=(),
-    help="Behavior label to inject (repeatable).",
-)
-@click.option(
-    "--save-config",
-    "save_config",
-    is_flag=True,
-    default=False,
-    help="Persist a sealed provider config snapshot before running.",
-)
+@capability_option
+@behavior_label_option
+@save_config_option
 def demo(
     goal: str,
     worker_kind: str,
