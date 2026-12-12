@@ -10,6 +10,8 @@ from aigineering.core.runtime_projection import (
     ContractView,
     RuntimeProjection,
 )
+from aigineering.core.disclosure import disclosure_blocker
+from aigineering.core.projection_store_view import ProjectionStoreView
 from aigineering.core.lifecycle_facts import TERMINAL_EVENTS
 from aigineering.core.store import require_operational_store
 from aigineering.core.acceptance import validate_asset_publication
@@ -150,17 +152,13 @@ def project_task_status(
         if entry.usage_metadata is not None
     ]
 
-    selected_outputs = selected_output_assets(contract, store)
-    outputs_satisfied = all(name in selected_outputs for name in contract.outputs)
-    status = _status_from_facts(
-        contract,
-        store,
-        view,
-        attempt_outcome,
-        outputs_satisfied=outputs_satisfied,
-    )
+    outputs_satisfied = view.outputs_satisfied
+    status = _status_from_facts(contract, store, view, attempt_outcome)
     output_assets = (
-        {name: asset.id for name, asset in selected_outputs.items()}
+        {
+            name: asset.id
+            for name, asset in selected_output_assets(contract, store).items()
+        }
         if status == "completed"
         else _output_assets(contract, store)
     )
@@ -170,6 +168,18 @@ def project_task_status(
         else {}
     )
     qualification_pending = bool(qualification_pending_outputs)
+    disclosure_reason = None
+    if (
+        status == "ready"
+        and not qualification_pending
+        and contract.sensitive_input_policy
+    ):
+        disclosure_store = (
+            query_context.disclosure_store if query_context is not None else store
+        )
+        disclosure_reason = disclosure_blocker(contract, disclosure_store)
+        if disclosure_reason is not None:
+            status = "blocked"
     failure_details = _descendant_failure_details(
         contract,
         store,
@@ -182,6 +192,8 @@ def project_task_status(
     )
     failure_details.extend(reported_failures)
     blockers = list(view.blockers)
+    if disclosure_reason is not None:
+        blockers.append(disclosure_reason)
     if qualification_pending and "qualification:independent_acceptance" not in blockers:
         blockers.append("qualification:independent_acceptance")
     if status not in {"completed", "failed", "cancelled", "unreachable"}:
@@ -349,16 +361,12 @@ def _status_from_facts(
     store,
     view: ContractView,
     attempt_outcome: str,
-    *,
-    outputs_satisfied: bool | None = None,
 ) -> str:
     if view.terminal == "conflict":
         return "stalled"
     if view.terminal is not None:
         return "completed" if view.terminal == "complete" else view.terminal
-    if outputs_satisfied is None:
-        outputs_satisfied = all_outputs_satisfied(contract, store)
-    if outputs_satisfied:
+    if view.outputs_satisfied:
         return "completed"
     if attempt_outcome == "expanded":
         return "expanded"
@@ -762,7 +770,6 @@ def _reported_method_failures(contract, projection_context, *, query_context=Non
         if isinstance(declared_id, str):
             declarations_by_id.setdefault(declared_id, []).append(row)
             declaration_order.setdefault(declared_id, ordinal)
-    from aigineering.core.projection_store_view import ProjectionStoreView
 
     view = query_context or ProjectionStoreView(projection_context)
     candidates = []

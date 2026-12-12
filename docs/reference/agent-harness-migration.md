@@ -211,10 +211,12 @@ schema:
 | `task create --json` | `ok`, `contract_id`, `name`, `outputs` | Click usage or publication errors can use Click's command error output. |
 | `task status ID --json` | projected task fields such as `status`, `blockers`, `outputs`, and `integrity` | Missing task or inconsistent integrity exits nonzero; inspect the emitted error or integrity details. |
 | `task result ID --json` | `ok`, `data` (`contract_id`, `status`, `outputs`, `written_path`), `revision` | Incomplete or unqualified results return an error envelope and nonzero exit; invalid output selection may exit 2. |
-| `worker next --json` | A claimed package object | No eligible task can return `null`, a capability-blocked object, or a policy-blocked object. Errors exit nonzero. |
+| `worker next --json` | A claimed package object | `null` for no work, `blocked_capability` for otherwise ready work outside this Worker's capabilities or pools, or `policy_blocked` for a disclosure refusal. With `--contract ID` the result concerns only that task. Errors exit nonzero. |
 | `worker submit --json` | Submission result from the shared committer | Rejection or synchronization errors exit nonzero. A synchronization error can follow commit, and current output may not retain accepted IDs; restore Redis and inspect task status/audit before deciding whether to replay the exact Candidate. |
 | `worker package --json` | `view: operator_package_preview`, `submittable: false`, metadata | Missing task exits nonzero. It never returns package identity or asset bodies. |
 
+After a targeted pull returns `null`, use `aig task status ID --json` to
+inspect missing inputs, an existing claim, or other blockers for that ID.
 Use `task show`, `task audit`, and `task lineage` when status alone does not
 explain a blocker or successor. `task lineage` currently verifies supported
 containment, retry, recovery-from-proven-invocation-failure, handoff, and

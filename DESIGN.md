@@ -154,6 +154,9 @@ They do not authorize claims, change output eligibility, qualify Assets or
 repair history. Pending independent acceptance is reported separately from
 missing recovery. Tool, provider and local invocation observations are
 auxiliary evidence, not signed business facts.
+Task status and input readiness expose disclosure blockers, and a directed
+Worker pull reports capability mismatches within its requested scope.
+See [change 149](changes/149-task-readiness-and-claim-diagnostics.md).
 
 ## Review and application surfaces
 

@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
@@ -50,13 +51,14 @@ def test_worker_next_relays_claim_decision_before_output_and_closes(monkeypatch)
         claim_candidate=lambda **_kwargs: SimpleNamespace(id="signed-claim"),
     )
     monkeypatch.setattr("aigineering.cli.worker._persistent_store", lambda: store)
+    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
     monkeypatch.setattr(
         "aigineering.cli.worker.ensure_local_worker_host",
         lambda *_args, **_kwargs: host,
     )
     monkeypatch.setattr(
         "aigineering.cli.worker.claim_next_application_package",
-        lambda *args, **kwargs: events.append("claim") or None,
+        lambda *args, **kwargs: events.append("claim"),
     )
     monkeypatch.setattr(
         "aigineering.cli.worker.sync_runtime", lambda _store: events.append("sync")
@@ -77,6 +79,7 @@ def test_worker_next_reports_writer_auth_failure_without_traceback(monkeypatch):
         claim_candidate=lambda **_kwargs: SimpleNamespace(id="signed-claim"),
     )
     monkeypatch.setattr("aigineering.cli.worker._persistent_store", lambda: store)
+    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
     monkeypatch.setattr(
         "aigineering.cli.worker.ensure_local_worker_host",
         lambda *_args, **_kwargs: host,
@@ -96,6 +99,46 @@ def test_worker_next_reports_writer_auth_failure_without_traceback(monkeypatch):
         "status": "error",
     }
     assert "Traceback" not in result.output
+    assert store.closed
+
+
+@pytest.mark.parametrize("json_output", [True, False])
+def test_worker_next_renders_same_worker_scoped_capability_diagnostic(
+    monkeypatch, json_output
+):
+    store = _Store()
+    host = SimpleNamespace(
+        registration_version="1",
+        claim_candidate=lambda **_kwargs: SimpleNamespace(id="signed-claim"),
+    )
+    monkeypatch.setattr("aigineering.cli.worker._persistent_store", lambda: store)
+    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.worker.ensure_local_worker_host",
+        lambda *_args, **_kwargs: host,
+    )
+    monkeypatch.setattr(
+        "aigineering.cli.worker.claim_next_application_package",
+        lambda *args, blocked_capability_ids, **kwargs: blocked_capability_ids.append(
+            "task:qualified"
+        ),
+    )
+    monkeypatch.setattr("aigineering.cli.worker.sync_runtime", lambda _store: None)
+
+    args = ["worker", "next"] + (["--json"] if json_output else [])
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
+    if json_output:
+        assert json.loads(result.output) == {
+            "status": "blocked_capability",
+            "worker_id": "cli-worker",
+            "contracts": ["task:qualified"],
+            "message": "This Worker lacks required routing capability or pool membership.",
+        }
+    else:
+        assert "task:qualified" in result.output
+        assert "Blocked for this Worker" in result.output
     assert store.closed
 
 

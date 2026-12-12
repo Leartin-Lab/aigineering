@@ -40,19 +40,10 @@ def redact_for_disclosure(asset: Asset) -> Asset:
 
 
 def compute_disclosure(contract: Contract, store: AssetReader) -> list[Asset]:
-    seen: set[str] = set()
-    result: list[Asset] = []
-    input_assets: list[Asset] = []
-
-    for asset in read_contract_input_assets(contract, store):
-        if not asset.promptable:
-            continue
-        if asset.id not in seen:
-            seen.add(asset.id)
-            input_assets.append(asset)
-            result.append(asset)
-
+    input_assets = _promptable_input_assets(contract, store)
     _enforce_sensitive_input_policy(contract, input_assets, store)
+    seen = {asset.id for asset in input_assets}
+    result = list(input_assets)
 
     if contract.id.startswith(("task:v4:", "task:v5:", "task:v6:")):
         label_assets = tuple(
@@ -78,6 +69,30 @@ def compute_disclosure(contract: Contract, store: AssetReader) -> list[Asset]:
             result.append(asset)
 
     return [redact_for_disclosure(asset) for asset in result]
+
+
+def disclosure_blocker(contract: Contract, store: AssetReader) -> str | None:
+    """Return a safe stable reason when canonical input disclosure is blocked."""
+    if not contract.sensitive_input_policy:
+        return None
+    try:
+        input_assets = _promptable_input_assets(contract, store)
+        _enforce_sensitive_input_policy(contract, input_assets, store)
+    except DisclosurePolicyError:
+        return "disclosure_rejected"
+    except (LookupError, TypeError, ValueError):
+        return "context_invalid"
+    return None
+
+
+def _promptable_input_assets(contract: Contract, store: AssetReader) -> list[Asset]:
+    seen: set[str] = set()
+    result: list[Asset] = []
+    for asset in read_contract_input_assets(contract, store):
+        if asset.promptable and asset.id not in seen:
+            seen.add(asset.id)
+            result.append(asset)
+    return result
 
 
 def _enforce_sensitive_input_policy(

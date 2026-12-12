@@ -82,6 +82,9 @@ def test_claim_routes_before_asset_and_projection_reads(tmp_path, monkeypatch):
                 store,
                 worker_id=host.worker_id,
                 contract_id=ineligible.id,
+                claim_candidate=host.claim_candidate(
+                    request_id="ineligible-target", contract_id=ineligible.id
+                ),
             )
             is None
         )
@@ -91,10 +94,12 @@ def test_claim_routes_before_asset_and_projection_reads(tmp_path, monkeypatch):
             store,
             worker_id=host.worker_id,
             contract_id=eligible.id,
+            claim_candidate=host.claim_candidate(
+                request_id="eligible-target", contract_id=eligible.id
+            ),
         )
         assert claimed is not None
-        assert counts["all_contracts"] == 0
-        assert counts["all_assets"] == 1
+        assert counts == {"all_contracts": 0, "all_assets": 0}
     finally:
         store.close()
 

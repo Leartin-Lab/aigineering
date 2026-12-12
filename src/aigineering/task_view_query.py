@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from types import MappingProxyType
 
 from aigineering.core.projection_context import EffectProjectionContext
+from aigineering.core.projection_store_view import ProjectionStoreView
 from aigineering.core.runtime_projection import RuntimeProjection
 
 _TASK_STATUS_FACT_TYPES = frozenset({"attempt.closed", "lifecycle.terminal"})
@@ -84,6 +86,10 @@ class TaskViewQueryContext:
                 available_names=frozenset(asset.name for asset in self.assets),
             ),
         )
+
+    @cached_property
+    def disclosure_store(self) -> ProjectionStoreView:
+        return ProjectionStoreView(self.effect_projection)
 
     def scan_runtime_records(
         self, *, after_revision=0, through_revision=None, record_type=None

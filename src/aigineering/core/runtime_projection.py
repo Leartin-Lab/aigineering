@@ -25,6 +25,7 @@ from aigineering.core.store_capabilities import (
 from aigineering.protocol.wire import asset_from_dict
 
 if TYPE_CHECKING:
+    from aigineering.core.store import OperationalStoreProtocol
     from aigineering.protocol.runtime_record import RuntimeRecord
     from aigineering.protocol.types import Contract
 
@@ -50,6 +51,41 @@ class ContractView:
     claim_status: str | None
     budget_remaining: int
     projection_hash: str
+
+
+def project_claim_view(
+    store: OperationalStoreProtocol, contract: Contract
+) -> ContractView:
+    """Read the target facts and ancestor terminals used by the claim writer."""
+    records = list(
+        store.read_task_facts(
+            contract.id,
+            (
+                "lifecycle.terminal",
+                "allowance.granted",
+                "allowance.reserved",
+                "allowance.returned",
+                "allowance.extinguished",
+                "claim.granted",
+                "claim.released",
+                "claim.expired",
+                "claim.submitted",
+            ),
+        )
+    )
+    visited = {contract.id}
+    parent_id = contract.parent_id
+    while parent_id and parent_id not in visited:
+        visited.add(parent_id)
+        parent = store.get_contract(parent_id)
+        if parent is None:
+            break
+        records.extend(store.read_task_facts(parent_id, ("lifecycle.terminal",)))
+        parent_id = parent.parent_id
+    projection = RuntimeProjection(
+        store, store, runtime_records=tuple(enumerate(records, 1))
+    )
+    return projection.contract_view(contract)
 
 
 class RuntimeProjection:

@@ -9,6 +9,7 @@ import pytest
 from conftest import candidate_runtime, hosted_worker
 
 from aigineering.agent.llm import LLMWorker, ProviderError
+from aigineering.agent.mock import MockWorker
 from aigineering.agent.prompt import contract_prompt
 from aigineering.cli.task_state import project_task_status
 from aigineering.core.task_productivity import project_task_productivity
@@ -30,6 +31,7 @@ from aigineering.core.signing import Ed25519Signer
 from aigineering.core.trace import create_entry
 from aigineering.core.record_conflict import ImmutableRecordConflict
 from aigineering.core.store import MemoryStore
+from aigineering.core.provenance import sign_asset
 from aigineering.core.worker_routing import (
     WorkerRegistration,
     eligible_workers,
@@ -37,7 +39,7 @@ from aigineering.core.worker_routing import (
 )
 from aigineering.protocol.candidate import ActorKey, create_genesis_manifest
 from aigineering.protocol.runtime_record import create_runtime_record
-from aigineering.protocol.types import Candidate, Contract
+from aigineering.protocol.types import Asset, Candidate, Contract
 from aigineering.protocol.wire import trace_entry_to_dict
 
 
@@ -218,6 +220,323 @@ def test_missing_capability_is_visible_in_task_projection():
             "message": "no registered worker currently satisfies routing constraints",
         }
     ]
+
+
+def _forbid_full_claim_reads(store, monkeypatch):
+    scan = store.scan_runtime_records
+
+    def typed_scan(**options):
+        assert options.get("record_type"), "claim must not scan all runtime facts"
+        return scan(**options)
+
+    def no_asset_scan():
+        raise AssertionError("claim must not enumerate unrelated assets")
+
+    monkeypatch.setattr(store, "scan_runtime_records", typed_scan)
+    monkeypatch.setattr(store, "get_all_assets", no_asset_scan)
+
+
+def test_targeted_claim_diagnostic_only_checks_the_target(monkeypatch):
+    store = SQLiteStore()
+    target = Contract(
+        id="task:target",
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    unrelated = Contract(
+        id="task:unrelated",
+        inputs=("missing-input",),
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    store.add_contract(target)
+    store.add_contract(unrelated)
+    store.register_worker(WorkerRegistration("worker:text", capabilities=("text",)))
+
+    def fail_global_scan():
+        raise AssertionError("targeted claim must not enumerate unrelated contracts")
+
+    read_task_facts = store.read_task_facts
+
+    def target_facts(contract_id, kinds):
+        assert contract_id == target.id
+        return read_task_facts(contract_id, kinds)
+
+    _forbid_full_claim_reads(store, monkeypatch)
+    monkeypatch.setattr(store, "get_all_contracts", fail_global_scan)
+    monkeypatch.setattr(store, "read_task_facts", target_facts)
+    blocked_ids = []
+    claimed = claim_next_package(
+        store,
+        worker_id="worker:text",
+        contract_id=target.id,
+        blocked_capability_ids=blocked_ids,
+    )
+
+    assert claimed is None
+    assert blocked_ids == [target.id]
+    assert store.get_claim(target.id) is None
+    store.close()
+
+
+def test_global_claim_diagnostic_contains_only_qualified_route_mismatches(monkeypatch):
+    store = SQLiteStore()
+    ready = Contract(
+        id="task:ready-mismatch",
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    missing_input = Contract(
+        id="task:missing-input-mismatch",
+        inputs=("source",),
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    missing_pool = Contract(
+        id="task:pool-mismatch",
+        outputs=("report",),
+        budget=1,
+        worker_pools=("research",),
+    )
+    store.add_contract(ready)
+    store.add_contract(missing_input)
+    store.add_contract(missing_pool)
+    store.register_worker(WorkerRegistration("worker:text", capabilities=("text",)))
+    _forbid_full_claim_reads(store, monkeypatch)
+
+    blocked_ids = []
+    claimed = claim_next_package(
+        store, worker_id="worker:text", blocked_capability_ids=blocked_ids
+    )
+
+    assert claimed is None
+    assert blocked_ids == [ready.id, missing_pool.id]
+    assert store.get_claim(ready.id) is None
+    assert store.get_claim(missing_input.id) is None
+    store.close()
+
+
+def test_disclosure_blocker_prevents_capability_diagnostic(monkeypatch):
+    store = SQLiteStore()
+    setup = candidate_runtime(store)
+    setup.accept_asset(
+        sign_asset(
+            Asset(
+                id="",
+                name="sensitive-input",
+                content="synthetic untrusted evidence",
+                origin="test",
+                trust_tier="untrusted",
+            )
+        )
+    )
+    contract = setup.accept_contract(
+        Contract(
+            id="",
+            inputs=("sensitive-input",),
+            outputs=("report",),
+            budget=1,
+            worker_capabilities=("vision",),
+            sensitive_input_policy={"required_trust_tier": "observed"},
+        )
+    )
+    worker = MockWorker(worker_id="worker:text")
+    worker.registration = lambda: WorkerRegistration(
+        worker.worker_id, capabilities=("text",)
+    )
+    monkeypatch.setattr(
+        "aigineering.runtime_services.sync_runtime", lambda *_a, **_k: None
+    )
+    _host_for(setup, store, worker)
+    blocked_ids = []
+    claimed = claim_next_package(
+        store, worker_id="worker:text", blocked_capability_ids=blocked_ids
+    )
+
+    assert claimed is None
+    assert blocked_ids == []
+    assert not any(
+        event.event_type == "disclosure_policy_rejected"
+        for event in store.get_by_contract(contract.id)
+    )
+    store.close()
+
+
+@pytest.mark.parametrize("capability", ["text", "vision"])
+def test_unreadable_bound_input_precedes_capability_diagnostics(
+    monkeypatch, capability
+):
+    from aigineering.core.control_plane import (
+        build_control_plane_asset,
+        build_control_plane_contract,
+    )
+
+    with SQLiteStore() as store:
+        setup = candidate_runtime(store)
+        asset = setup.accept_asset(
+            build_control_plane_asset(name="source", content="fixture")
+        )
+        contract = setup.accept_contract(
+            build_control_plane_contract(
+                name="bound input",
+                inputs=("source",),
+                outputs=("report",),
+                budget=1,
+                worker_capabilities=("vision",),
+                sensitive_input_policy={"input_asset_bindings": {"source": [asset.id]}},
+            )
+        )
+        worker = MockWorker(worker_id="worker:bounded")
+        worker.registration = lambda: WorkerRegistration(
+            worker.worker_id, capabilities=(capability,)
+        )
+        monkeypatch.setattr(
+            "aigineering.runtime_services.sync_runtime", lambda *args, **kwargs: None
+        )
+        host = _host_for(setup, store, worker)
+        command = host.claim_candidate(request_id="read-bound", contract_id=contract.id)
+        get_asset = store.get_asset
+        monkeypatch.setattr(
+            store, "get_asset", lambda key: None if key == asset.id else get_asset(key)
+        )
+        _forbid_full_claim_reads(store, monkeypatch)
+
+        blocked_ids = []
+        options = dict(
+            worker_id=worker.worker_id,
+            contract_id=contract.id,
+            claim_candidate=command,
+            blocked_capability_ids=blocked_ids,
+        )
+        if capability == "vision":
+            with pytest.raises(ValueError, match="missing Asset"):
+                claim_next_package(store, **options)
+        else:
+            assert claim_next_package(store, **options) is None
+        assert blocked_ids == []
+        assert store.get_claim(contract.id) is None
+
+
+def test_existing_claim_prevents_capability_diagnostic():
+    store = SQLiteStore()
+    contract = Contract(
+        id="task:already-claimed",
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    store.add_contract(contract)
+    store.register_worker(WorkerRegistration("worker:vision", capabilities=("vision",)))
+    claimed = claim_next_package(store, worker_id="worker:vision")
+    assert claimed is not None
+
+    store.register_worker(WorkerRegistration("worker:text", capabilities=("text",)))
+    blocked_ids = []
+    claimed = claim_next_package(
+        store, worker_id="worker:text", blocked_capability_ids=blocked_ids
+    )
+
+    assert claimed is None
+    assert blocked_ids == []
+    assert store.get_claim(contract.id)["status"] == "active"
+    store.close()
+
+
+def test_busy_worker_does_not_report_capability_blocker(monkeypatch):
+    store = SQLiteStore()
+    routable = Contract(id="task:routable", outputs=("report",), budget=1)
+    mismatched = Contract(
+        id="task:mismatched",
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    store.add_contract(routable)
+    store.add_contract(mismatched)
+    store.register_worker(
+        WorkerRegistration("worker:text", capabilities=("text",), capacity=1)
+    )
+    first = claim_next_package(store, worker_id="worker:text")
+    assert first is not None and first.contract.id == routable.id
+
+    def fail_asset_scan(*_args, **_kwargs):
+        raise AssertionError("a busy Worker has no capability diagnostic candidates")
+
+    monkeypatch.setattr(store, "get_all_assets", fail_asset_scan)
+    blocked_ids = []
+    claimed = claim_next_package(
+        store, worker_id="worker:text", blocked_capability_ids=blocked_ids
+    )
+
+    assert claimed is None
+    assert blocked_ids == []
+    store.close()
+
+
+def test_normal_claim_does_not_load_mismatched_disclosure_before_success(monkeypatch):
+    store = SQLiteStore()
+    ready = Contract(id="task:ready", outputs=("report",), budget=1)
+    mismatched = Contract(
+        id="task:mismatch",
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    store.add_contract(ready)
+    store.add_contract(mismatched)
+    store.register_worker(WorkerRegistration("worker:text", capabilities=("text",)))
+    from aigineering.runtime import compute_disclosure as original_disclosure
+
+    disclosed_contracts = []
+
+    def track_disclosure(contract, current_store):
+        disclosed_contracts.append(contract.id)
+        return original_disclosure(contract, current_store)
+
+    monkeypatch.setattr("aigineering.runtime.compute_disclosure", track_disclosure)
+    claimed = claim_next_package(store, worker_id="worker:text")
+
+    assert claimed is not None and claimed.contract.id == ready.id
+    assert disclosed_contracts == [ready.id]
+    store.close()
+
+
+def test_normal_empty_route_preserves_early_return_and_skips_order_hook(monkeypatch):
+    store = SQLiteStore()
+    contract = Contract(
+        id="task:mismatch",
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("vision",),
+    )
+    store.add_contract(contract)
+    store.register_worker(WorkerRegistration("worker:text", capabilities=("text",)))
+
+    def fail_extra_read(*_args, **_kwargs):
+        raise AssertionError("normal claim must preserve the empty-route fast path")
+
+    original_scan = store.scan_runtime_records
+    scan_calls = []
+
+    def count_runtime_scan(*args, **kwargs):
+        scan_calls.append((args, kwargs))
+        return original_scan(*args, **kwargs)
+
+    monkeypatch.setattr(store, "get_all_assets", fail_extra_read)
+    monkeypatch.setattr(store, "scan_runtime_records", count_runtime_scan)
+    result = claim_next_package(
+        store,
+        worker_id="worker:text",
+        order_contract_ids=fail_extra_read,
+    )
+
+    assert result is None
+    assert len(scan_calls) == 1
+    store.close()
 
 
 def test_invalid_descendant_activation_is_visible_from_root_projection():

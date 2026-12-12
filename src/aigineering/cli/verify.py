@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import click
 
 from aigineering.cli._common import _output_json, _persistent_store
+from aigineering.application import persistent_store
 from aigineering.cli._candidate import require_accepted
 from aigineering.core.sufficiency import check_sufficiency
+from aigineering.core.disclosure import disclosure_blocker
 from aigineering.core.ids import acceptance_policy_id
 from aigineering.core.verification import (
     batch_verify_definition,
@@ -228,16 +232,36 @@ def readiness(
     json_output: bool,
 ) -> None:
     """Check contract readiness and produce a sufficiency report."""
-    store = _persistent_store()
-    contract = store.get_contract(contract_id)
-    if contract is None:
+    try:
+        store = persistent_store(read_only=True)
+    except (OSError, ValueError, sqlite3.Error):
         if json_output:
-            _output_json({"error": f"Contract '{contract_id}' not found."})
+            _output_json({"ok": False, "error": "store_unavailable"})
         else:
-            click.echo(f"Contract '{contract_id}' not found.")
-        return
+            click.echo(
+                "Could not open the task store for inspection (store_unavailable)."
+            )
+        raise click.exceptions.Exit(1) from None
+    with store, store.read_transaction():
+        revision = store.get_runtime_revision()
+        contract = store.get_contract(contract_id)
+        if contract is None:
+            if json_output:
+                _output_json({"ok": False, "error": "not_found"})
+            else:
+                click.echo(f"Contract {contract_id!r} does not exist (not_found).")
+            raise click.exceptions.Exit(1)
 
-    report = check_sufficiency(contract, store)
+        report = check_sufficiency(contract, store)
+        disclosure_reason = (
+            None if report["missing_inputs"] else disclosure_blocker(contract, store)
+        )
+        report["blockers"] = (
+            [disclosure_reason] if disclosure_reason is not None else []
+        )
+        report["revision"] = revision
+        if report["blockers"] and report["recommendation"] == "exec":
+            report["recommendation"] = "escalate"
 
     if json_output:
         _output_json(report)
@@ -246,6 +270,9 @@ def readiness(
     click.echo(f"Readiness report for contract '{contract.name}' ({contract.id}):")
     click.echo(f"  Recommendation: {report['recommendation']}")
     click.echo(f"  Sufficient:      {report['sufficiency_ok']}")
+    click.echo(f"  Revision:        {report['revision']}")
+    if report["blockers"]:
+        click.echo(f"  Blockers:        {report['blockers']}")
     if report["missing_inputs"]:
         click.echo(f"  Missing inputs:  {report['missing_inputs']}")
     if report["stale_assets"]:

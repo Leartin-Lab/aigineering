@@ -74,9 +74,11 @@ def collaboration_service(store, *, redis_url: str | None = None):
     )
 
 
-def persistent_store(db_path: str = ".aig/store.db") -> SQLiteStore:
+def persistent_store(
+    db_path: str = ".aig/store.db", *, read_only: bool = False
+) -> SQLiteStore:
     """Open the default local operational StorePort."""
-    return SQLiteStore(db_path=db_path)
+    return SQLiteStore(db_path=db_path, read_only=read_only)
 
 
 def query_projection(store, *, redis_url: str | None = None, strict: bool = True):

@@ -351,12 +351,14 @@ def worker_next(
                     contract_id=contract_id,
                     lease_seconds=lease_seconds,
                 )
+            blocked_capability_ids: list[str] = []
             claimed = claim_next_application_package(
                 store,
                 worker_id=worker_id,
                 lease_seconds=lease_seconds,
                 contract_id=contract_id,
                 claim_candidate=claim_candidate,
+                blocked_capability_ids=blocked_capability_ids,
                 expected_registration_version=(
                     host.registration_version if candidate_json is None else None
                 ),
@@ -385,32 +387,25 @@ def worker_next(
                 click.echo(pkg.to_json())
             return
 
-        if json_output:
-            constrained = [
-                contract.id
-                for contract in store.get_all_contracts()
-                if contract.worker_capabilities or contract.worker_pools
-            ]
-            if constrained:
+        if blocked_capability_ids:
+            if json_output:
                 _output_json(
                     {
                         "status": "blocked_capability",
                         "worker_id": worker_id,
-                        "contracts": constrained,
-                        "message": "No eligible registered worker can claim constrained work.",
+                        "contracts": blocked_capability_ids,
+                        "message": "This Worker lacks required routing capability or pool membership.",
                     }
                 )
             else:
-                _output_json(None)
+                click.echo(
+                    "Blocked for this Worker: required routing capability or pool "
+                    f"membership is missing for {', '.join(blocked_capability_ids)}."
+                )
+        elif json_output:
+            _output_json(None)
         else:
-            constrained = any(
-                contract.worker_capabilities or contract.worker_pools
-                for contract in store.get_all_contracts()
-            )
-            if constrained:
-                click.echo("Blocked: no eligible registered worker capability.")
-            else:
-                click.echo("No ready contracts.")
+            click.echo("No ready contracts.")
     finally:
         store.close()
 

@@ -2755,47 +2755,10 @@ class SQLiteStore:
         claim_id = f"lease:{compute_content_hash(f'{contract_id}|{worker_id}|{now.isoformat()}')}"
         try:
             self._conn.execute("BEGIN IMMEDIATE")
-            from aigineering.core.runtime_projection import RuntimeProjection
+            from aigineering.core.runtime_projection import project_claim_view
 
             contract = self.get_contract(contract_id)
-            from aigineering.core.activation import activation_names
-
-            records = {}
-            current = contract
-            visited = set()
-            while current is not None and current.id not in visited:
-                visited.add(current.id)
-                kinds = ("lifecycle.terminal",)
-                if current.id == contract_id:
-                    kinds += (
-                        "allowance.granted",
-                        "allowance.reserved",
-                        "allowance.returned",
-                        "allowance.extinguished",
-                        "claim.granted",
-                        "claim.released",
-                        "claim.expired",
-                        "claim.submitted",
-                    )
-                records.update(
-                    {row.id: row for row in self.read_task_facts(current.id, kinds)}
-                )
-                current = (
-                    self.get_contract(current.parent_id) if current.parent_id else None
-                )
-            names = set(contract.inputs) if contract is not None else set()
-            if contract is not None:
-                try:
-                    names.update(activation_names(contract.activation))
-                except (ValueError, RecursionError):
-                    pass  # Canonical projection reports invalid_activation.
-            projection = RuntimeProjection(
-                self,
-                self,
-                runtime_records=tuple(enumerate(records.values(), 1)),
-                available_names={name for name in names if self.has_asset_named(name)},
-            )
-            if contract is None or not projection.contract_view(contract).enabled:
+            if contract is None or not project_claim_view(self, contract).enabled:
                 self._conn.rollback()
                 return None
             existing = self._conn.execute(

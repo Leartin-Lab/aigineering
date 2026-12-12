@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import click
 from click.testing import CliRunner
+import pytest
 
 from aigineering.cli import task_board as task_board_cli
 from aigineering.cli.run import _finish_target_run
@@ -230,7 +231,10 @@ def test_signed_submitted_independent_outputs_are_a_qualification_blocker(
     reopened.close()
 
 
-def test_pending_view_accepts_admitted_graph_without_a_target_claim(tmp_path):
+@pytest.mark.parametrize("disclosure_policy", [None, {"required_signer": "reviewer"}])
+def test_pending_view_accepts_admitted_graph_without_a_target_claim(
+    tmp_path, disclosure_policy
+):
     from test_shared_definition_output import _world, _graph_output_effects
 
     store, publisher, actors = _world(tmp_path)
@@ -240,8 +244,14 @@ def test_pending_view_accepts_admitted_graph_without_a_target_claim(tmp_path):
         "verifier_capabilities": ["policy.review"],
         "required_attestations": 1,
     }
-    task = _publish_task(
-        store, publisher, name="any-source target", outputs=("final",), policy=policy
+    task = publisher.accept_contract(
+        build_control_plane_contract(
+            name="any-source target",
+            outputs=("final",),
+            budget=5,
+            acceptance_policy=policy,
+            sensitive_input_policy=disclosure_policy,
+        )
     )
     _definition, _content, _assertion, effects = _graph_output_effects(
         publisher,
@@ -259,6 +269,7 @@ def test_pending_view_accepts_admitted_graph_without_a_target_claim(tmp_path):
     assert status["status"] != "completed"
     assert status["qualification_pending_outputs"] == {"final": asset.id}
     assert "qualification:independent_acceptance" in status["blockers"]
+    assert "disclosure_rejected" not in status["blockers"]
     assert tuple(store.scan_runtime_records()) == before
     assert status["outputs_satisfied"] is False
     store.close()
@@ -441,6 +452,7 @@ def test_terminal_expansion_active_claim_and_unclaimed_ready_precedence():
         activation_satisfied=True,
         budget_remaining=1,
         blockers=(),
+        outputs_satisfied=False,
     )
     assert _status_from_facts(contract, store, base_view, "") == "ready"
     assert (

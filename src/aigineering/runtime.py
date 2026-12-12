@@ -14,10 +14,10 @@ from uuid import uuid4
 from aigineering.agent.llm import LLMWorker, ProviderError
 from aigineering.agent.mock import MockWorker
 from aigineering.agent.worker import WorkerExecutionError, WorkerHost
-from aigineering.core.activation import check_activation
 from aigineering.core.disclosure import (
     DisclosurePolicyError,
     compute_disclosure,
+    disclosure_blocker,
 )
 from aigineering.core.store import require_operational_store
 from aigineering.plugins.recovery import (
@@ -25,7 +25,7 @@ from aigineering.plugins.recovery import (
     schedule_projection_recovery,
 )
 from aigineering.plugins.task_semantics import method_payload
-from aigineering.core.runtime_projection import RuntimeProjection
+from aigineering.core.runtime_projection import project_claim_view
 from aigineering.core.commitment import (
     CandidateCommitRejected,
     CandidateCommitter,
@@ -185,8 +185,10 @@ def claim_next_package(
     claim_runtime_records=(),
     claim_candidate=None,
     order_contract_ids: Callable[[tuple[str, ...]], tuple[str, ...]] | None = None,
+    blocked_capability_ids: list[str] | None = None,
 ) -> ClaimedPackage | None:
-    """Claim the next ready contract and return its worker package."""
+    """Claim one package. On no work, optionally append otherwise-ready routing mismatches."""
+
     store = require_operational_store(store)
     if claim_candidate is not None:
         command = authenticate_worker_command(claim_candidate, "worker.claim", store)
@@ -228,38 +230,37 @@ def claim_next_package(
     registered_worker = store.get_worker_registration(worker_id)
     if contract_id is not None:
         selected = store.get_contract(contract_id)
-        if selected is None or not _worker_can_claim(selected, registered_worker):
+        if selected is None:
             return None
         contracts = [selected]
     else:
         contracts = store.get_all_contracts()
-    routed_contracts = [
-        contract
-        for contract in contracts
-        if _worker_can_claim(contract, registered_worker)
-    ]
-    if not routed_contracts:
+    routed_contracts: list[Contract] = []
+    incompatible_contracts: list[Contract] = []
+    explain_mismatch = (
+        blocked_capability_ids is not None
+        and registered_worker is not None
+        and registered_worker.enabled
+        and registered_worker.active_claims < registered_worker.capacity
+    )
+    for contract in contracts:
+        if _worker_can_claim(contract, registered_worker):
+            routed_contracts.append(contract)
+        elif explain_mismatch and (
+            contract.worker_capabilities or contract.worker_pools
+        ):
+            incompatible_contracts.append(contract)
+    if not routed_contracts and not incompatible_contracts:
         return None
     policy_blockers: list[DisclosurePolicyError] = []
-    if contract_id is None and order_contract_ids is not None:
+    if routed_contracts and contract_id is None and order_contract_ids is not None:
         if not callable(order_contract_ids):
             raise ValueError("claim order hook must be callable")
         routed_contracts = _reorder_routed_contracts(
             routed_contracts, order_contract_ids
         )
-    available_names = {a.name for a in store.get_all_assets()}
-    projection = RuntimeProjection(
-        store,
-        store,
-        runtime_records=tuple(store.scan_runtime_records()),
-        available_names=available_names,
-    )
     for contract in routed_contracts:
-        if contract.activation and not check_activation(
-            contract.activation, available_names
-        ):
-            continue
-        view = projection.contract_view(contract)
+        view = project_claim_view(store, contract)
         if not view.enabled:
             continue
 
@@ -320,6 +321,14 @@ def claim_next_package(
     if policy_blockers:
         reasons = [reason for exc in policy_blockers for reason in exc.reasons]
         raise DisclosurePolicyError(policy_blockers[0].contract_id, reasons)
+    if blocked_capability_ids is not None:
+        for contract in incompatible_contracts:
+            if (
+                store.get_claim(contract.id) is None
+                and project_claim_view(store, contract).enabled
+                and disclosure_blocker(contract, store) is None
+            ):
+                blocked_capability_ids.append(contract.id)
     return None
 
 
