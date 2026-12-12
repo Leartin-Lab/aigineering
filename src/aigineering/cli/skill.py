@@ -7,6 +7,7 @@ import json
 import click
 
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
+from aigineering.cli._asset_views import descriptor_content
 from aigineering.cli._candidate import publish_cli_asset
 from aigineering.core.skill_loader import SkillLoader
 
@@ -57,8 +58,10 @@ def skill_list(as_json: bool) -> None:
     result = []
     for asset in skills:
         try:
-            content = json.loads(asset.content)
+            content = descriptor_content(asset)
         except json.JSONDecodeError:
+            content = {}
+        if not isinstance(content, dict):
             content = {}
         result.append(
             {

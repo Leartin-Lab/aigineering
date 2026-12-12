@@ -14,3 +14,9 @@ IDs belonging to unrelated Assets.
 
 The private batch helper `exact_target_mapping` for retired hold operations
 was removed. Historical hold records remain readable.
+
+Descriptor inspection applies the same rule before parsing JSON. Hidden
+capability and MCP bodies display as `[redacted]`. An ambiguous capability
+selector reports `unknown` for a hidden version. For a hidden Skill descriptor,
+`aig skill list` uses the public Asset name and leaves the body hash empty.
+The stored Asset, its ID and its own content hash remain unchanged.

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import json
-
 import click
 
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
-from aigineering.cli._asset_views import asset_summary, emit_asset_list
+from aigineering.cli._asset_views import (
+    asset_summary,
+    descriptor_content,
+    emit_asset_list,
+)
 from aigineering.cli.capability import (
     descriptor_trust_option,
     read_json_object,
@@ -134,7 +136,7 @@ def mcp_show(name: str, as_json: bool) -> None:
         raise click.ClickException(f"No MCP descriptor named '{name}'")
 
     descriptor = matches[0]
-    content = json.loads(descriptor.content)
+    content = descriptor_content(descriptor)
     if as_json:
         _output_json(
             {

@@ -40,3 +40,22 @@ def test_cli_and_http_asset_reads_use_the_canonical_redaction_owner():
     )
     assert "redact_for_disclosure(asset)" in http_function
     assert "disclosure_view=asset.disclosure_view" in http_function
+
+
+def test_descriptor_views_share_disclosure_before_json_decoding():
+    directory = ROOT / "src/aigineering/cli"
+    views = (directory / "_asset_views.py").read_text()
+    owner = _function(views, "descriptor_content")
+    calls = {
+        ast.unparse(node.func): node.lineno
+        for node in ast.walk(owner)
+        if isinstance(node, ast.Call)
+    }
+    assert calls["redact_for_disclosure"] < calls["json.loads"]
+    for module in ("capability", "mcp", "skill"):
+        source = (directory / f"{module}.py").read_text()
+        assert "descriptor_content(" in source
+        assert not any(
+            isinstance(node, ast.Attribute) and node.attr == "content"
+            for node in ast.walk(ast.parse(source))
+        )

@@ -1,5 +1,7 @@
 """Shared CLI Asset rendering with canonical disclosure for content reads."""
 
+import json
+
 import click
 
 from aigineering.cli._common import _output_json
@@ -76,3 +78,11 @@ def emit_asset_details(asset: Asset, as_json: bool, *, behavior: bool = False) -
         click.echo(f"source_uri:      {asset.source_uri}")
     click.echo("--- content ---")
     click.echo(asset.content)
+
+
+def descriptor_content(asset: Asset) -> object:
+    """Only decode original content. A hidden descriptor has no visible fields."""
+    asset = redact_for_disclosure(asset)
+    if asset.disclosure_view != "original":
+        return asset.content
+    return json.loads(asset.content)

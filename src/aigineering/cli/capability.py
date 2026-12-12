@@ -8,7 +8,7 @@ from typing import Any
 
 import click
 
-from aigineering.cli._asset_views import emit_asset_list
+from aigineering.cli._asset_views import descriptor_content, emit_asset_list
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
 from aigineering.cli._candidate import publish_cli_asset
 from aigineering.core.capability_descriptors import (
@@ -75,7 +75,7 @@ def _descriptor_json(asset) -> dict[str, object]:
         "name": asset.name,
         "trust_tier": asset.trust_tier,
         "source_uri": asset.source_uri,
-        "content": json.loads(asset.content),
+        "content": descriptor_content(asset),
         "definition_hash": asset.definition_hash,
         "content_hash": asset.content_hash,
     }
@@ -268,7 +268,7 @@ def show_capability(name: str | None, descriptor_id: str | None, as_json: bool) 
 
 def _descriptor_version(asset) -> str:
     try:
-        content = json.loads(asset.content)
+        content = descriptor_content(asset)
     except (TypeError, ValueError):
         return "unknown"
     version = content.get("version") if isinstance(content, dict) else None
