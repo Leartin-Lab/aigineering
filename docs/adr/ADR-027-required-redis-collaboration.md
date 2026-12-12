@@ -1,6 +1,6 @@
 # ADR-027: Require Redis for operational task collaboration
 
-Status: Accepted for the local development implementation
+Status: Partially superseded by [ADR-049](ADR-049-local-collaboration.md) for backend selection and installation
 Date: 2026-10-03
 Supersedes: ADR-016's optional application configuration and automatic fallback
 

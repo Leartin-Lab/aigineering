@@ -114,7 +114,9 @@ def test_expiration_maintenance_reads_only_active_claims_and_typed_replay(
     monkeypatch.setattr(
         "aigineering.application.require_redis", lambda *a, **k: object()
     )
-    monkeypatch.setattr("aigineering.local_publication.require_redis", lambda: object())
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: object()
+    )
     monkeypatch.setattr(
         "aigineering.local_publication.sync_runtime", lambda *a, **k: None
     )

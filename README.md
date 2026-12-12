@@ -24,15 +24,15 @@ appropriate checks.
 - Keep an existing Harness's model and tool loop behind the signed Worker API.
 
 Development branch: **dev**, for bounded local single-machine CLI workflows.
-SQLite owns facts and claims; **Redis is required** for application discovery,
-event feeds and wakeups. Version metadata alone does not qualify a delivery:
+SQLite owns facts and claims. Local discovery, events and Worker wakeups
+work without Redis. For a shared relay, see [Redis setup](docs/reference/task-board.md). Version metadata alone does not qualify a delivery:
 claims depend on evidence for the applicable case. General unattended delivery,
 production MCP transport and distributed deployment are outside current support.
 See [support and limits](docs/reference/development-status.md).
 
 ## Start with one task
 
-Requires Python 3.11+ and Redis. Use the source checkout for the supplied examples.
+Requires Python 3.11+. Use the source checkout for the supplied examples.
 
 ```bash
 git clone https://github.com/Leartin-Lab/aigineering.git
@@ -40,8 +40,6 @@ cd aigineering
 python -m venv .venv
 source .venv/bin/activate
 pip install -e .
-docker compose up -d redis
-aig redis status --json
 
 export AIGINEERING_API_KEY="your-provider-key"
 export AIGINEERING_MODEL="your-model"

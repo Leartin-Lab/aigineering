@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from aigineering.application import require_redis
+from aigineering.application import require_collaboration
 from aigineering.core.acceptance import (
     acceptance_policy_id,
     validate_asset_publication,
@@ -459,7 +459,7 @@ def publish_task_review_request(
     budget: int = 1,
     idempotency_key: str | None = None,
 ) -> tuple[dict, int]:
-    require_redis()
+    require_collaboration()
     source, target, policy, rubric_ids, evidence_ids = _request_fields(
         store,
         source_contract_id,
@@ -499,7 +499,7 @@ def publish_task_review_decision(
     key_id: str | None = None,
     key_file: str | Path | None = None,
 ) -> tuple[dict, int]:
-    require_redis()
+    require_collaboration()
     validate_task_review_decision(
         store,
         request_id,
@@ -582,7 +582,7 @@ def publish_task_review_decision(
 
 def task_review_records(store, source_contract_id: str) -> tuple[list[dict], int]:
     """Read current Asset relations and immutable legacy review records."""
-    require_redis()
+    require_collaboration()
     if store.get_contract(source_contract_id) is None:
         raise LookupError(f"unknown Contract {source_contract_id!r}")
     from aigineering.application import collaboration_service

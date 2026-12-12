@@ -8,7 +8,7 @@ and [earlier import changes](../../changes/133-cli-guidance-and-runtime-contract
 
 | Area | Current scope |
 | --- | --- |
-| Runtime | Signed Candidates, transactional SQLite facts and claims, rebuildable views; Redis is required application infrastructure. |
+| Runtime | Signed Candidates, transactional SQLite facts and claims, rebuildable views. Local discovery and events work without Redis. A selected Redis relay is strict. |
 | Tasks and CLI | Create, run, inspect, cancel, retry, review and export ordinary tasks and Assets. |
 | Output matching | Any admitted Asset may meet frozen name, Definition, content, producer and shape conditions. No root, origin or task-tree completion gate. |
 | Planning and tools | Bounded ordinary child tasks; tool calls require real causal funding. Scope permits but does not require a call. |

@@ -11,9 +11,9 @@ accepted.
 
 ## 1. Declare inputs and authority
 
-- Use a selected workspace and its signed domain. Redis is required for normal
-  discovery, event feeds and Worker wakeups; SQLite stores signed facts and
-  claim state.
+- Use a selected workspace and its signed domain. Local mode uses SQLite for
+  discovery, events and Worker wakeups. Setting `AIGINEERING_REDIS_URL` selects
+  a strict Redis relay. SQLite owns signed facts and claims in both modes.
 - Publish or select exact input Assets. Freeze input roles, output
   requirements, capabilities and a real causal budget in the Contract.
 - Give child work only scope and funding available from its parent.

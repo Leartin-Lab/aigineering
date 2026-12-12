@@ -529,7 +529,7 @@ class TestAssetShow:
             )
             self._use_store(monkeypatch, store)
             monkeypatch.setattr(
-                "aigineering.cli.infrastructure.require_redis", lambda: None
+                "aigineering.cli.infrastructure.require_collaboration", lambda: None
             )
             assert asset_cli._persistent_store() is store
             assert isinstance(asset_cli._query_projection(store), StoreQueryProjection)

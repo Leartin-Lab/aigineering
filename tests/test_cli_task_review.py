@@ -133,9 +133,9 @@ def _setup(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         runtime_services, "collaboration_service", lambda _store: NoopSync()
     )
-    monkeypatch.setattr(cli, "require_redis", lambda: None)
+    monkeypatch.setattr(cli, "require_collaboration", lambda: None)
     monkeypatch.setattr(cli, "collaboration_service", lambda _store: NoopSync())
-    monkeypatch.setattr(service, "require_redis", lambda: None)
+    monkeypatch.setattr(service, "require_collaboration", lambda: None)
     monkeypatch.setattr(service, "sync_runtime", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         cli, "_persistent_snapshot", lambda: SQLiteStore.snapshot_from_path(database)

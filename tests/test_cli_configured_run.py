@@ -83,7 +83,9 @@ def test_configured_run_once_selects_shared_cycle_service(monkeypatch, tmp_path)
     config.write_text("[run]\nfleet='workers.toml'\n", encoding="utf-8")
     prepared = object()
     calls = []
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.run.prepare_configured_run",
         lambda *_args, **_kwargs: prepared,
@@ -162,7 +164,9 @@ def test_cycle_resume_commands_quote_config_paths_with_spaces(monkeypatch, tmp_p
             projection={"status": "running", "blockers": ["claim:ready"]},
         )
 
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.run.prepare_configured_run",
         lambda *_args, **_kwargs: prepared,
@@ -228,7 +232,9 @@ def test_configured_run_accepts_task_and_resume_alias(monkeypatch, tmp_path):
     config.write_text("", encoding="utf-8")
     resumes: list[str | None] = []
     once_values: list[bool] = []
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.run.prepare_configured_run",
         lambda _path, *, resume_task_id=None: (
@@ -277,7 +283,9 @@ def test_configured_fleet_once_selects_shared_cycle_service(monkeypatch, tmp_pat
     config.write_text("", encoding="utf-8")
     prepared = object()
     calls = []
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.fleet.prepare_configured_run",
         lambda _path, *, resume_task_id=None: prepared,
@@ -326,7 +334,9 @@ def test_configured_fleet_once_human_shows_only_safe_failure_diagnostics(
 ):
     config = tmp_path / "workers.toml"
     config.write_text("", encoding="utf-8")
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.fleet.prepare_configured_run",
         lambda *_args, **_kwargs: object(),
@@ -418,7 +428,9 @@ def test_configured_run_rejects_conflicting_modes_before_service(monkeypatch, tm
         raise AssertionError("invalid CLI combination must fail before service")
 
     monkeypatch.setattr("aigineering.cli.run.prepare_configured_run", unexpected)
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     runner = CliRunner()
     for args in (
         ["goal"],
@@ -445,7 +457,9 @@ def test_configured_run_once_accepts_exact_resume_target(monkeypatch, tmp_path):
     prepared = object()
     prepared_targets = []
     service_calls = []
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.run.prepare_configured_run",
         lambda _path, *, resume_task_id=None: (
@@ -670,7 +684,9 @@ def test_full_configured_failure_exposes_projection_and_exact_audit_guidance(
     config = tmp_path / "workers.toml"
     config.write_text("", encoding="utf-8")
     module = "aigineering.cli.fleet" if fleet else "aigineering.cli.run"
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(f"{module}.prepare_configured_run", lambda *_a, **_k: object())
     monkeypatch.setattr(
         f"{module}.run_configured",

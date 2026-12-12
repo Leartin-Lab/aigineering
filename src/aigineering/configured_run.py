@@ -7,7 +7,7 @@ from pathlib import Path
 from dataclasses import replace
 
 from aigineering.core.capability_descriptors import create_tool_descriptor
-from aigineering.application import persistent_store, require_redis
+from aigineering.application import persistent_store, require_collaboration
 from aigineering.runtime_services import sync_runtime
 from aigineering.core.input_bindings import input_asset_bindings
 from aigineering.core.contract_admission import validate_contract_commitment
@@ -104,7 +104,7 @@ def run_configured(
         raise ValueError(
             f"resume Store does not exist at {prepared.db_path!r}; resume requires an existing root"
         )
-    require_redis()
+    require_collaboration()
     store = persistent_store(prepared.db_path)
     try:
         if prepared.resume_task_id is not None:

@@ -58,7 +58,7 @@ def _workspace(tmp_path, monkeypatch, names=("first", "second")):
         return SQLiteStore(database)
 
     monkeypatch.setattr(application, "require_redis", lambda: None)
-    monkeypatch.setattr(local_publication, "require_redis", lambda: None)
+    monkeypatch.setattr(local_publication, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_k: None)
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *_a, **_k: None)
     monkeypatch.setattr(task_publication, "sync_runtime", lambda *_a, **_k: None)
@@ -68,11 +68,11 @@ def _workspace(tmp_path, monkeypatch, names=("first", "second")):
         "_persistent_snapshot",
         lambda: SQLiteStore.snapshot_from_path(database),
     )
-    monkeypatch.setattr(task_board, "require_redis", lambda: None)
+    monkeypatch.setattr(task_board, "require_collaboration", lambda: None)
     monkeypatch.setattr(
         task_board, "collaboration_service", lambda _s: _Collaboration()
     )
-    monkeypatch.setattr(task_batch, "require_redis", lambda: None)
+    monkeypatch.setattr(task_batch, "require_collaboration", lambda: None)
     monkeypatch.setattr(
         task_batch, "collaboration_service", lambda _s: _Collaboration()
     )

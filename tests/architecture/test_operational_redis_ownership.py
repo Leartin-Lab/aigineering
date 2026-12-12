@@ -29,3 +29,28 @@ def test_execution_entries_sync_after_commit_and_use_redis_wakes():
     assert "sync_runtime(store)" in source
     assert "collaboration_service(store).wait(" in source
     assert "read_contract_tree(store, target_contract_id)" in source
+
+
+def test_local_collaboration_is_read_only_and_backend_selection_is_central():
+    import tomllib
+
+    package = ROOT / "src/aigineering"
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert all(not dep.startswith("redis") for dep in project["dependencies"])
+    assert any(
+        dep.startswith("redis") for dep in project["optional-dependencies"]["redis"]
+    )
+    for path in package.rglob("*.py"):
+        if path != package / "application.py":
+            assert "AIGINEERING_COLLABORATION" not in path.read_text(), path
+    local = (package / "local_collaboration.py").read_text()
+    for forbidden in (
+        "append_runtime_record(",
+        "commit_ingress_batch(",
+        "claim_next_package(",
+        "publish_effects(",
+        "add_contract(",
+        "import redis",
+        "get_all_contracts(",
+    ):
+        assert forbidden not in local

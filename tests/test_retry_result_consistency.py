@@ -42,9 +42,9 @@ def _workspace(tmp_path: Path, monkeypatch):
     key_path = tmp_path / ".aig" / "identity" / "root.ed25519"
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(key_path))
     monkeypatch.setattr(application, "require_redis", lambda: None)
-    monkeypatch.setattr(infrastructure, "require_redis", lambda: None)
-    monkeypatch.setattr(task_board, "require_redis", lambda: None)
-    monkeypatch.setattr(local_publication, "require_redis", lambda: None)
+    monkeypatch.setattr(infrastructure, "require_collaboration", lambda: None)
+    monkeypatch.setattr(task_board, "require_collaboration", lambda: None)
+    monkeypatch.setattr(local_publication, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         task_board, "collaboration_service", lambda _store: _Collaboration()
@@ -259,7 +259,7 @@ def test_retry_preflight_redis_failure_has_no_operation_result(
     def unavailable():
         raise QueryProjectionUnavailable(marker)
 
-    monkeypatch.setattr(local_publication, "require_redis", unavailable)
+    monkeypatch.setattr(local_publication, "require_collaboration", unavailable)
     with _snapshot(database) as store:
         contract_ids_before = {contract.id for contract in store.get_all_contracts()}
     result = _invoke(spelling, original.id)

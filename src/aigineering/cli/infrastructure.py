@@ -8,7 +8,7 @@ from functools import wraps
 import click
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import require_redis
+from aigineering.application import require_collaboration
 from aigineering.cli._common import _output_json
 from aigineering.runtime_services import RedisSyncPending
 
@@ -47,7 +47,7 @@ def protect_commands(group: click.Group, path: tuple[str, ...] = ()) -> None:
                 if offline and operation not in _OFFLINE_READS:
                     raise click.UsageError(
                         "--offline permits only task status/audit, trace/audit, "
-                        "session show/ls and domain show; execution and mutation require Redis."
+                        "session show/ls and domain show; omit --offline for execution and mutation."
                     )
                 try:
                     preflight_validator = getattr(
@@ -56,7 +56,7 @@ def protect_commands(group: click.Group, path: tuple[str, ...] = ()) -> None:
                     if callable(preflight_validator):
                         preflight_validator(ctx, kwargs)
                     if not offline and operation[0] not in {"redis", "cache"}:
-                        require_redis()
+                        require_collaboration()
                     return callback(*args, **kwargs)
                 except QueryProjectionUnavailable as exc:
                     payload = {

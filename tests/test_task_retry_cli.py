@@ -24,7 +24,9 @@ def test_task_retry_publishes_signed_successor_and_preserves_source(
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "identity/root.ed25519"))
     store = SQLiteStore(database)
     ensure_local_domain(store)
-    monkeypatch.setattr("aigineering.local_publication.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.local_publication.sync_runtime", lambda *_a, **_kw: None
     )
@@ -58,7 +60,7 @@ def test_task_retry_publishes_signed_successor_and_preserves_source(
 
     import aigineering.cli.task_board as board
 
-    monkeypatch.setattr(board, "require_redis", lambda: None)
+    monkeypatch.setattr(board, "require_collaboration", lambda: None)
     monkeypatch.setattr(board, "persistent_store", lambda: SQLiteStore(database))
     monkeypatch.setattr(board, "query_projection", lambda live: live)
     monkeypatch.setattr(board, "collaboration_service", lambda _store: _Collaboration())

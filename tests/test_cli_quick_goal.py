@@ -50,7 +50,9 @@ def test_quick_goal_rejects_unused_wait_options_before_setup(
     def forbidden(*_args, **_kwargs):
         raise AssertionError("unused quick option must reject before setup")
 
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr("aigineering.cli.run._load_quick_goal_inputs", forbidden)
     monkeypatch.setattr("aigineering.cli.run._persistent_store", forbidden)
     result = CliRunner().invoke(

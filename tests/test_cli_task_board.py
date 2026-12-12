@@ -148,7 +148,7 @@ def _attach_cli(monkeypatch, db_path):
 
     monkeypatch.setattr(board, "_persistent_snapshot", open_store)
     monkeypatch.setattr(board, "persistent_store", open_store)
-    monkeypatch.setattr(board, "require_redis", lambda: None)
+    monkeypatch.setattr(board, "require_collaboration", lambda: None)
     monkeypatch.setattr(board, "collaboration_service", collaboration)
     monkeypatch.setattr(board, "query_projection", lambda store: _Projection(store))
     return services

@@ -15,7 +15,7 @@ import math
 from typing import Any
 from uuid import uuid4
 
-from aigineering.application import collaboration_service, require_redis
+from aigineering.application import collaboration_service, require_collaboration
 from aigineering.runtime_services import (
     claim_next_application_package,
     order_application_contract_ids,
@@ -150,7 +150,7 @@ def run_local_fleet(
     """Run independent local Worker slots until one target becomes terminal."""
     if not hosts:
         raise ValueError("local fleet requires at least one WorkerHost")
-    require_redis()
+    require_collaboration()
     stop = Event()
     errors: Queue[str] = Queue()
     failure_details: Queue[dict[str, Any]] = Queue()
@@ -287,7 +287,7 @@ def run_local_cycle(
     ):
         raise ValueError("timeout must be a finite positive number")
     deadline = time.monotonic() + float(timeout) if timeout is not None else None
-    require_redis()
+    require_collaboration()
     publishers = ensure_local_runtime_publishers(store)
     initial_revision = store.get_runtime_revision()
     maintenance_before = run_runtime_maintenance_step(
@@ -458,7 +458,7 @@ def _run_slot(
     try:
         publishers = ensure_local_runtime_publishers(store)
         while not stop.is_set():
-            require_redis()
+            require_collaboration()
             claimed = _claim_one(
                 store, host, publishers, target_contract_id=target_contract_id
             )
@@ -579,7 +579,7 @@ def _run_persistent_slot(
                 return
             claimed = None
             try:
-                require_redis()
+                require_collaboration()
                 claimed = _claim_one(store, host, publishers, target_contract_id=None)
                 if claimed is not None:
                     try:

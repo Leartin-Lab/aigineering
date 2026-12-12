@@ -16,10 +16,16 @@ from aigineering.protocol.types import Candidate
 from aigineering.runtime import claim_next_package, execute_claimed_package
 
 
-@pytest.mark.parametrize("relay_interrupted", [False, True])
+@pytest.mark.parametrize(
+    "backend,relay_interrupted", [("local", False), ("redis", False), ("redis", True)]
+)
 def test_cli_independent_output_requires_separate_attestation(
-    monkeypatch, relay_interrupted
+    monkeypatch, select_test_relay, backend, relay_interrupted
 ):
+    if backend == "redis":
+        select_test_relay()
+    else:
+        monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
     runner = CliRunner()
     with runner.isolated_filesystem():
         initialized = runner.invoke(cli, ("domain", "init"))
@@ -107,7 +113,8 @@ def test_cli_independent_output_requires_separate_attestation(
 
         with SQLiteStore.snapshot_from_path(".aig/store.db") as persisted:
             committed_revision = persisted.get_runtime_revision()
-            relay_status = collaboration_service(persisted).status()
+            if backend == "redis":
+                relay_status = collaboration_service(persisted).status()
             if relay_interrupted:
                 assert attested.exit_code == 1
                 pending = json.loads(attested.output)
@@ -129,8 +136,13 @@ def test_cli_independent_output_requires_separate_attestation(
                 assert pending["head_id"] == history["candidate.committed"].id
                 assert history["asset.attested"].payload["asset_id"] == asset_id
                 assert "candidate report" not in attested.output
-            else:
+            elif backend == "redis":
                 assert relay_status["watermark"] == committed_revision
+            else:
+                assert (
+                    len(persisted.scan_runtime_records(record_type="asset.attested"))
+                    == 1
+                )
 
         if relay_interrupted:
             synchronized = runner.invoke(cli, ("redis", "sync", "--json"))

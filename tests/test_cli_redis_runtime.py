@@ -181,6 +181,7 @@ def test_rebuild_cli_uses_latest_routed_source_for_query_and_final_status(monkey
 def test_redis_sync_renders_query_source_conflict_as_available_noncurrent_json(
     monkeypatch,
 ):
+    monkeypatch.setenv("AIGINEERING_COLLABORATION", "redis")
     import aigineering.cli.redis as redis_cli
     from aigineering.adapters.redis_query import QueryProjectionUnavailable
 
@@ -223,6 +224,7 @@ def test_redis_sync_renders_query_source_conflict_as_available_noncurrent_json(
 
 
 def test_redis_sync_renders_conflict_reason_as_available_noncurrent_json(monkeypatch):
+    monkeypatch.setenv("AIGINEERING_COLLABORATION", "redis")
     import aigineering.cli.redis as redis_cli
     from aigineering.redis_collaboration import RedisCollaborationUnavailable
 

@@ -13,7 +13,7 @@ import click
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.protocol.identity import canonical_json
 from aigineering.runtime_services import RedisSyncPending
-from aigineering.application import collaboration_service, require_redis
+from aigineering.application import collaboration_service, require_collaboration
 from aigineering.core.domain import load_genesis
 
 MAX_TASK_BATCH = 64
@@ -96,8 +96,8 @@ def exact_target_mapping(
 
 
 def preflight_task_batch(open_snapshot: Callable[[], object]) -> None:
-    """Complete required Redis/domain preflight before any target publication."""
-    require_redis()
+    """Complete collaboration and domain preflight before any target publication."""
+    require_collaboration()
     snapshot = open_snapshot()
     try:
         load_genesis(snapshot)

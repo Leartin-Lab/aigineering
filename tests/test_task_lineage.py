@@ -107,8 +107,10 @@ def _retry_world(tmp_path, monkeypatch):
         task_board,
         local_publication,
     ):
-        if hasattr(module, "require_redis"):
-            monkeypatch.setattr(module, "require_redis", lambda *_a, **_kw: redis)
+        if hasattr(module, "require_collaboration"):
+            monkeypatch.setattr(
+                module, "require_collaboration", lambda *_a, **_kw: redis
+            )
     monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         task_board,

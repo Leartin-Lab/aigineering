@@ -734,7 +734,7 @@ def test_retry_contract_not_found(monkeypatch):
 
     # A nonexistent target is resolved before publication; keep this error
     # contract test independent of the required operational Redis service.
-    monkeypatch.setattr(infrastructure, "require_redis", lambda: None)
+    monkeypatch.setattr(infrastructure, "require_collaboration", lambda: None)
     runner = CliRunner()
     with runner.isolated_filesystem():
         result = runner.invoke(cli, ["retry", "--contract", "nonexistent"])

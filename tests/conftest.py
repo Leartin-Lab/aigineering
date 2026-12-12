@@ -208,3 +208,19 @@ def run_with_crash(
         capture_output=True,
         text=True,
     )
+
+
+@pytest.fixture
+def select_test_relay(monkeypatch):
+    """Opt relay assertions into an explicitly supplied test Redis service."""
+
+    def select():
+        url = os.getenv("AIG_REDIS_TEST_URL")
+        if not url:
+            pytest.skip(
+                "set AIG_REDIS_TEST_URL for actual Redis operational acceptance"
+            )
+        monkeypatch.setenv("AIGINEERING_COLLABORATION", "redis")
+        monkeypatch.setenv("AIGINEERING_REDIS_URL", url)
+
+    return select

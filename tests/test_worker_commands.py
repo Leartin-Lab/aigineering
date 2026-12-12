@@ -689,7 +689,9 @@ def test_submit_rejects_tampered_signed_worker_candidate(monkeypatch):
         "aigineering.cli.domain.sync_runtime", lambda *args, **kwargs: None
     )
     # CLI infrastructure preflight is outside this SQLite/submit regression.
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     with runner.isolated_filesystem():
         store = SQLiteStore(".aig/store.db")
         contract, _asset = _seed_contract_with_asset(store)
@@ -883,7 +885,9 @@ def test_different_key_conflict():
 def test_signed_submit_requires_idempotency_key(monkeypatch):
     """A claim-bound proposal without key is audited before claim effects."""
     runner = CliRunner()
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.worker.sync_runtime", lambda *args, **kwargs: None
     )

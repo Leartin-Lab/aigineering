@@ -716,7 +716,9 @@ def test_existing_workspace_engine_worker_uses_pinned_receiver_fleet(
         "aigineering.runtime_services.sync_runtime",
         lambda *_args, **_kwargs: None,
     )
-    monkeypatch.setattr("aigineering.local_publication.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
     )

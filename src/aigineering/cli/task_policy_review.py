@@ -6,7 +6,7 @@ from copy import copy
 
 import click
 
-from aigineering.application import collaboration_service, require_redis
+from aigineering.application import collaboration_service, require_collaboration
 from aigineering.cli._common import (
     _output_json,
     _persistent_snapshot,
@@ -211,7 +211,7 @@ def task_request_review(
     except ValueError as exc:
         _failure("invalid_input", str(exc), as_json)
 
-    require_redis()
+    require_collaboration()
     snapshot = _open_snapshot(as_json)
     try:
         _preflight(snapshot, as_json)
@@ -287,7 +287,7 @@ def task_reviews(source: str, as_json: bool) -> None:
     """List immutable review relation Assets and legacy review history."""
     if not source.strip():
         _failure("invalid_input", "source Contract ID must be non-empty", as_json)
-    require_redis()
+    require_collaboration()
     snapshot = _open_snapshot(as_json)
     try:
         _preflight(snapshot, as_json)
@@ -357,7 +357,7 @@ def task_review_decide(
             next_step=_review_error_next_step(message),
         )
 
-    require_redis()
+    require_collaboration()
     snapshot = _open_snapshot(as_json)
     try:
         _preflight(snapshot, as_json)

@@ -11,7 +11,7 @@ from aigineering.protocol.runtime_record import (
     RuntimeRecord,
     runtime_record_effective_payload,
 )
-from aigineering.application import require_redis
+from aigineering.application import require_collaboration
 from aigineering.runtime_services import RedisSyncPending, sync_runtime
 
 
@@ -144,7 +144,7 @@ def commit_local_effects(
     purpose: str | None = None,
     validate_fresh=None,
 ) -> CommitmentDecision:
-    require_redis()
+    require_collaboration()
     genesis = load_genesis(store)
     signer = load_actor_signer(key_path)
     try:

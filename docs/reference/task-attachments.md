@@ -14,6 +14,6 @@ aig task attachment export TASK_ID ASSET_ID --output evidence-copy.pdf --json
 Readers verify the original receipt/head/member history and exact Task and Asset
 materialization. Export verifies the pinned bytes and creates a fresh private
 file; existing files, symlinks, unavailable or changed content are refused.
-These commands require Redis and accept `--store PATH`. They never modify task
+These commands use the selected collaboration backend and accept `--store PATH`. They never modify task
 requirements, qualification, claims or history. Restore Redis and synchronize
 accepted facts before resuming a failed relay.

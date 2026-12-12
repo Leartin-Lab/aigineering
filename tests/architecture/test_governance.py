@@ -191,7 +191,8 @@ def test_released_changes_are_ordered_and_design_identifies_its_scope():
         "Status: implemented development snapshot" in design
         or f"Status: implemented truth for v{__version__}" in design
     )
-    assert "Redis is required application" in design
+    assert "Local collaboration is the default" in design
+    assert (ROOT / "docs/adr/ADR-049-local-collaboration.md").is_file()
     assert "Definition identity" in design
 
 

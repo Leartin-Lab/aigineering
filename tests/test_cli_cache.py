@@ -12,6 +12,7 @@ from aigineering.cli.main import cli
 
 
 def test_cache_status_is_a_redis_status_alias(monkeypatch):
+    monkeypatch.setenv("AIGINEERING_COLLABORATION", "redis")
     monkeypatch.setattr(redis_cli, "require_redis", lambda: object())
     runner = CliRunner()
     with runner.isolated_filesystem():
@@ -24,6 +25,8 @@ def test_cache_status_is_a_redis_status_alias(monkeypatch):
 
 
 def test_cache_status_reports_required_redis_outage_without_secrets(monkeypatch):
+    monkeypatch.setenv("AIGINEERING_COLLABORATION", "redis")
+
     def unavailable():
         raise QueryProjectionUnavailable("Redis collaboration service unavailable")
 

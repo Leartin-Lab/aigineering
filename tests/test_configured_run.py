@@ -183,9 +183,13 @@ def test_configured_run_publishes_relative_file_registry_outside_workspace(
     monkeypatch.setenv(
         "AIG_ACTOR_KEY_FILE", str(workspace / "identity" / "root.ed25519")
     )
-    monkeypatch.setattr("aigineering.configured_run.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.configured_run.require_collaboration", lambda: None
+    )
     monkeypatch.setattr("aigineering.application.require_redis", lambda *_a, **_k: None)
-    monkeypatch.setattr("aigineering.local_publication.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.runtime_services.sync_runtime", lambda *_a, **_k: None
     )

@@ -159,8 +159,7 @@ and submit its signed result using `aig worker submit --json "$RESULT_JSON"`.
 
 An agent operating through the CLI can use the same one-package loop:
 
-The example initializes a new workspace and publishes its input. Redis must be
-reachable, and the registered Worker must meet the task's capability/pool needs.
+The example initializes a new workspace and publishes its input. The registered Worker must meet the task's capability/pool needs.
 
 ```bash
 aig domain init  # once per new workspace

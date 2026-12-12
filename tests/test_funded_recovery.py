@@ -42,7 +42,7 @@ def _workspace(tmp_path: Path, monkeypatch) -> SQLiteStore:
     monkeypatch.setenv(
         "AIG_ACTOR_KEY_FILE", str(database.parent / "identity/root.ed25519")
     )
-    monkeypatch.setattr(local_publication, "require_redis", lambda: None)
+    monkeypatch.setattr(local_publication, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_kw: None)
     monkeypatch.setattr(task_publication, "sync_runtime", lambda *_a, **_kw: None)
     store = SQLiteStore(database)

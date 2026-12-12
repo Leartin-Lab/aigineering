@@ -21,7 +21,7 @@ import time
 from uuid import uuid4
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import require_redis
+from aigineering.application import require_collaboration
 from aigineering.core.domain import load_genesis
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_fleet import (
@@ -207,7 +207,7 @@ def start_service(
     # Read the exact existing domain and test operational Redis before creating
     # a generation or publishing local Worker setup.
     try:
-        require_redis()
+        require_collaboration()
         with SQLiteStore(db_path) as store:
             genesis = load_genesis(store)
             domain_id = genesis.id
@@ -474,7 +474,7 @@ def _serve_from_environment() -> int:
                 raise FleetServiceError(
                     "domain_changed", "Workspace Genesis changed during startup"
                 )
-            require_redis()
+            require_collaboration()
             hosts: list[FleetHost] = []
             versions: list[str] = []
             for spec, worker in resources.workers:
@@ -490,7 +490,7 @@ def _serve_from_environment() -> int:
         maintenance_publishers = ensure_local_runtime_publishers(maintenance_store)
 
         def maintenance_tick() -> None:
-            require_redis()
+            require_collaboration()
             run_runtime_maintenance_step(
                 maintenance_store,
                 candidate_publishers=maintenance_publishers,

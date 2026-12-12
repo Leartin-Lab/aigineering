@@ -1,15 +1,26 @@
 # Task board and operations
 
-Normal CLI operations require Redis. SQLite remains the durable fact and claim
-authority. Start the repository service or configure `AIGINEERING_REDIS_URL`:
+SQLite provides local discovery, events and Worker wakeups by default.
+A base installation needs no Redis package or server. CLI, HTTP and Fleet
+must use the same workspace and deployment settings. Local mode polls the
+committed revision with bounded backoff. It supports ordinary writes and
+execution. The separate `--offline` flag restricts the CLI to selected reads.
+
+To use the Redis relay, install the extra and configure its URL in each process.
 
 ```bash
+pip install -e '.[redis]'
 docker compose up -d redis
+export AIGINEERING_REDIS_URL=redis://127.0.0.1:6379/0
 aig redis status --json
 ```
 
-The default URL is `redis://127.0.0.1:6379/0`. `--help` works without Redis;
-normal application queries do not silently fall back to SQLite.
+Set `AIGINEERING_COLLABORATION=local` to override an inherited URL or
+`AIGINEERING_COLLABORATION=redis` to require the relay even without a URL
+(default `redis://127.0.0.1:6379/0`). An unavailable selected relay fails
+visibly. Redis administration commands always address Redis. After running
+locally, use `aig redis sync --json` to catch up the relay before switching
+back. Do not resubmit committed work to refresh the feed.
 
 ## Create and run a task
 
@@ -147,7 +158,7 @@ upgrade and Redis rebuild commands for the workspace:
 
 ```bash
 aig domain upgrade --json
-aig redis rebuild --json
+aig redis rebuild --json  # Redis mode only
 ```
 
 See [configured runs](configured-runs.md), [Harness integration](agent-harness-migration.md),

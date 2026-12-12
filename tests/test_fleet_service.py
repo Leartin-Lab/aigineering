@@ -98,12 +98,12 @@ def test_redis_preflight_failure_writes_no_registration_then_recovers(
         ensure_local_domain(store)
         original_ids = {record.id for _, record in store.scan_runtime_records()}
 
-    real_require_redis = fleet_service_module.require_redis
+    real_require_collaboration = fleet_service_module.require_collaboration
 
     def unavailable():
         raise QueryProjectionUnavailable("controlled preflight fault")
 
-    monkeypatch.setattr(fleet_service_module, "require_redis", unavailable)
+    monkeypatch.setattr(fleet_service_module, "require_collaboration", unavailable)
     with pytest.raises(FleetServiceError) as exc_info:
         start_service(tmp_path, config)
     assert exc_info.value.code == "redis_unavailable"
@@ -111,7 +111,9 @@ def test_redis_preflight_failure_writes_no_registration_then_recovers(
     with SQLiteStore(".aig/store.db") as store:
         assert {record.id for _, record in store.scan_runtime_records()} == original_ids
 
-    monkeypatch.setattr(fleet_service_module, "require_redis", real_require_redis)
+    monkeypatch.setattr(
+        fleet_service_module, "require_collaboration", real_require_collaboration
+    )
     recovered = start_service(tmp_path, config, readiness_timeout=15)
     assert recovered.state == "ready"
     assert stop_service(tmp_path, wait_timeout=10).state == "stopped"
@@ -156,7 +158,7 @@ def test_start_rejects_corrupt_or_unsafe_state_before_launch(
     monkeypatch.setenv(
         "AIG_ACTOR_KEY_FILE", str(tmp_path / ".aig" / "identity" / "root.ed25519")
     )
-    monkeypatch.setattr(fleet_service_module, "require_redis", lambda: None)
+    monkeypatch.setattr(fleet_service_module, "require_collaboration", lambda: None)
     config = tmp_path / "workers.toml"
     config.write_text(
         '[fleet]\ndb_path=".aig/store.db"\n'
@@ -215,7 +217,7 @@ def test_parent_does_not_overwrite_child_state_after_process_launch(
     monkeypatch.setenv(
         "AIG_ACTOR_KEY_FILE", str(tmp_path / ".aig" / "identity" / "root.ed25519")
     )
-    monkeypatch.setattr(fleet_service_module, "require_redis", lambda: None)
+    monkeypatch.setattr(fleet_service_module, "require_collaboration", lambda: None)
     config = tmp_path / "workers.toml"
     config.write_text(
         '[fleet]\ndb_path=".aig/store.db"\n'
@@ -271,7 +273,7 @@ def test_adapters_are_constructed_before_process_launch(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "AIG_ACTOR_KEY_FILE", str(tmp_path / ".aig" / "identity" / "root.ed25519")
     )
-    monkeypatch.setattr(fleet_service_module, "require_redis", lambda: None)
+    monkeypatch.setattr(fleet_service_module, "require_collaboration", lambda: None)
     config = tmp_path / "workers.toml"
     config.write_text(
         '[fleet]\ndb_path=".aig/store.db"\n'

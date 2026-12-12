@@ -1044,28 +1044,25 @@ class SQLiteStore:
         after_revision: int = 0,
         through_revision: int | None = None,
         record_type: str | None = None,
+        limit: int | None = None,
     ) -> list[tuple[int, RuntimeRecord]]:
-        upper_clause = "" if through_revision is None else " AND revision <= ?"
-        values: tuple[object, ...] = (after_revision,)
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+        ):
+            raise ValueError("limit must be a positive integer")
+        sql = "SELECT * FROM runtime_records WHERE revision > ?"
+        values: list[object] = [after_revision]
+        if record_type is not None:
+            sql += " AND record_type = ?"
+            values.append(record_type)
         if through_revision is not None:
-            values += (through_revision,)
-        if record_type is None:
-            rows = self._conn.execute(
-                "SELECT * FROM runtime_records WHERE revision > ?"
-                + upper_clause
-                + " ORDER BY revision",
-                values,
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM runtime_records "
-                "WHERE revision > ? AND record_type = ?"
-                + upper_clause
-                + " ORDER BY revision",
-                (after_revision, record_type)
-                if through_revision is None
-                else (after_revision, record_type, through_revision),
-            ).fetchall()
+            sql += " AND revision <= ?"
+            values.append(through_revision)
+        sql += " ORDER BY revision"
+        if limit is not None:
+            sql += " LIMIT ?"
+            values.append(limit)
+        rows = self._conn.execute(sql, values).fetchall()
         return [
             (int(row["revision"]), self._row_to_runtime_record(row)) for row in rows
         ]

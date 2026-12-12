@@ -165,9 +165,9 @@ def ensure_local_worker_host(
     key_path: Path | None = None,
 ):
     """Bind one local Worker adapter to its immutable registration history."""
-    from aigineering.application import require_redis
+    from aigineering.application import require_collaboration
 
-    require_redis()
+    require_collaboration()
     genesis, authority = _local_root_publisher(
         store,
         key_path=key_path,

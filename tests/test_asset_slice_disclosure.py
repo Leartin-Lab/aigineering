@@ -46,7 +46,9 @@ def test_slices_inherit_non_original_view_and_are_redacted_on_reads(
     monkeypatch.setattr(
         asset_cli, "_query_projection", lambda _store: StoreQueryProjection(_store)
     )
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     result = CliRunner().invoke(asset_cli.asset_show, ["--id", sliced.id])
     assert result.exit_code == 0, result.output
     assert marker not in result.output

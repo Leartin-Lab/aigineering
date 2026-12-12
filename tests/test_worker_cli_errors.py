@@ -51,7 +51,9 @@ def test_worker_next_relays_claim_decision_before_output_and_closes(monkeypatch)
         claim_candidate=lambda **_kwargs: SimpleNamespace(id="signed-claim"),
     )
     monkeypatch.setattr("aigineering.cli.worker._persistent_store", lambda: store)
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.worker.ensure_local_worker_host",
         lambda *_args, **_kwargs: host,
@@ -79,7 +81,9 @@ def test_worker_next_reports_writer_auth_failure_without_traceback(monkeypatch):
         claim_candidate=lambda **_kwargs: SimpleNamespace(id="signed-claim"),
     )
     monkeypatch.setattr("aigineering.cli.worker._persistent_store", lambda: store)
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.worker.ensure_local_worker_host",
         lambda *_args, **_kwargs: host,
@@ -112,7 +116,9 @@ def test_worker_next_renders_same_worker_scoped_capability_diagnostic(
         claim_candidate=lambda **_kwargs: SimpleNamespace(id="signed-claim"),
     )
     monkeypatch.setattr("aigineering.cli.worker._persistent_store", lambda: store)
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.worker.ensure_local_worker_host",
         lambda *_args, **_kwargs: host,

@@ -17,8 +17,10 @@ from aigineering.application import (
     latest_session_file as _latest_session_file,
     persistent_store as _persistent_store,
     query_projection,
+    collaboration_backend,
     require_redis,
-    collaboration_service,
+    redis_collaboration_service as collaboration_service,
+    require_collaboration,
 )
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.runtime_services import (
@@ -63,7 +65,11 @@ async def redis_failure(_request, error: QueryProjectionUnavailable):
 def redis_health():
     """Probe required infrastructure without creating a workspace Store."""
     require_redis()
-    return {"ok": True, "backend": "redis", "required": True}
+    return {
+        "ok": True,
+        "backend": "redis",
+        "required": collaboration_backend() == "redis",
+    }
 
 
 @app.get("/readiness/redis")
@@ -262,7 +268,7 @@ def _replacement_claim_response(claim) -> ReplacementClaimResponse:
 
 def _request_store() -> Iterator:
     """Own exactly one operational Store connection for one HTTP request."""
-    require_redis()
+    require_collaboration()
     store = _persistent_store()
     try:
         yield store

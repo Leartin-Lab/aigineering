@@ -41,7 +41,9 @@ def _write_preset(tmp_path, *, root_name, source_path, policy=""):
 
 def _install_local_fleet_stubs(monkeypatch, tmp_path):
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "identity/root.ed25519"))
-    monkeypatch.setattr("aigineering.configured_run.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.configured_run.require_collaboration", lambda: None
+    )
     monkeypatch.setattr("aigineering.configured_run.sync_runtime", lambda _store: None)
     monkeypatch.setattr(
         "aigineering.fleet_config.build_fleet_worker",

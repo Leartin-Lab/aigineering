@@ -1064,7 +1064,7 @@ def main() -> int:
                 "pip",
                 "install",
                 "--disable-pip-version-check",
-                str(wheel),
+                f"{wheel}[redis]",
             ],
             cwd=workdir,
             env=env,

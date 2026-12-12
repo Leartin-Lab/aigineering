@@ -92,7 +92,7 @@ def test_fleet_result_includes_capture_warning_completed_during_executor_join(
     monkeypatch.setattr(local_fleet_module, "ThreadPoolExecutor", DelayedExecutor)
     monkeypatch.setattr(local_fleet_module, "SQLiteStore", FakeStore)
     monkeypatch.setattr(local_fleet_module, "RuntimeProjection", FakeProjection)
-    monkeypatch.setattr(local_fleet_module, "require_redis", lambda: None)
+    monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
     monkeypatch.setattr(
         local_fleet_module, "ensure_local_runtime_publishers", lambda _s: {}
     )
@@ -215,7 +215,7 @@ def test_late_unexpected_future_is_reported_safely_after_executor_join(
     monkeypatch.setattr(local_fleet_module, "ThreadPoolExecutor", JoiningExecutor)
     monkeypatch.setattr(local_fleet_module, "SQLiteStore", FakeStore)
     monkeypatch.setattr(local_fleet_module, "RuntimeProjection", FakeProjection)
-    monkeypatch.setattr(local_fleet_module, "require_redis", lambda: None)
+    monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
     monkeypatch.setattr(
         local_fleet_module, "ensure_local_runtime_publishers", lambda _store: {}
     )
@@ -368,7 +368,7 @@ def test_persistent_fleet_keeps_tuple_and_uses_shared_safe_failure_formatter(
     monkeypatch.setattr(
         local_fleet_module, "ensure_local_runtime_publishers", lambda _store: {}
     )
-    monkeypatch.setattr(local_fleet_module, "require_redis", lambda: None)
+    monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_fleet_module, "_claim_one", claim_one)
     monkeypatch.setattr(local_fleet_module, "execute_captured_package", fail_invocation)
     monkeypatch.setattr(
@@ -535,9 +535,11 @@ def _prepare_local_cycle_case(tmp_path, monkeypatch, worker, contracts=()):
     tmp_path.mkdir(parents=True, exist_ok=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "root.ed25519"))
-    monkeypatch.setattr(local_fleet_module, "require_redis", lambda: None)
+    monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_fleet_module, "sync_runtime", lambda _store: None)
-    monkeypatch.setattr("aigineering.local_publication.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
     )
@@ -1112,7 +1114,7 @@ def test_local_cycle_skips_ineligible_slot_then_stops_after_one_claim(monkeypatc
     store = Store()
     claimed = []
     executed = []
-    monkeypatch.setattr(local_fleet_module, "require_redis", lambda: None)
+    monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
     monkeypatch.setattr(
         local_fleet_module, "ensure_local_runtime_publishers", lambda _store: object()
     )

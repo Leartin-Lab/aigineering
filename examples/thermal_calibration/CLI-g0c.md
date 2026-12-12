@@ -15,11 +15,9 @@ tools, response contract and ordinary continuation path. This is a bounded
 profile hypothesis, not a demonstrated cause or fix for earlier truncation or
 allowance failures.
 
-Set `AIGINEERING_REDIS_URL` to a reachable Redis deployment before invoking
-the configured run. Redis is required application infrastructure for Runtime
-task discovery, Worker wakeups and event relay; it is not optional for this
-CLI profile. The URL below is only an example and should be replaced with the
-Redis endpoint and database assigned to the selected workspace.
+The command below selects Redis explicitly. Install the `redis` extra and
+use a reachable endpoint for this configuration. For local discovery and
+wakeups, omit the URL and use the default local mode.
 
 The two provider Workers share one process-local request meter. Set these
 bounded inputs before launching:

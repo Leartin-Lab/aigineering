@@ -5,7 +5,8 @@ Development snapshots are identified by commit. Delivery claims
 depend on evidence for the applicable case and release scope. See
 [current support](docs/reference/development-status.md).
 The implemented boundary is actor-signed Candidate commitment in a single-machine
-runtime, with transactional SQLite facts and required Redis collaboration.
+runtime, with transactional SQLite facts, local collaboration by default
+and an optional strict Redis relay.
 
 ## Priorities
 

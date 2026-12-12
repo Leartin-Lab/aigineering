@@ -26,6 +26,7 @@ from aigineering.server.app import app
 
 
 def test_redis_health_does_not_create_workspace_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIGINEERING_COLLABORATION", "redis")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("aigineering.server.app.require_redis", lambda: object())
 

@@ -1,4 +1,4 @@
-"""Redis-indexed, fact-projected task board commands."""
+"""Fact-projected task board commands."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from aigineering.application import (
     collaboration_service,
     persistent_store,
     query_projection,
-    require_redis,
+    require_collaboration,
 )
 from aigineering.cli._common import _output_json, _persistent_snapshot
 from aigineering.cli._retry_result import emit_retry_error, emit_retry_success
@@ -53,7 +53,7 @@ def register_task_board_commands(task_group: click.Group) -> None:
 
 
 def _snapshot_context():
-    """Open one read snapshot, synchronize Redis events, and read its index."""
+    """Open one read snapshot, synchronize events, and read its index."""
     store = _persistent_snapshot()
     try:
         collaboration_service(store).sync()
@@ -219,8 +219,8 @@ def _fetch_cards(store, projection, contracts, revision: int) -> list[dict]:
         raise TaskViewQueryMismatch(
             "task board Contract index differs from its snapshot"
         )
-    # ``contracts`` is the already-read Redis index from _snapshot_context.
-    # Compare complete values without another Redis lookup or order assumption.
+    # ``contracts`` is the already-read query index from _snapshot_context.
+    # Compare complete values without another index lookup or order assumption.
     del projection
     return _cards(store, contracts, query_context)
 
@@ -264,7 +264,7 @@ def task_list(
     limit: int,
     as_json: bool,
 ) -> None:
-    """List task summaries from the Redis index and committed task facts."""
+    """List task summaries from the query index and committed task facts."""
     context = None
     try:
         context = _snapshot_context()
@@ -822,7 +822,7 @@ def task_retry(contract_ids: tuple[str, ...], as_json: bool) -> None:
     contract_id = contract_ids[0]
     store = None
     try:
-        require_redis()
+        require_collaboration()
         store = persistent_store()
         projection = query_projection(store)
         collaboration_service(store).sync()

@@ -55,8 +55,38 @@ def require_redis(redis_url: str | None = None):
         ) from exc
 
 
+def collaboration_backend(redis_url: str | None = None) -> str:
+    """Select a local Store or a strictly configured Redis relay."""
+    if redis_url is not None:
+        return "redis"
+    mode = os.getenv("AIGINEERING_COLLABORATION", "").strip()
+    if mode not in ("", "local", "redis"):
+        raise RedisCollaborationUnavailable(
+            "AIGINEERING_COLLABORATION must be local or redis",
+            reason="invalid_configuration",
+        )
+    if mode:
+        return mode
+    return "redis" if os.getenv("AIGINEERING_REDIS_URL") else "local"
+
+
+def require_collaboration() -> None:
+    """Check the selected collaboration backend before any operational write."""
+    if collaboration_backend() == "redis":
+        require_redis()
+
+
 def collaboration_service(store, *, redis_url: str | None = None):
-    """Construct the required Redis collaboration service for an initialized domain."""
+    """Use the same backend for operational reads, synchronization and waiting."""
+    if collaboration_backend(redis_url) == "local":
+        from aigineering.local_collaboration import LocalCollaborationService
+
+        return LocalCollaborationService(store)
+    return redis_collaboration_service(store, redis_url=redis_url)
+
+
+def redis_collaboration_service(store, *, redis_url: str | None = None):
+    """Open the relay explicitly, including for Redis administration."""
     from aigineering.adapters.redis_query import redis_errors
     from aigineering.core.domain import load_genesis
 
@@ -82,7 +112,14 @@ def persistent_store(
 
 
 def query_projection(store, *, redis_url: str | None = None, strict: bool = True):
-    """Build the Redis-backed query view; strict is required at application entry."""
+    """Use the selected backend for CLI and HTTP read views."""
+    if collaboration_backend(redis_url) == "local":
+        return StoreQueryProjection(store)
+    return redis_query_projection(store, redis_url=redis_url, strict=strict)
+
+
+def redis_query_projection(store, *, redis_url: str | None = None, strict: bool = True):
+    """Build the Redis read view, respecting explicit library fallback settings."""
     from aigineering.adapters.redis_query import (
         RedisQueryProjection,
         redis_client,

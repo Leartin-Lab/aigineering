@@ -1,4 +1,4 @@
-"""Read-only task event and watch commands over the required Redis feed."""
+"""Read-only task event and watch commands over the selected collaboration feed."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import time
 
 import click
 
-from aigineering.application import collaboration_service
+from aigineering.application import collaboration_service, persistent_store
 from aigineering.cli._common import _output_json, _persistent_snapshot
 from aigineering.task_views import contract_tree_ids
 
@@ -117,7 +117,7 @@ def task_watch(
                     )
                 )
             return
-        store = _persistent_snapshot()
+        store = persistent_store(read_only=True)
         try:
             collaboration_service(store).wait(cursor, timeout=min(0.25, remaining))
         finally:

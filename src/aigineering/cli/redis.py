@@ -1,4 +1,4 @@
-"""Inspect and repair the required Redis collaboration component."""
+"""Inspect and repair the Redis collaboration component."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ from pathlib import Path
 import click
 
 from aigineering.application import (
-    collaboration_service,
-    query_projection,
+    redis_collaboration_service as collaboration_service,
+    redis_query_projection as query_projection,
+    collaboration_backend,
     require_redis,
 )
 from aigineering.cli._common import _output_json, _persistent_snapshot
@@ -18,7 +19,7 @@ from aigineering.redis_collaboration import RedisCollaborationUnavailable
 
 @click.group("redis")
 def redis_group() -> None:
-    """Health, synchronization and rebuild of the required collaboration service."""
+    """Health, synchronization and rebuild of the Redis collaboration service."""
 
 
 @redis_group.command("status")
@@ -32,7 +33,7 @@ def redis_status(as_json: bool) -> None:
                 "ok": True,
                 "backend": "redis",
                 "available": True,
-                "required": True,
+                "required": collaboration_backend() == "redis",
                 "current": False,
                 "reason": "domain_uninitialized",
             }
@@ -40,7 +41,7 @@ def redis_status(as_json: bool) -> None:
             store = _persistent_snapshot()
             try:
                 payload = collaboration_service(store).status()
-                payload["required"] = True
+                payload["required"] = collaboration_backend() == "redis"
                 payload["ok"] = bool(payload.get("available")) and bool(
                     payload.get("current")
                 )
@@ -51,7 +52,7 @@ def redis_status(as_json: bool) -> None:
             "ok": False,
             "backend": "redis",
             "available": True,
-            "required": True,
+            "required": collaboration_backend() == "redis",
             "current": False,
             "reason": "domain_uninitialized",
         }
@@ -60,7 +61,7 @@ def redis_status(as_json: bool) -> None:
             "ok": False,
             "backend": "redis",
             "available": False,
-            "required": True,
+            "required": collaboration_backend() == "redis",
             "current": False,
             "reason": "redis_unavailable",
         }
@@ -112,7 +113,7 @@ def _sync(as_json: bool, *, rebuild: bool) -> None:
             snapshot = None
         payload = service.status()
         payload["ok"] = bool(payload.get("current"))
-        payload["required"] = True
+        payload["required"] = collaboration_backend() == "redis"
         if snapshot is not None:
             payload["rebuilt_digest"] = snapshot.digest
         if as_json:
@@ -127,7 +128,7 @@ def _sync(as_json: bool, *, rebuild: bool) -> None:
             "ok": False,
             "backend": "redis",
             "available": not unavailable,
-            "required": True,
+            "required": collaboration_backend() == "redis",
             "current": False,
             "reason": exc.reason,
         }
@@ -152,7 +153,7 @@ def _sync(as_json: bool, *, rebuild: bool) -> None:
             "ok": False,
             "backend": "redis",
             "available": not unavailable,
-            "required": True,
+            "required": collaboration_backend() == "redis",
             "current": False,
             "reason": reason,
         }

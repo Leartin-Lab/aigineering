@@ -144,7 +144,9 @@ def test_acceptance_targets_exact_compiled_example_root(tmp_path, monkeypatch):
         "aigineering.fleet_config.build_fleet_worker",
         lambda *_args, **_kwargs: object(),
     )
-    monkeypatch.setattr("aigineering.local_publication.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
     )

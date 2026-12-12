@@ -75,7 +75,7 @@ def test_tool_execution_lane_does_not_claim_generic_task(monkeypatch):
     runner = CliRunner()
     monkeypatch.setattr("aigineering.application.require_redis", lambda *_args: None)
     monkeypatch.setattr(
-        "aigineering.cli.infrastructure.require_redis", lambda *_args: None
+        "aigineering.cli.infrastructure.require_collaboration", lambda *_args: None
     )
     monkeypatch.setattr(
         "aigineering.runtime_services.sync_runtime", lambda *_args, **_kwargs: None
@@ -84,7 +84,7 @@ def test_tool_execution_lane_does_not_claim_generic_task(monkeypatch):
         "aigineering.task_publication.sync_runtime", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.require_redis", lambda *_args: None
+        "aigineering.local_publication.require_collaboration", lambda *_args: None
     )
     monkeypatch.setattr(
         "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
@@ -106,7 +106,9 @@ def test_tool_execution_lane_does_not_claim_generic_task(monkeypatch):
         # This routing regression exercises the shared application owner. Redis
         # transport is outside this test's purpose; preserve its local SQLite
         # claim-selection semantics without a network preflight.
-        monkeypatch.setattr("aigineering.local_fleet.require_redis", lambda: None)
+        monkeypatch.setattr(
+            "aigineering.local_fleet.require_collaboration", lambda: None
+        )
         monkeypatch.setattr("aigineering.local_fleet.sync_runtime", lambda _store: None)
         result = run_local_cycle(
             store,

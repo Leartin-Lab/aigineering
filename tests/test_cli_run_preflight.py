@@ -9,11 +9,13 @@ from aigineering.cli.main import cli
 def test_run_config_conflict_is_reported_before_redis_preflight(monkeypatch):
     calls = []
 
-    def require_redis():
+    def require_collaboration():
         calls.append("redis")
         raise click.ClickException("REDIS_PREFLIGHT_SENTINEL")
 
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", require_redis)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", require_collaboration
+    )
     runner = CliRunner()
     with runner.isolated_filesystem():
         with open("fleet.toml", "w", encoding="utf-8") as stream:
@@ -32,11 +34,13 @@ def test_run_config_conflict_is_reported_before_redis_preflight(monkeypatch):
 def test_offline_run_restriction_still_precedes_run_semantic_hook(monkeypatch):
     calls = []
 
-    def require_redis():
+    def require_collaboration():
         calls.append("redis")
         raise click.ClickException("REDIS_PREFLIGHT_SENTINEL")
 
-    monkeypatch.setattr("aigineering.cli.infrastructure.require_redis", require_redis)
+    monkeypatch.setattr(
+        "aigineering.cli.infrastructure.require_collaboration", require_collaboration
+    )
     runner = CliRunner()
     with runner.isolated_filesystem():
         with open("fleet.toml", "w", encoding="utf-8") as stream:

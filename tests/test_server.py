@@ -257,7 +257,7 @@ def test_asset_read_and_candidate_responses_redact_non_original_bodies(
     from aigineering.core.query_projection import StoreQueryProjection
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("aigineering.server.app.require_redis", lambda: None)
+    monkeypatch.setattr("aigineering.server.app.require_collaboration", lambda: None)
     monkeypatch.setattr("aigineering.server.app.sync_runtime", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "aigineering.server.app._persistent_store",
@@ -353,7 +353,7 @@ def test_http_slice_response_preserves_non_original_disclosure_view(
     from aigineering.core.query_projection import StoreQueryProjection
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("aigineering.server.app.require_redis", lambda: None)
+    monkeypatch.setattr("aigineering.server.app.require_collaboration", lambda: None)
     monkeypatch.setattr("aigineering.server.app.sync_runtime", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "aigineering.server.app._persistent_store",
@@ -831,7 +831,7 @@ def test_worker_submission_authentication_rejection_preserves_claim(
 ):
     """The HTTP adapter exposes auth failure without accepting its claim header."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("aigineering.server.app.require_redis", lambda: None)
+    monkeypatch.setattr("aigineering.server.app.require_collaboration", lambda: None)
     monkeypatch.setattr(
         "aigineering.server.app.sync_runtime", lambda *args, **kwargs: None
     )

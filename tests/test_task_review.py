@@ -170,7 +170,7 @@ def world(tmp_path, monkeypatch):
         store, genesis, signer, target_actor, source, "final", '"Research result"'
     )
     publisher = CandidatePublisher(store, store, genesis, operator, signer)
-    monkeypatch.setattr(service, "require_redis", lambda: None)
+    monkeypatch.setattr(service, "require_collaboration", lambda: None)
     monkeypatch.setattr(service, "sync_runtime", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         service, "ensure_local_plugin_publisher", lambda *_args, **_kwargs: publisher

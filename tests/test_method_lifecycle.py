@@ -153,7 +153,10 @@ def attest(store, service, evaluation):
     )
 
 
-def test_method_attest_cli_relays_durable_decision(domain, tmp_path, monkeypatch):
+def test_method_attest_cli_relays_durable_decision(
+    domain, tmp_path, monkeypatch, select_test_relay
+):
+    select_test_relay()
     store, service = domain
     method = service.import_package(json.dumps(package_data()))
     suite = service.import_cases(json.dumps(suite_data()), "heldout")

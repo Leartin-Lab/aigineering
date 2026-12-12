@@ -15,14 +15,13 @@ export AIGINEERING_CHECKOUT=/path/to/aigineering
 export PYTHONPATH="$AIGINEERING_CHECKOUT${PYTHONPATH:+:$PYTHONPATH}"
 # For source execution, also put "$AIGINEERING_CHECKOUT/src" on PYTHONPATH.
 export AIGINEERING_API_KEY=your-test-key
-export AIGINEERING_REDIS_URL=redis://127.0.0.1:6379/0
 mkdir -p /path/to/empty-workspace
 aig -C /path/to/empty-workspace run \
   --config "$AIGINEERING_CHECKOUT/examples/cli_research/run.toml" \
   --wait-timeout 300 --json
 ```
 
-Redis must be running. The checked-in profiles use `deepseek-flash`. The planner
+The checked-in profiles use `deepseek-flash`. The planner
 uses strict JSON actions without native tools or thinking; the researcher uses
 native scoped tools with thinking, and the verifier uses thinking with strict
 JSON actions. Routing separates planning, business production and verification.

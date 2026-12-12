@@ -5,8 +5,12 @@ qualification remain evidence-dependent.
 
 Aigineering is a zero-trust runtime for auditable AI-assisted engineering and
 research. The supported deployment is a bounded single-machine workflow.
-SQLite stores signed facts and claim state. Redis is required application
-infrastructure for discovery, event feeds and Worker wakeups.
+SQLite stores signed facts and claim state. Local collaboration is the default.
+CLI, HTTP and Fleet use one application selection for queries, events and
+Worker wakeups. With no configuration, reads use SQLite and waits poll the
+committed revision with bounded backoff. A configured Redis relay remains
+strict. See [ADR-049](docs/adr/ADR-049-local-collaboration.md) and
+[change 150](changes/150-local-collaboration.md).
 
 ## Implemented runtime path
 
@@ -175,9 +179,7 @@ historical records may be inspected where supported, but they do not affect
 current claim or output eligibility. Worker profile selection uses ordinary
 registration.
 
-The existing provider, model, Fleet and workspace defaults are configured by
-their current application settings; this design change does not define new
-defaults. A post-commit Redis relay failure preserves the SQLite facts and
+A post-commit Redis relay failure preserves the SQLite facts and
 reports the observed SQLite revision and available exact publication or claim
 IDs. See [change 143](changes/143-atomic-http-slice-and-relay-reporting.md).
 

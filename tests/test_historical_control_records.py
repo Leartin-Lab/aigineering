@@ -49,7 +49,9 @@ def _historical_attachment(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "identity/root.ed25519"))
     store = SQLiteStore(db_path)
     genesis = ensure_local_domain(store)
-    monkeypatch.setattr("aigineering.local_publication.require_redis", lambda: None)
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
     monkeypatch.setattr(
         "aigineering.local_publication.sync_runtime", lambda *_a, **_kw: None
     )

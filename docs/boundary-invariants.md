@@ -1,8 +1,9 @@
 # Boundary invariants
 
 These invariants describe the current signed task runtime. Aigineering is a
-single-machine system: SQLite is the durable fact and claim authority, while
-Redis provides required application discovery, event feeds and Worker wakeups.
+single-machine system: SQLite is the durable fact and claim authority. Local
+revision polling and the optional Redis relay provide discovery and wakeups.
+Neither backend grants claims. An unavailable configured relay fails visibly.
 
 ## 1. State changes use one signed Candidate
 

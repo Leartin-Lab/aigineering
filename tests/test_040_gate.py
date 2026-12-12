@@ -139,7 +139,7 @@ class TestCLIRetryBypass:
         retry_database = str(tmp_path / "retry.db")
         store = SQLiteStore(retry_database)
         monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "root.ed25519"))
-        monkeypatch.setattr(local_publication, "require_redis", lambda: None)
+        monkeypatch.setattr(local_publication, "require_collaboration", lambda: None)
         monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_kw: None)
 
         runner = CliRunner()

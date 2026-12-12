@@ -40,19 +40,21 @@ def _offline_collaboration(monkeypatch):
         "aigineering.cli.domain.sync_runtime", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        "aigineering.cli.infrastructure.require_redis", lambda *_args, **_kwargs: None
+        "aigineering.cli.infrastructure.require_collaboration",
+        lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
         "aigineering.application.require_redis", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        "aigineering.configured_run.require_redis", lambda *_args, **_kwargs: None
+        "aigineering.configured_run.require_collaboration",
+        lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
         "aigineering.configured_run.sync_runtime", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        "aigineering.local_fleet.require_redis", lambda *_args, **_kwargs: None
+        "aigineering.local_fleet.require_collaboration", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
         "aigineering.local_fleet.sync_runtime", lambda *_args, **_kwargs: None
@@ -61,7 +63,8 @@ def _offline_collaboration(monkeypatch):
         "aigineering.local_fleet.collaboration_service", offline_factory
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.require_redis", lambda *_args, **_kwargs: None
+        "aigineering.local_publication.require_collaboration",
+        lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr("aigineering.cli.run.collaboration_service", offline_factory)
     monkeypatch.setattr("aigineering.cli.task.collaboration_service", offline_factory)
