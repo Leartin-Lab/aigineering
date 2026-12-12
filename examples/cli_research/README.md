@@ -80,6 +80,6 @@ handoff; it is not a signature or a proof of real-world truth.
 
 Test fixtures use explicitly configured local Workers, separate from these
 production LLM profiles. Fixture, real provider and installed-artifact evidence
-are reported separately. Two identities using the same model do not establish
-independent people or eliminate shared model errors. This example's mechanism
-and bounded sample do not qualify arbitrary autonomous research or CatAgent3.
+are reported separately. The two signing identities demonstrate
+separate authorization for this sample. Using the same model for both roles
+can leave shared errors undetected.
