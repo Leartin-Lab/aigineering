@@ -14,7 +14,8 @@ from aigineering.task_publication import prepare_task_contract
 from tests.conftest import candidate_runtime
 
 
-def test_single_record_pages_match_full_relay_capture(monkeypatch):
+@pytest.mark.parametrize("page_size", [1, 2, 4, 20])
+def test_single_record_pages_match_full_relay_capture(monkeypatch, page_size):
     with SQLiteStore(":memory:") as store:
         task = candidate_runtime(store).accept_contract(
             prepare_task_contract({"name": "private description", "budget": 5})
@@ -35,17 +36,23 @@ def test_single_record_pages_match_full_relay_capture(monkeypatch):
         original = store.scan_runtime_records
 
         def bounded(**kwargs):
-            assert kwargs["limit"] == 1
+            assert kwargs["limit"] == page_size
             return original(**kwargs)
 
         monkeypatch.setattr(store, "scan_runtime_records", bounded)
         cursor = 0
-        for event in expected:
-            page = service.events(cursor, count=1)
-            assert page == [event]
+        assert any(
+            task.id in item["contract_ids"]
+            for item in expected
+            if item["record_type"] == "trace.recorded"
+        )
+        assert expected[-1]["worker_ids"] == ("worker:one",)
+        for offset in range(0, len(expected), page_size):
+            page = service.events(cursor, count=page_size)
+            assert page == expected[offset : offset + page_size]
             assert "private description" not in json.dumps(page)
-            cursor = event["revision"]
-        assert service.events(cursor, count=1) == []
+            cursor = page[-1]["revision"]
+        assert service.events(cursor, count=page_size) == []
         assert service.wait(cursor, timeout=0) == []
         assert store.get_runtime_revision() == before
 

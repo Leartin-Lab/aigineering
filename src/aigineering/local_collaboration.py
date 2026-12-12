@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import math
 import time
-from collections import UserDict
+from collections.abc import Mapping
 
 from aigineering.core.session import RuntimeRecordReferenceContext
 from aigineering.redis_collaboration import _record_contract_ids, _record_worker_ids
 
 
-class _PageRecords(UserDict):
+class _PageIndex(dict):
+    # The reference resolvers use get(). Route it through __getitem__ so
+    # __missing__ loads off-page facts on every supported Python version.
+    get = Mapping.get
+
+
+class _PageRecords(_PageIndex):
     """Resolve typed causal links outside the page by exact immutable ID."""
 
     def __init__(self, store, rows):
@@ -22,7 +28,7 @@ class _PageRecords(UserDict):
         return self[key]
 
 
-class _PageHeads(UserDict):
+class _PageHeads(_PageIndex):
     """Commitment traces can name a Candidate whose head is on another page."""
 
     def __init__(self, records):
