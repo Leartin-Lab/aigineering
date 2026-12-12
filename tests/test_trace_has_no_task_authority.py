@@ -14,7 +14,7 @@ from aigineering.core.runtime_projection import RuntimeProjection
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.task_productivity import project_task_productivity
-from aigineering.core.trace_manager import TraceManager
+
 from aigineering.protocol.candidate import ActorKey
 from aigineering.protocol.effect_builders import contract_cancellation_effect
 from aigineering.protocol.types import Asset
@@ -43,25 +43,17 @@ def _state_fingerprint(contract, store):
     )
 
 
-def _add_adversarial_traces(store, contract_id: str, start: int):
-    trace = TraceManager(store)
-    for offset, event_type in enumerate(
-        (
-            "complete",
-            "failed",
-            "projection",
-            "task_delegated",
-            "method_scheduled",
-            "method_continuation_scheduled",
-            "budget_consumed",
-        )
+def _add_adversarial_traces(store, contract_id: str):
+    for event_type in (
+        "complete",
+        "failed",
+        "projection",
+        "task_delegated",
+        "method_scheduled",
+        "method_continuation_scheduled",
+        "budget_consumed",
     ):
-        trace.record(
-            contract_id,
-            event_type,
-            sequence=start + offset,
-            budget_remaining=0,
-        )
+        store.new_entry(contract_id, event_type, budget_remaining=0)
 
 
 def test_trace_cannot_change_readiness_terminal_budget_or_qualification(
@@ -103,7 +95,7 @@ def test_trace_cannot_change_readiness_terminal_budget_or_qualification(
     assert before[6] == "ready"
     assert before[4] == 5
 
-    _add_adversarial_traces(store, contract.id, 100)
+    _add_adversarial_traces(store, contract.id)
     after_trace = _state_fingerprint(contract, store)
     assert after_trace == before
 
@@ -133,7 +125,7 @@ def test_trace_cannot_change_readiness_terminal_budget_or_qualification(
         )
     }
     submitted_fingerprint = _state_fingerprint(contract, store)
-    _add_adversarial_traces(store, contract.id, 200)
+    _add_adversarial_traces(store, contract.id)
     assert _state_fingerprint(contract, store) == submitted_fingerprint
     assert (
         RuntimeProjection(store, store).contract_view(contract).claim_status

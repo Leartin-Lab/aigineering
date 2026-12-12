@@ -306,12 +306,6 @@ def _domain_id(records):
     return domain_id
 
 
-def _asset_payload(asset):
-    from aigineering.protocol.wire import asset_to_dict
-
-    return asset_to_dict(asset)
-
-
 def _text(value, field):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be non-empty text")

@@ -270,13 +270,6 @@ def open_task_attachment_store(path: str | Path, *, writable: bool):
     return SQLiteStore.snapshot_from_path(selected)
 
 
-def _unique_record(records, predicate):
-    matches = [record for record in records if predicate(record)]
-    if len(matches) != 1:
-        raise TaskAttachmentError("publication_unavailable")
-    return matches[0]
-
-
 def _domain_id(store):
     from aigineering.core.domain import load_genesis
 

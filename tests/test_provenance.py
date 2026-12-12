@@ -1,15 +1,16 @@
 """Tests for asset provenance metadata."""
 
-from aigineering.core.projection import project_candidate
 from dataclasses import replace
+from fixtures.signed_output import signed_output
 
+from aigineering.core.commitment import CandidateCommitter
 from aigineering.core.provenance import (
     compute_provenance_seal,
     sign_asset,
     verify_asset_seal,
 )
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.protocol.types import Asset, Candidate, Contract
+from aigineering.protocol.types import Asset
 
 
 def test_sqlite_store_roundtrips_asset_provenance(tmp_path):
@@ -39,17 +40,17 @@ def test_sqlite_store_roundtrips_asset_provenance(tmp_path):
     reopened.close()
 
 
-def test_projection_assets_record_worker_provenance():
-    contract = Contract(id="contract_1", outputs=["report"])
-    candidate = Candidate(worker_id="mock_worker", raw_output="report: ok")
-
-    result = project_candidate(contract, candidate)
-
-    assert len(result.accepted_assets) == 1
-    asset = result.accepted_assets[0]
-    assert asset.origin == "mock"
-    assert asset.trust_tier == "untrusted"
-    assert asset.minted_by == "mock_worker"
+def test_projection_assets_record_worker_provenance(temp_sqlite_store):
+    store = temp_sqlite_store
+    proposal = signed_output(store, '/exec {"outputs":{"report":"ok"}}')
+    decision = CandidateCommitter(store, store).commit(proposal)
+    assert decision.accepted
+    (asset,) = decision.assets
+    assert asset.signed_by == proposal.actor_id
+    assert asset.created_by == proposal.claim_binding.contract_id
+    assert asset.trust_tier == "observed"
+    assert verify_asset_seal(asset)
+    assert store.get_asset(asset.id) == asset
 
 
 def test_sign_asset_adds_deterministic_compute_provenance_seal():

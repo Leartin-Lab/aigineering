@@ -42,7 +42,7 @@ from aigineering.protocol.effect_builders import (
 )
 from aigineering.protocol.types import Asset, Contract, TraceEntry
 from aigineering.protocol.wire import trace_entry_from_dict
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.task_views import read_contract_tree
 
 _QUICK_INPUT_MAX_BYTES = 1_048_576
 _QUICK_INPUT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]*\Z")
@@ -133,13 +133,6 @@ class _RunSessionScope:
     capture_warnings: tuple[str, ...] = ()
 
 
-def _contract_tree_ids(contracts: list[Contract], root_contract_id: str) -> set[str]:
-    """Compatibility delegate for the shared application tree selection."""
-    from aigineering.task_views import contract_tree_ids
-
-    return contract_tree_ids(contracts, root_contract_id)
-
-
 def _session_scope_for_run(
     store: StoreProtocol,
     trace_store: TraceStoreProtocol,
@@ -151,15 +144,14 @@ def _session_scope_for_run(
     records = store.scan_runtime_records(
         after_revision=start_revision, through_revision=end_revision
     )
-    contracts = {item.id: item for item in store.get_all_contracts()}
-    contract_ids = _contract_tree_ids(list(contracts.values()), root_contract_id)
+    contracts = read_contract_tree(store, root_contract_id)
+    contract_ids = {item.id for item in contracts}
 
     records_by_id = {record.id: record for _, record in records}
 
     assets: set[str] = set()
     produced_assets: set[str] = set()
-    for contract_id in contract_ids:
-        contract = contracts[contract_id]
+    for contract in contracts:
         assets.update(
             asset_id
             for asset_id in contract.context_asset_ids
@@ -224,7 +216,7 @@ def _claim_next_root_tree_package(
     )
 
     contract_ids = tuple(
-        sorted(_contract_tree_ids(store.get_all_contracts(), root_contract_id))
+        sorted(c.id for c in read_contract_tree(store, root_contract_id))
     )
     for contract_id in order_application_contract_ids(store, contract_ids):
         claimed = claim_next_application_package(
@@ -603,44 +595,6 @@ def _cli_json_object_option(value: str | None, option: str) -> dict | None:
     if not isinstance(parsed, dict):
         raise click.UsageError(f"{option} must be a JSON object")
     return parsed
-
-
-def _cli_pending_failure(exc: RedisSyncPending, as_json: bool) -> None:
-    facts_retained = exc.accepted is True or (
-        exc.accepted is False and exc.decision is not None
-    )
-    if as_json:
-        payload = {
-            "ok": False,
-            "error": "redis_sync_pending"
-            if exc.accepted is True or exc.accepted is False
-            else "redis_unavailable",
-            "message": "Required Redis synchronization is pending.",
-            "candidate_accepted": exc.accepted,
-            "facts_retained": facts_retained,
-        }
-        if exc.data is not None:
-            payload["data"] = exc.data
-        if exc.revision is not None:
-            payload["revision"] = exc.revision
-        _output_json(payload)
-        raise click.exceptions.Exit(1) from exc
-    if exc.accepted is True and isinstance(exc.data, dict):
-        key = exc.data.get("idempotency_key")
-        record_id = exc.data.get("record_id")
-        if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9._:-]+", key):
-            suffix = f" Replay with --idempotency-key {key}."
-        else:
-            suffix = (
-                " Replay with the original --idempotency-key value; "
-                "use --json to retrieve the exact key."
-            )
-        click.echo(
-            f"Redis synchronization is pending; committed fact {record_id}.{suffix}",
-            err=True,
-        )
-        raise click.exceptions.Exit(1) from exc
-    raise click.ClickException("Required Redis synchronization is pending.") from exc
 
 
 def _cli_internal_error(exc: Exception, as_json: bool) -> None:

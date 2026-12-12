@@ -21,7 +21,7 @@ from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_migrations import CURRENT_SCHEMA_VERSION
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.store import MemoryStore
-from aigineering.core.verification import _collect_input_assets
+from aigineering.core.verification import check_sensitive_input_policy
 from aigineering.plugins.task_semantics import continuation_contract, method_contract
 from aigineering.protocol.actions import WorkerAction
 from aigineering.protocol.candidate import ActorKey, create_genesis_manifest
@@ -111,9 +111,7 @@ def test_input_bindings_use_exact_ids_before_and_after_same_name_publication(
         assert {asset.id for asset in compute_disclosure(persisted, reopened)} == {
             original.id
         }
-        assert [asset.id for asset in _collect_input_assets(persisted, reopened)] == [
-            original.id
-        ]
+        assert check_sensitive_input_policy(persisted, reopened)["compliant"]
     finally:
         reopened.close()
         store.close()
@@ -139,6 +137,14 @@ def test_invalid_active_bindings_fail_closed_and_unused_roles_are_inert():
 
     empty_pin = _contract({"input_asset_bindings": {"dataset": []}})
     assert read_contract_input_assets(empty_pin, store) == []
+    assert not check_sensitive_input_policy(
+        empty_pin, store, {"required_signer": "test"}
+    )["compliant"]
+    missing = _contract({"input_asset_bindings": {"dataset": ["missing"]}})
+    assert check_sensitive_input_policy(missing, store) == {
+        "compliant": False,
+        "violations": ["context_invalid"],
+    }
 
     with pytest.raises(ValueError, match="missing Asset"):
         validate_contract_commitment(
@@ -210,6 +216,15 @@ def test_bound_inputs_keep_signer_and_trust_policy_and_do_not_disclose_redacted_
     assert selected.id in by_id
     assert twin.id not in by_id
     assert redacted.id not in by_id
+    assert check_sensitive_input_policy(pinned, store)["compliant"]
+    substitute = {
+        "input_asset_bindings": {"dataset": [twin.id]},
+        "required_signer": "other-source",
+    }
+    assert not check_sensitive_input_policy(pinned, store, substitute)["compliant"]
+    assert check_sensitive_input_policy(
+        pinned, store, {"required_signer": "trusted-source"}
+    )["compliant"]
 
     legacy_name_selection = contract_from_fields(
         name="unpinned trusted input",
@@ -283,6 +298,7 @@ def test_exact_slice_binding_preserves_verified_claim_policy_despite_name_twin()
         },
     )
     assert compute_disclosure(pinned, store) == [selected]
+    assert check_sensitive_input_policy(pinned, store)["compliant"]
 
     unpinned = contract_from_fields(
         name="name-selected inputs",
@@ -298,6 +314,7 @@ def test_exact_slice_binding_preserves_verified_claim_policy_despite_name_twin()
     )
     with pytest.raises(DisclosurePolicyError, match="no verified incoming claim"):
         compute_disclosure(unpinned, store)
+    assert not check_sensitive_input_policy(unpinned, store)["compliant"]
 
 
 @pytest.mark.parametrize(

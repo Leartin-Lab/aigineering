@@ -3,11 +3,8 @@
 import pytest
 
 from aigineering.protocol.types import (
-    Asset,
     Candidate,
     Contract,
-    ProjectionResult,
-    RejectedCandidate,
     Session,
     ToolSpec,
     TraceEntry,
@@ -133,29 +130,19 @@ class TestSessionImmutability:
             s.worker_snapshot["kind"] = "hijacked"  # type: ignore[index]
 
 
-class TestProjectionResultImmutability:
-    """ProjectionResult asset lists must reject in-place mutation."""
+def test_signed_decision_and_nested_records_reject_mutation(temp_sqlite_store):
+    from fixtures.signed_output import signed_output
+    from aigineering.core.commitment import CandidateCommitter
 
-    def test_accepted_assets_cannot_be_mutated(self):
-        r = ProjectionResult(accepted_assets=[])
-        with pytest.raises((AttributeError, TypeError)):
-            r.accepted_assets.append(  # type: ignore[union-attr]
-                Asset(id="injected", name="hack", content="evil")
-            )
-
-    def test_rejected_candidates_cannot_be_mutated(self):
-        r = ProjectionResult(rejected_candidates=[])
-        with pytest.raises((AttributeError, TypeError)):
-            r.rejected_candidates.append(  # type: ignore[union-attr]
-                RejectedCandidate(
-                    name="fabricated", content="fake", reject_reason="none"
-                )
-            )
-
-    def test_authority_policy_cannot_be_mutated(self):
-        r = ProjectionResult(authority_policy={"key": "val"})
-        with pytest.raises((AttributeError, TypeError)):
-            r.authority_policy["injected"] = "bypass"  # type: ignore[index]
+    proposal = signed_output(temp_sqlite_store, "report: approved")
+    decision = CandidateCommitter(temp_sqlite_store, temp_sqlite_store).commit(proposal)
+    assert decision.accepted
+    with pytest.raises(AttributeError):
+        decision.assets.append(decision.assets[0])
+    with pytest.raises(AttributeError):
+        decision.runtime_records.clear()
+    with pytest.raises(TypeError):
+        decision.runtime_records[0].payload["actor_id"] = "another"
 
 
 class TestToolSpecImmutability:

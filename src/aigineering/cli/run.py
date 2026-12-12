@@ -43,7 +43,6 @@ from aigineering.cli._common import (
     WORKSPACE_INIT_MESSAGE,
     _existing_store,
     _asset_names_for,
-    _contract_tree_ids,
     _get_trace_dir,
     _load_quick_goal_inputs,
     _output_json,
@@ -53,6 +52,8 @@ from aigineering.cli._common import (
 )
 from aigineering.cli._cycle_result import configured_cycle_payload
 from aigineering.task_views import (
+    read_contract_tree,
+    contract_tree_ids,
     project_task_status,
     recovery_successor_map,
 )
@@ -913,18 +914,16 @@ def _run_task_pool(
                 )
                 failure["ok"] = False
                 failure["error"] = failure_message
-                tree_ids = _contract_tree_ids(store.get_all_contracts(), target_task_id)
+                all_contracts = store.get_all_contracts()
+                tree_ids = contract_tree_ids(all_contracts, target_task_id)
                 failure["failure_categories"] = _worker_failure_categories(
                     store, tree_ids
                 )
-                all_contracts = store.get_all_contracts()
-                contracts_by_id = {contract.id: contract for contract in all_contracts}
                 recovery_map = recovery_successor_map(store, all_contracts)
                 recovery_ids = sorted(
                     {
                         recovery_id
                         for failed_id in tree_ids
-                        if failed_id in contracts_by_id
                         for recovery_id in recovery_map.get(failed_id, ())
                     }
                 )
@@ -1126,13 +1125,9 @@ def _run_target_pool(
 def _has_active_unfinished_tree_claim(store, target_task_id: str) -> bool:
     """Whether this target tree has work that a live Worker claim can finish."""
     observed = datetime.now(timezone.utc)
-    contracts = store.get_all_contracts()
-    contracts_by_id = {contract.id: contract for contract in contracts}
-    tree_ids = _contract_tree_ids(contracts, target_task_id)
-    for contract_id in sorted(tree_ids):
-        contract = contracts_by_id.get(contract_id)
-        claim = store.get_claim(contract_id)
-        if contract is None or not isinstance(claim, Mapping):
+    for contract in read_contract_tree(store, target_task_id):
+        claim = store.get_claim(contract.id)
+        if not isinstance(claim, Mapping):
             continue
         if claim.get("status") != "active":
             continue

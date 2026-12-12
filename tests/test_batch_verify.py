@@ -1,4 +1,8 @@
-"""Tests for batch verification and sensitive input policy (v0.3.13)."""
+"""Tests for batch verification and sensitive input policy."""
+
+import pytest
+
+from aigineering.core.disclosure import DisclosurePolicyError, compute_disclosure
 
 from aigineering.core.ids import (
     hash_asset_content,
@@ -126,6 +130,61 @@ class TestBatchVerifyDefinition:
 
 
 class TestSensitiveInputPolicy:
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            {"required_signer": "alice"},
+            {"minimum_trust_tier": "verified"},
+            {"allowed_origins": ["operator"]},
+            {"required_definition_hashes": [hash_asset_definition("other")]},
+        ],
+    )
+    def test_check_matches_disclosure_for_all_selected_inputs(self, policy):
+        store = MemoryStore()
+        store.add_asset(
+            _make_asset(
+                "data",
+                "v1",
+                signed_by="alice",
+                trust_tier="verified",
+                origin="operator",
+            )
+        )
+        store.add_asset(
+            _make_asset("data", "v2", signed_by="bob", trust_tier="observed")
+        )
+        store.add_asset(_make_asset("other", "also disclosed as context"))
+        contract = Contract(
+            id="task:mixed",
+            inputs=("data",),
+            labels=("other",),
+            sensitive_input_policy=policy,
+        )
+        with pytest.raises(DisclosurePolicyError) as rejected:
+            compute_disclosure(contract, store)
+        assert check_sensitive_input_policy(contract, store) == {
+            "compliant": False,
+            "violations": list(rejected.value.reasons),
+        }
+
+    def test_nonpromptable_input_cannot_supply_required_signer(self):
+        store = MemoryStore()
+        store.add_asset(_make_asset("data", "v1", promptable=False, signed_by="alice"))
+        contract = Contract(
+            id="task:hidden",
+            inputs=("data",),
+            sensitive_input_policy={"required_signer": "alice"},
+        )
+        with pytest.raises(DisclosurePolicyError) as rejected:
+            compute_disclosure(contract, store)
+        assert check_sensitive_input_policy(contract, store)["violations"] == list(
+            rejected.value.reasons
+        )
+        store.add_asset(_make_asset("data", "v2", signed_by="alice"))
+        store.add_asset(_make_asset("data", "v3", promptable=False, signed_by="bob"))
+        assert check_sensitive_input_policy(contract, store)["compliant"]
+        assert [a.content for a in compute_disclosure(contract, store)] == ["v2"]
+
     def test_sensitive_input_missing_signer_denied(self):
         """Policy with required_signer that has not signed any asset → not compliant."""
         store = MemoryStore()
@@ -147,7 +206,7 @@ class TestSensitiveInputPolicy:
 
         result = check_sensitive_input_policy(contract, store)
         assert result["compliant"] is False
-        assert any("required_signer" in v for v in result["violations"])
+        assert any("signed_by" in v for v in result["violations"])
 
     def test_sensitive_input_hash_mismatch_denied(self):
         """Policy with required definition hash that has no assets → not compliant."""
@@ -166,7 +225,7 @@ class TestSensitiveInputPolicy:
 
         result = check_sensitive_input_policy(contract, store)
         assert result["compliant"] is False
-        assert any("no assets in store" in v for v in result["violations"])
+        assert any("not among disclosed inputs" in v for v in result["violations"])
 
     def test_sensitive_input_all_ok_accepted(self):
         """Policy where all requirements are met → compliant."""
@@ -279,7 +338,7 @@ class TestSensitiveInputPolicy:
 
         result = check_sensitive_input_policy(contract, store, policy=policy)
         assert result["compliant"] is False
-        assert any("required_signer" in v for v in result["violations"])
+        assert any("no matching input assets" in v for v in result["violations"])
 
     def test_sensitive_input_invalid_trust_tier_name_flagged(self):
         """An unrecognized trust tier name → violation."""
@@ -296,7 +355,7 @@ class TestSensitiveInputPolicy:
 
         result = check_sensitive_input_policy(contract, store)
         assert result["compliant"] is False
-        assert any("not a recognized tier" in v for v in result["violations"])
+        assert any("Unknown trust tier" in v for v in result["violations"])
 
     def test_sensitive_input_invalid_asset_tier_does_not_crash(self):
         """Asset with unrecognized trust_tier does not crash policy check."""

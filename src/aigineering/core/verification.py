@@ -1,24 +1,19 @@
-"""Batch verification and sensitive-input policy for v0.3.13."""
+"""Batch verification and sensitive-input diagnostics."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from aigineering.core.asset_versions import (
     SLICE_DERIVATION_VERSION,
     content_slice,
 )
-from aigineering.core.input_bindings import read_contract_input_assets
+from aigineering.core.disclosure import DisclosurePolicyError, _checked_input_assets
 from aigineering.core.ids import hash_asset_content, hash_asset_definition
 from aigineering.core.asset_graph_facts import asset_from_graph_values
 from aigineering.core.store_capabilities import AssetReader
 from aigineering.protocol.asset_graph import content_object_id
-from aigineering.core.trust_policy import TrustPolicy
-from aigineering.protocol.types import ReplacementClaim, TrustTier
-
-if TYPE_CHECKING:
-    from aigineering.protocol.types import Contract
+from aigineering.protocol.types import Contract, ReplacementClaim
 
 
 # ---------------------------------------------------------------------------
@@ -235,121 +230,15 @@ def check_sensitive_input_policy(
     store: AssetReader,
     policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Check if contract's sensitive inputs meet policy requirements.
+    """Report input disclosure violations without changing the Contract.
 
-    The policy dict may contain:
-      - required_definition_hashes: list of ``def:<hash>`` that must be present
-      - accepted_claim_types: list of claim types (replacement, slice, etc.)
-      - required_signer: signer that must have signed
-      - required_trust_tier: minimum trust tier
-
-    When *policy* is None, the contract's ``sensitive_input_policy`` attribute
-    (if any) is used.
-
-    Returns
-    -------
-    dict with keys:
-        compliant  : bool
-        violations : list[str]
+    An explicit policy substitutes diagnostic checks only. The Contract's
+    role bindings always control which inputs are checked.
     """
-    effective_policy = policy
-    if effective_policy is None:
-        effective_policy = getattr(contract, "sensitive_input_policy", None)
-    if effective_policy is None or not isinstance(effective_policy, (dict, Mapping)):
-        return {"compliant": True, "violations": []}
-
-    violations: list[str] = []
-
-    # --- Required definition hashes ---
-    required_defs: list[str] = effective_policy.get("required_definition_hashes", [])
-    for def_hash in required_defs:
-        assets = store.get_assets_by_definition(def_hash)
-        if not assets:
-            violations.append(
-                f"required definition hash {def_hash} has no assets in store"
-            )
-
-    # --- Accepted claim types ---
-    accepted_types: list[str] = effective_policy.get("accepted_claim_types", [])
-    if accepted_types:
-        valid_types = frozenset(ReplacementClaim._VALID_CLAIM_TYPES)  # type: ignore[attr-defined]
-        for ct in accepted_types:
-            if ct not in valid_types:
-                violations.append(
-                    f"accepted_claim_type '{ct}' is not a valid claim type; "
-                    f"valid types: {sorted(valid_types)}"
-                )
-        input_assets = _collect_input_assets(contract, store)
-        for asset in input_assets:
-            claims = [
-                claim
-                for claim in store.get_claims_for_replacement_asset(asset.id)
-                if claim.claim_type in accepted_types
-            ]
-            verified = verify_replacement_claims(store, claims)
-            if not any(item["valid"] for item in verified["results"]):
-                violations.append(
-                    f"input asset {asset.id} has no verified incoming claim "
-                    f"with an accepted type {sorted(set(accepted_types))}"
-                )
-
-    # --- Delegate tier and signer checks to TrustPolicy ---
     try:
-        trust_policy = TrustPolicy.from_config(effective_policy)
-    except ValueError:
-        # Invalid tier name → flag and skip tier/signer enforcement
-        violations.append(
-            f"required_trust_tier '{effective_policy.get('required_trust_tier', '')}' "
-            f"is not a recognized tier"
-        )
-    else:
-        input_assets = _collect_input_assets(contract, store) if contract.inputs else []
-        if not input_assets:
-            # Policy requires signer/tier but contract has no input assets
-            if effective_policy.get("required_signer"):
-                violations.append(
-                    f"required_signer '{effective_policy['required_signer']}' "
-                    f"has not signed any input asset of contract '{contract.id}'"
-                )
-            if effective_policy.get("required_trust_tier"):
-                violations.append(
-                    f"no input asset of contract '{contract.id}' meets "
-                    f"required_trust_tier '{effective_policy['required_trust_tier']}'"
-                )
-        else:
-            # Existential semantics: at least ONE input asset must satisfy
-            # signer and tier requirements (matching pre-TrustPolicy behaviour).
-            if trust_policy.allowed_signers is not None:
-                if not any(
-                    a.signed_by in trust_policy.allowed_signers for a in input_assets
-                ):
-                    violations.append(
-                        f"required_signer '{effective_policy.get('required_signer', '')}' "
-                        f"has not signed any input asset of contract '{contract.id}'"
-                    )
-            if trust_policy.minimum_trust_tier is not None:
-                sufficient = False
-                for a in input_assets:
-                    try:
-                        t = TrustTier.from_str(a.trust_tier)
-                    except ValueError:
-                        continue
-                    if t.value >= trust_policy.minimum_trust_tier.value:
-                        sufficient = True
-                        break
-                if not sufficient:
-                    violations.append(
-                        f"no input asset of contract '{contract.id}' meets required_trust_tier "
-                        f"'{effective_policy.get('required_trust_tier', '')}'"
-                        f" (minimum rank {trust_policy.minimum_trust_tier.value})"
-                    )
-
-    return {
-        "compliant": len(violations) == 0,
-        "violations": violations,
-    }
-
-
-def _collect_input_assets(contract: Contract, store: Any) -> list[Any]:
-    """Collect input Assets through the shared exact-selection owner."""
-    return read_contract_input_assets(contract, store)
+        _checked_input_assets(contract, store, policy=policy)
+    except DisclosurePolicyError as exc:
+        return {"compliant": False, "violations": list(exc.reasons)}
+    except (LookupError, TypeError, ValueError):
+        return {"compliant": False, "violations": ["context_invalid"]}
+    return {"compliant": True, "violations": []}

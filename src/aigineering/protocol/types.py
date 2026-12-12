@@ -150,19 +150,6 @@ class TraceEntry:
             object.__setattr__(self, "usage_metadata", deep_freeze(self.usage_metadata))
 
 
-class RejectionCategory(Enum):
-    PARSE_ERROR = "parse_error"
-    AUTHORITY_REJECTION = "authority_rejection"
-    DUPLICATE_REJECTION = "duplicate_rejection"
-    PROTECTED_NAME_REJECTION = "protected_name_rejection"
-
-
-class ProjectionStatus(Enum):
-    ACCEPTED = "accepted"
-    PARTIAL = "partial"
-    REJECTED = "rejected"
-
-
 # Legacy alias table — maps pre-unification tier names to canonical members.
 _TRUST_TIER_LEGACY = {
     "low": 0,  # TrustTier.UNTRUSTED
@@ -232,14 +219,6 @@ class TrustTier(Enum):
 
 
 @dataclass(frozen=True)
-class RejectedCandidate:
-    name: str
-    content: str
-    reject_reason: str
-    category: RejectionCategory = RejectionCategory.AUTHORITY_REJECTION
-
-
-@dataclass(frozen=True)
 class ReplacementClaim:
     id: str
     source_asset_id: str
@@ -267,23 +246,6 @@ class ReplacementClaim:
             raise ValueError(
                 f"Invalid claim_type '{self.claim_type}'. "
                 f"Must be one of: {sorted(self._VALID_CLAIM_TYPES)}"
-            )
-
-
-@dataclass(frozen=True)
-class ProjectionResult:
-    accepted_assets: tuple[Asset, ...] = field(default_factory=tuple)
-    rejected_candidates: tuple[RejectedCandidate, ...] = field(default_factory=tuple)
-    raw_candidate: str = ""
-    status: ProjectionStatus = ProjectionStatus.REJECTED
-    authority_policy: Optional[Mapping[str, Any]] = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "accepted_assets", tuple(self.accepted_assets))
-        object.__setattr__(self, "rejected_candidates", tuple(self.rejected_candidates))
-        if self.authority_policy is not None:
-            object.__setattr__(
-                self, "authority_policy", deep_freeze(self.authority_policy)
             )
 
 

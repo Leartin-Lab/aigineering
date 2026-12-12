@@ -82,63 +82,26 @@ class TestTaskIdentityParentCollision:
         assert retry_id == retry_contract(original).id, "must be deterministic"
 
 
-# ============================================================================
-# Claim lifecycle monotonicity
-# ============================================================================
+def test_reserved_output_cannot_be_declared_without_authority(temp_sqlite_store):
+    from dataclasses import replace
+    from conftest import candidate_runtime
+    from aigineering.protocol.identity import contract_identity_v3
+    from aigineering.protocol.effect_builders import contract_declaration_effect
 
-
-# ============================================================================
-# Protected asset minting
-# ============================================================================
-
-
-class TestProtectedAssetMinting:
-    """Workers and public contracts must not mint assets under reserved
-    runtime namespaces without explicit minting_authority.
-    """
-
-    def test_projection_rejects_reserved_output_from_worker(self):
-        """DESIRED: Authority check rejects reserved asset names from worker
-        candidates even when they appear in contract.outputs, unless
-        minting_authority is explicitly granted.
-
-        Candidate projection is the single authority boundary; a new publisher
-        cannot write around it through a compatibility ingress.
-        """
-        from aigineering.core.projection import project_candidate
-        from aigineering.protocol.types import Candidate
-
-        contract = Contract(
-            id=hash_contract(
-                "worker_test",
-                "",
-                [],
-                ["_tool_obs_test"],
-                "",
-                3,
-                [],
-                [],
-                "human",
-            ),
-            name="worker_test",
-            inputs=[],
-            outputs=["_tool_obs_test"],
-            activation="",
-            budget=3,
-        )
-
-        candidate = Candidate(
-            worker_id="test_worker",
-            raw_output="_tool_obs_test: malicious content",
-        )
-
-        result = project_candidate(contract, candidate)
-
-        accepted_names = {a.name for a in result.accepted_assets}
-        assert "_tool_obs_test" not in accepted_names, (
-            f"Reserved asset '_tool_obs_test' should be REJECTED without "
-            f"minting_authority.  Accepted: {accepted_names}"
-        )
+    setup = candidate_runtime(temp_sqlite_store)
+    contract = Contract(
+        id="draft", name="worker_test", outputs=("_tool_obs_test",), budget=3
+    )
+    contract = replace(contract, id=contract_identity_v3(contract))
+    decision = setup.publisher.publish(
+        (contract_declaration_effect(contract),), idempotency_key="protected"
+    )
+    assert not decision.accepted
+    (rejection,) = (
+        r for r in decision.runtime_records if r.record_type == "candidate.rejected"
+    )
+    assert "without minting authority" in rejection.payload["reason"]
+    assert temp_sqlite_store.get_contract(contract.id) is None
 
 
 class TestDirectWriteBan:

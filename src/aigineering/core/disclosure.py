@@ -40,10 +40,8 @@ def redact_for_disclosure(asset: Asset) -> Asset:
 
 
 def compute_disclosure(contract: Contract, store: AssetReader) -> list[Asset]:
-    input_assets = _promptable_input_assets(contract, store)
-    _enforce_sensitive_input_policy(contract, input_assets, store)
-    seen = {asset.id for asset in input_assets}
-    result = list(input_assets)
+    result = _checked_input_assets(contract, store)
+    seen = {asset.id for asset in result}
 
     if contract.id.startswith(("task:v4:", "task:v5:", "task:v6:")):
         label_assets = tuple(
@@ -76,8 +74,7 @@ def disclosure_blocker(contract: Contract, store: AssetReader) -> str | None:
     if not contract.sensitive_input_policy:
         return None
     try:
-        input_assets = _promptable_input_assets(contract, store)
-        _enforce_sensitive_input_policy(contract, input_assets, store)
+        _checked_input_assets(contract, store)
     except DisclosurePolicyError:
         return "disclosure_rejected"
     except (LookupError, TypeError, ValueError):
@@ -85,22 +82,24 @@ def disclosure_blocker(contract: Contract, store: AssetReader) -> str | None:
     return None
 
 
-def _promptable_input_assets(contract: Contract, store: AssetReader) -> list[Asset]:
+def _checked_input_assets(
+    contract: Contract, store: AssetReader, *, policy: Mapping | None = None
+) -> list[Asset]:
+    """Check promptable inputs before adding label context.
+
+    A diagnostic policy can change the checks. Selection always uses the
+    original Contract, including its exact bindings.
+    """
     seen: set[str] = set()
-    result: list[Asset] = []
+    input_assets: list[Asset] = []
     for asset in read_contract_input_assets(contract, store):
         if asset.promptable and asset.id not in seen:
             seen.add(asset.id)
-            result.append(asset)
-    return result
-
-
-def _enforce_sensitive_input_policy(
-    contract: Contract, input_assets: list[Asset], store: AssetReader
-) -> None:
-    policy = contract.sensitive_input_policy
+            input_assets.append(asset)
+    if policy is None:
+        policy = contract.sensitive_input_policy
     if not isinstance(policy, Mapping) or not policy:
-        return
+        return input_assets
 
     reasons: list[str] = []
     try:
@@ -155,3 +154,4 @@ def _enforce_sensitive_input_policy(
 
     if reasons:
         raise DisclosurePolicyError(contract.id, reasons)
+    return input_assets

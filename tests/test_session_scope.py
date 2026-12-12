@@ -1,6 +1,7 @@
 """Root-tree scoping over interleaved durable runtime records."""
 
 import json
+from contextlib import nullcontext
 
 from aigineering.cli._common import _session_scope_for_run
 from aigineering.core.trace import (
@@ -30,8 +31,14 @@ class _SnapshotStore:
             and (record_type is None or record.record_type == record_type)
         ]
 
-    def get_all_contracts(self):
-        return list(self._contracts)
+    def read_transaction(self):
+        return nullcontext()
+
+    def get_contract(self, key):
+        return next((item for item in self._contracts if item.id == key), None)
+
+    def get_child_contracts(self, parent_id):
+        return [item for item in self._contracts if item.parent_id == parent_id]
 
     def get_asset(self, asset_id):
         return self._assets.get(asset_id)

@@ -955,6 +955,3 @@ class RedisCollaborationService:
                         reason="projection_inconsistent",
                     ) from exc
         return events
-
-    def _parse_stream_response(self, response) -> list[dict[str, Any]]:
-        return self._parse_entries(response)

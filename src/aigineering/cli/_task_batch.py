@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -121,7 +120,6 @@ def collect_task_batch(
     invoke: Callable[[str, str | None], tuple[dict, int]],
     key_for_target: Callable[[str], str | None] | None = None,
     expected_rejection_types: tuple[type[Exception], ...] = (ValueError,),
-    passthrough_exceptions: tuple[type[Exception], ...] = (),
     rejection_result: Callable[[Exception], tuple[dict | None, int | None]]
     | None = None,
     include_operation_revision: bool = False,
@@ -134,269 +132,66 @@ def collect_task_batch(
     revision = 0
     unexpected: Exception | None = None
 
+    def operation_key(contract_id):
+        if key_for_target is not None:
+            return key_for_target(contract_id)
+        return target_key(action, batch_key_base, contract_id)
+
     for index, contract_id in enumerate(contract_ids):
-        key: str | None = None
+        key = None
         try:
-            key = (
-                key_for_target(contract_id)
-                if key_for_target is not None
-                else target_key(action, batch_key_base, contract_id)
-            )
-        except Exception as exc:
-            unexpected = exc
-            results.extend(
-                _unknown_tail(
-                    contract_ids,
-                    index,
+            key = operation_key(contract_id)
+            try:
+                item, item_revision = invoke(contract_id, key)
+            except RedisSyncPending as exc:
+                if exc.revision is not None:
+                    revision = max(revision, exc.revision)
+                row = _pending_row(contract_id, key, exc, include_operation_revision)
+                if row["outcome"] == "outcome_unknown":
+                    unexpected = exc
+            except QueryProjectionUnavailable as exc:
+                row = _unavailable_row(contract_id, key, "redis_unavailable", exc)
+            except LookupError as exc:
+                if type(exc) is not LookupError:
+                    raise
+                row = _error_row(contract_id, key, "not_found", str(exc))
+            except expected_rejection_types as exc:
+                row = _expected_rejection_row(
                     contract_id,
                     key,
                     exc,
-                    action,
-                    batch_key_base,
-                    key_for_target,
+                    rejection_result=rejection_result,
+                    include_revision=include_operation_revision,
                 )
-            )
-            break
-        try:
-            item, item_revision = invoke(contract_id, key)
-            revision = max(revision, item_revision)
-            results.append(
-                _result_row(
+                if row.get("revision") is not None:
+                    revision = max(revision, row["revision"])
+            else:
+                revision = max(revision, item_revision)
+                row = _result_row(
                     contract_id,
                     item,
                     key,
                     revision=item_revision,
                     include_revision=include_operation_revision,
                 )
-            )
-        except RedisSyncPending as exc:
-            if exc.revision is not None:
-                revision = max(revision, exc.revision)
-            item = exc.data if isinstance(exc.data, dict) else None
-            if exc.accepted is True and item is not None:
-                row = _result_row(
-                    contract_id,
-                    item,
-                    key,
-                    revision=exc.revision,
-                    include_revision=include_operation_revision,
-                )
-                row.update(
-                    {
-                        "ok": False,
-                        "outcome": "redis_sync_pending",
-                        "candidate_accepted": True,
-                        "facts_retained": True,
-                    }
-                )
-                results.append(row)
-            elif exc.accepted is False:
-                if item is None:
-                    row = {
-                        "contract_id": contract_id,
-                        "ok": False,
-                        "outcome": "outcome_unknown",
-                        "candidate_accepted": False,
-                        "command_attempted": True,
-                        "facts_retained": None,
-                        "relay_pending": True,
-                        "error": {
-                            "code": "missing_rejection_result",
-                            "exception_class": "RedisSyncPending",
-                        },
-                    }
-                    _set_optional_key(row, key)
-                    if include_operation_revision and exc.revision is not None:
-                        row["revision"] = exc.revision
-                    results.append(row)
-                    results.extend(
-                        _not_attempted_tail(
-                            contract_ids,
-                            index,
-                            action,
-                            batch_key_base,
-                            key_for_target,
-                        )
-                    )
-                    unexpected = exc
-                    break
-                else:
-                    row = _result_row(
-                        contract_id,
-                        item,
-                        key,
-                        revision=exc.revision,
-                        include_revision=include_operation_revision,
-                    )
-                    row.update(
-                        {
-                            "ok": False,
-                            "outcome": "rejected",
-                            "candidate_accepted": False,
-                            "facts_retained": True,
-                            "command_attempted": True,
-                            "relay_pending": True,
-                            "error": {
-                                "code": "rejected",
-                                "message": str(
-                                    item.get("rejection_reason", "Candidate rejected")
-                                ),
-                            },
-                        }
-                    )
-                    results.append(row)
-            elif exc.accepted is True:
-                row = {
-                    "contract_id": contract_id,
-                    "ok": False,
-                    "outcome": "outcome_unknown",
-                    "candidate_accepted": True,
-                    "command_attempted": True,
-                    "facts_retained": True,
-                    "error": {
-                        "code": "missing_result",
-                        "exception_class": "RedisSyncPending",
-                    },
-                }
-                _set_optional_key(row, key)
-                if include_operation_revision and exc.revision is not None:
-                    row["revision"] = exc.revision
-                results.append(row)
-                results.extend(
-                    _not_attempted_tail(
-                        contract_ids, index, action, batch_key_base, key_for_target
-                    )
-                )
-                unexpected = exc
-                break
-            else:
-                row = {
-                    "contract_id": contract_id,
-                    "ok": False,
-                    "outcome": "not_attempted",
-                    "candidate_accepted": None,
-                    "command_attempted": False,
-                    "error": {"code": "redis_sync_pending", "message": str(exc)},
-                }
-                _set_optional_key(row, key)
-                results.append(row)
-        except QueryProjectionUnavailable as exc:
+        except Exception as exc:
+            unexpected = exc
             row = {
                 "contract_id": contract_id,
                 "ok": False,
-                "outcome": "not_attempted",
+                "outcome": "outcome_unknown",
                 "candidate_accepted": None,
-                "command_attempted": False,
-                "error": {"code": "redis_unavailable", "message": str(exc)},
+                "command_attempted": True,
+                "error": {
+                    "code": "internal_error",
+                    "exception_class": type(exc).__name__,
+                },
             }
             _set_optional_key(row, key)
-            results.append(row)
-        except LookupError as exc:
-            if type(exc) is LookupError:
-                results.append(_error_row(contract_id, key, "not_found", str(exc)))
-                continue
-            unexpected = exc
+        results.append(row)
+        if unexpected is not None:
             results.extend(
-                _unknown_tail(
-                    contract_ids,
-                    index,
-                    contract_id,
-                    key,
-                    exc,
-                    action,
-                    batch_key_base,
-                    key_for_target,
-                )
-            )
-            break
-        except ValueError as exc:
-            if isinstance(exc, passthrough_exceptions):
-                raise
-            if isinstance(exc, expected_rejection_types):
-                try:
-                    row = _expected_rejection_row(
-                        contract_id,
-                        key,
-                        exc,
-                        rejection_result=rejection_result,
-                        include_revision=include_operation_revision,
-                    )
-                except Exception as result_exc:
-                    unexpected = result_exc
-                    results.extend(
-                        _unknown_tail(
-                            contract_ids,
-                            index,
-                            contract_id,
-                            key,
-                            result_exc,
-                            action,
-                            batch_key_base,
-                            key_for_target,
-                        )
-                    )
-                    break
-                if row.get("revision") is not None:
-                    revision = max(revision, row["revision"])
-                results.append(row)
-                continue
-            unexpected = exc
-            results.extend(
-                _unknown_tail(
-                    contract_ids,
-                    index,
-                    contract_id,
-                    key,
-                    exc,
-                    action,
-                    batch_key_base,
-                    key_for_target,
-                )
-            )
-            break
-        except Exception as exc:
-            if isinstance(exc, passthrough_exceptions):
-                raise
-            if isinstance(exc, expected_rejection_types):
-                try:
-                    row = _expected_rejection_row(
-                        contract_id,
-                        key,
-                        exc,
-                        rejection_result=rejection_result,
-                        include_revision=include_operation_revision,
-                    )
-                except Exception as result_exc:
-                    unexpected = result_exc
-                    results.extend(
-                        _unknown_tail(
-                            contract_ids,
-                            index,
-                            contract_id,
-                            key,
-                            result_exc,
-                            action,
-                            batch_key_base,
-                            key_for_target,
-                        )
-                    )
-                    break
-                if row.get("revision") is not None:
-                    revision = max(revision, row["revision"])
-                results.append(row)
-                continue
-            unexpected = exc
-            results.extend(
-                _unknown_tail(
-                    contract_ids,
-                    index,
-                    contract_id,
-                    key,
-                    exc,
-                    action,
-                    batch_key_base,
-                    key_for_target,
-                )
+                _not_attempted_tail(contract_ids[index + 1 :], operation_key)
             )
             break
 
@@ -504,37 +299,64 @@ def _expected_rejection_row(
     return row
 
 
-def _unknown_tail(
-    contract_ids, index, contract_id, key, exc, action, base, key_for_target
-):
-    row = _optional_key_row(
-        {
+def _unavailable_row(contract_id, key, code, exc):
+    row = _error_row(contract_id, key, code, str(exc))
+    row.update(
+        outcome="not_attempted", candidate_accepted=None, command_attempted=False
+    )
+    return row
+
+
+def _pending_row(contract_id, key, exc, include_revision):
+    accepted = exc.accepted
+    if accepted is None:
+        return _unavailable_row(contract_id, key, "redis_sync_pending", exc)
+    if not isinstance(exc.data, dict):
+        row = {
             "contract_id": contract_id,
             "ok": False,
             "outcome": "outcome_unknown",
-            "candidate_accepted": None,
+            "candidate_accepted": accepted,
             "command_attempted": True,
-            "error": {"code": "internal_error", "exception_class": type(exc).__name__},
-        },
+            "facts_retained": True if accepted else None,
+            "error": {
+                "code": "missing_result" if accepted else "missing_rejection_result",
+                "exception_class": "RedisSyncPending",
+            },
+        }
+        if not accepted:
+            row["relay_pending"] = True
+        _set_optional_key(row, key)
+        if include_revision and exc.revision is not None:
+            row["revision"] = exc.revision
+        return row
+    row = _result_row(
+        contract_id,
+        exc.data,
         key,
+        revision=exc.revision,
+        include_revision=include_revision,
     )
-    return [row] + _not_attempted_tail(
-        contract_ids, index, action, base, key_for_target
+    row.update(
+        ok=False,
+        candidate_accepted=accepted,
+        facts_retained=True,
+        outcome="redis_sync_pending" if accepted else "rejected",
     )
+    if not accepted:
+        row.update(
+            command_attempted=True,
+            relay_pending=True,
+            error={
+                "code": "rejected",
+                "message": str(exc.data.get("rejection_reason", "Candidate rejected")),
+            },
+        )
+    return row
 
 
-def _not_attempted_tail(contract_ids, index, action, base, key_for_target):
-    rows = []
-    for pending_id in contract_ids[index + 1 :]:
-        key = None
-        try:
-            key = (
-                key_for_target(pending_id)
-                if key_for_target is not None
-                else target_key(action, base, pending_id)
-            )
-        except Exception:
-            pass
+def _not_attempted_tail(remaining, operation_key):
+    for pending_id in remaining:
         row = {
             "contract_id": pending_id,
             "ok": False,
@@ -543,14 +365,11 @@ def _not_attempted_tail(contract_ids, index, action, base, key_for_target):
             "command_attempted": False,
             "error": {"code": "not_attempted"},
         }
-        _set_optional_key(row, key)
-        rows.append(row)
-    return rows
-
-
-def _optional_key_row(row: dict, key: str | None) -> dict:
-    _set_optional_key(row, key)
-    return row
+        try:
+            _set_optional_key(row, operation_key(pending_id))
+        except Exception:
+            pass
+        yield row
 
 
 def emit_batch(
@@ -558,7 +377,6 @@ def emit_batch(
     *,
     as_json: bool,
     emit_json,
-    safe_human_base: bool = False,
 ) -> None:
     """Emit a complete batch outcome, then surface any unexpected cause."""
     data = collection.data
@@ -579,17 +397,12 @@ def emit_batch(
             else "batch_correlation_id"
         )
         base = data[batch_field]
-        if safe_human_base and not re.fullmatch(r"[A-Za-z0-9._:-]+", base):
-            click.echo(
-                "Batch replay key withheld; use --json to retrieve the exact key."
-            )
-        else:
-            label = (
-                "Batch replay key"
-                if batch_field == "batch_idempotency_key"
-                else "Batch correlation ID"
-            )
-            click.echo(f"{label}: {base}")
+        label = (
+            "Batch replay key"
+            if batch_field == "batch_idempotency_key"
+            else "Batch correlation ID"
+        )
+        click.echo(f"{label}: {base}")
     if collection.unexpected is not None:
         if as_json:
             raise click.exceptions.Exit(1) from collection.unexpected

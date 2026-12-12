@@ -17,34 +17,6 @@ PRIORITY_FACT = "task.priority.changed"
 PRIORITY_EFFECT = "task.priority.set"
 
 
-class PriorityStateRejected(ValueError):
-    """A valid priority request conflicts with the exact current task state."""
-
-
-def _contract_declaration(
-    context: EffectProjectionContext, contract_id: str
-) -> RuntimeRecord:
-    matches = [
-        record
-        for record in context.runtime_records
-        if record.record_type == "contract.declared"
-        and isinstance(record.payload.get("contract"), Mapping)
-        and record.payload["contract"].get("id") == contract_id
-    ]
-    if len(matches) != 1:
-        raise ValueError(
-            f"Contract {contract_id!r} has no unique canonical declaration"
-        )
-    return matches[0]
-
-
-def priority_declaration(
-    context: EffectProjectionContext, contract_id: str
-) -> RuntimeRecord:
-    """Resolve one exact declared Contract fact from a projection snapshot."""
-    return _contract_declaration(context, contract_id)
-
-
 def priority_history(
     context: EffectProjectionContext, contract_id: str
 ) -> tuple[RuntimeRecord, ...]:

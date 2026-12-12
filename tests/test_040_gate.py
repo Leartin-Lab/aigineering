@@ -332,43 +332,27 @@ class TestAuthorityClamp:
 class TestProtectedMintingAuthority:
     """G5: Protected runtime assets require exact minting authority."""
 
-    def test_protected_output_requires_exact_minting_authority(self):
-        """Protected output must require exact minting authority, not just origin==system.
+    @pytest.mark.parametrize("authority", [(), ("_sys_other",), ("_sys_test_output",)])
+    def test_protected_output_requires_exact_minting_authority(self, authority):
+        """G5. System origin alone cannot delegate a protected output."""
+        from dataclasses import replace
+        from aigineering.core.contract_admission import validate_contract_commitment
+        from aigineering.protocol.identity import contract_identity_v3
 
-        Gate: G5 (Exact Protected-Asset Minting Authority)
-        """
-        from aigineering.core.authority import check_authority
-
-        # Create a system-origin contract WITHOUT explicit minting_authority
         contract = Contract(
-            id="c-sys-no-auth",
-            parent_id=None,
-            name="test-system",
-            description="System contract without minting authority",
-            inputs=[],
-            outputs=["_sys_test_output"],
-            budget=1,
+            id="draft",
+            name="system",
             origin="system",
+            outputs=("_sys_test_output",),
+            minting_authority=authority,
+            budget=1,
         )
-
-        # Current behavior: origin=="system" passes the check
-        # Required behavior: must have explicit minting_authority containing "_sys_test_output"
-        # check_authority takes (contract, candidate_assets=list[dict])
-        candidate_assets = [{"name": "_sys_test_output", "content": "test"}]
-        accepted, rejected, policy = check_authority(contract, candidate_assets)
-
-        assert len(rejected) > 0, (
-            f"G5/D-P0.6: Protected output '_sys_test_output' allowed without "
-            f"exact minting_authority. Accepted: {accepted}"
-        )
-        if rejected:
-            reject_reason = str(rejected[0].get("reject_reason", ""))
-            assert (
-                "minting_authority" in reject_reason.lower()
-                or "authority" in reject_reason.lower()
-            ), (
-                f"G5/D-P0.6: Rejection reason must mention minting_authority, got: {reject_reason}"
-            )
+        contract = replace(contract, id=contract_identity_v3(contract))
+        if authority == contract.outputs:
+            validate_contract_commitment(contract)
+        else:
+            with pytest.raises(ValueError, match="without minting authority"):
+                validate_contract_commitment(contract)
 
     def test_persona_prefix_in_reserved_prefixes(self):
         """_persona_ must be in RESERVED_PREFIXES.
@@ -546,29 +530,25 @@ class TestTransactionalSubmit:
         assert stored.signed_by == signed.signed_by
         assert stored.provenance_seal == signed.provenance_seal
 
-    def test_idempotency_survives_restart(self):
-        """IdempotencyStore must persist across process restarts.
+    def test_idempotency_survives_restart(self, tmp_path):
+        """G3. Reopen a submitted claim and replay its exact signed Candidate."""
+        from fixtures.signed_output import signed_output
+        from aigineering.core.commitment import CandidateCommitter
+        from aigineering.core.sqlite_store import SQLiteStore
 
-        Gate: G3
-        """
-        import tempfile
-        import os
-        from aigineering.core.idempotency_store import IdempotencyStore
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "idem.jsonl")
-            store1 = IdempotencyStore(path=path)
-            store1.set("c1", "key-1", {"status": "accepted", "contract_id": "c1"})
-
-            store2 = IdempotencyStore(path=path)
-            assert store2.has_any("c1"), (
-                "G3/N-P1.16: IdempotencyStore must reload records from disk after restart"
-            )
-            cached = store2.get("c1", "key-1")
-            assert cached is not None, (
-                "G3/N-P1.16: persisted idempotency key must be retrievable after restart"
-            )
-            assert cached["status"] == "accepted"
+        path = tmp_path / "replay.db"
+        with SQLiteStore(path) as store:
+            proposal = signed_output(store, "report: durable")
+            first = CandidateCommitter(store, store).commit(proposal)
+            assert first.accepted
+            revision = store.get_runtime_revision()
+        with SQLiteStore(path) as reopened:
+            replay = CandidateCommitter(reopened, reopened).commit(proposal)
+            assert replay.accepted and replay.assets == first.assets
+            assert [r.id for r in replay.runtime_records] == [
+                r.id for r in first.runtime_records
+            ]
+            assert reopened.get_runtime_revision() == revision
 
 
 # ============================================================================
@@ -749,25 +729,31 @@ class TestDisclosureRedaction:
             "G10/N-P0.1: sealed worker token must not appear in replay JSON output"
         )
 
-    def test_projection_origin_reflects_worker_type(self):
-        """Projection origin must derive from worker type (llm/tool/mcp/mock).
+    @pytest.mark.parametrize(
+        "actor",
+        [
+            "mock_worker",
+            "llm:gpt-4",
+            "tool_worker:search",
+            "mcp_worker:search.query",
+            "unknown_worker",
+        ],
+    )
+    def test_projection_origin_is_independent_of_worker_name(
+        self, temp_sqlite_store, actor
+    ):
+        """G4. A Worker prefix cannot change its signed assertion into tool evidence."""
+        from fixtures.signed_output import signed_output
+        from aigineering.core.commitment import CandidateCommitter
 
-        Gate: G4 (Strong Worker Protocol)
-        """
-        from aigineering.core.projection import _derive_worker_origin
-
-        cases = [
-            ("mock_worker", "mock"),
-            ("llm:gpt-4", "llm"),
-            ("tool_worker:search", "tool"),
-            ("mcp_worker:search.query", "mcp"),
-            ("unknown_worker", "worker"),
-        ]
-        for worker_id, expected_origin in cases:
-            assert _derive_worker_origin(worker_id) == expected_origin, (
-                f"G4/N-P1.9: worker_id={worker_id!r} → expected origin={expected_origin!r}, "
-                f"got {_derive_worker_origin(worker_id)!r}"
-            )
+        proposal = signed_output(temp_sqlite_store, "report: measured", worker_id=actor)
+        decision = CandidateCommitter(temp_sqlite_store, temp_sqlite_store).commit(
+            proposal
+        )
+        assert decision.accepted
+        (asset,) = decision.assets
+        assert asset.origin == "worker"
+        assert asset.signed_by == actor
 
     def test_asset_default_origin_is_unset_not_system(self):
         """Asset.origin default must not be 'system'.
@@ -1112,20 +1098,23 @@ class TestReplayIntegrity:
             "G9/N-P2.9: replay_session should validate causal chain or store integrity"
         )
 
-    def test_idempotency_jsonl_has_integrity_check(self):
-        """Idempotency JSONL must have HMAC/checksum integrity check.
+    def test_tampered_replay_key_fails_authentication(self, temp_sqlite_store):
+        """G3. Replay cannot recover accepted output under a changed signed key."""
+        from dataclasses import replace
+        from fixtures.signed_output import signed_output
+        from aigineering.core.commitment import CandidateCommitter
 
-        Gate: G3
-        """
-        import inspect
-        from aigineering.core.idempotency_store import IdempotencyStore
-
-        source = inspect.getsource(IdempotencyStore._write)
-        # at minimum, the write path should include the data that could be verified
-        assert "contract_id" in source and "idempotency_key" in source, (
-            "G3/N-P2.10: IdempotencyStore._write should include contract_id and "
-            "idempotency_key for integrity verification"
+        proposal = signed_output(temp_sqlite_store, "report: durable")
+        committer = CandidateCommitter(temp_sqlite_store, temp_sqlite_store)
+        first = committer.commit(proposal)
+        assert first.accepted
+        rejected = committer.commit(replace(proposal, idempotency_key="changed"))
+        assert not rejected.accepted and not rejected.assets
+        assert any(
+            r.record_type == "candidate.authentication_rejected"
+            for r in rejected.runtime_records
         )
+        assert temp_sqlite_store.get_assets_by_name("report") == list(first.assets)
 
 
 # ============================================================================

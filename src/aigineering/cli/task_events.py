@@ -10,7 +10,7 @@ import click
 
 from aigineering.application import collaboration_service, persistent_store
 from aigineering.cli._common import _output_json, _persistent_snapshot
-from aigineering.task_views import contract_tree_ids
+from aigineering.task_views import read_contract_tree
 
 
 def _read_events(contract_id: str | None, after: int, limit: int):
@@ -19,7 +19,7 @@ def _read_events(contract_id: str | None, after: int, limit: int):
         revision = store.get_runtime_revision()
         ids = None
         if contract_id is not None:
-            ids = contract_tree_ids(store.get_all_contracts(), contract_id)
+            ids = {c.id for c in read_contract_tree(store, contract_id)}
             if not ids:
                 raise LookupError(
                     "Task not found; use an exact Contract ID from 'aig task list'."

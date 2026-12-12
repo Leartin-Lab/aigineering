@@ -13,7 +13,10 @@ def test_exact_input_selection_has_one_core_owner_for_disclosure_and_verificatio
 
     assert "def read_contract_input_assets(" in bindings
     assert "read_contract_input_assets(contract, store)" in disclosure
-    assert "read_contract_input_assets(contract, store)" in verification
+    assert "_checked_input_assets(contract, store)" in disclosure
+    assert "_checked_input_assets(contract, store, policy=policy)" in verification
+    assert "read_contract_input_assets" not in verification
+    assert "TrustPolicy" not in verification
     assert "validate_input_asset_binding_targets" in admission
     assert "from aigineering.plugins" not in owners
 
