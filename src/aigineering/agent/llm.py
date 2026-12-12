@@ -17,7 +17,11 @@ from typing import Any
 from aigineering.agent.prompt import contract_prompt, system_prompt
 from aigineering.agent.worker import WorkerExecutionError
 from aigineering.core.worker_routing import WorkerRegistration
-from aigineering.protocol.actions import ActionParseError, action_from_dict
+from aigineering.protocol.actions import (
+    ActionParseError,
+    action_from_dict,
+    parse_action,
+)
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.types import Asset, Candidate, Contract
 from aigineering.protocol.usage import (
@@ -73,8 +77,11 @@ class LLMConfig:
     capacity: int = 1
     registration_version: str = "1"
     response_format: str = ""
+    single_response: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.single_response, bool):
+            raise ValueError("single_response must be a boolean")
         validate_llm_timeout(self.timeout)
         validate_llm_max_retries(self.max_retries)
         validate_llm_retry_backoff(self.retry_backoff)
@@ -172,6 +179,7 @@ class LLMWorker:
         max_output_tokens: int | None = None,
         thinking_mode: str | None = None,
         response_format: str | None = None,
+        single_response: bool | None = None,
     ) -> None:
         if config is not None:
             self.model = config.model
@@ -223,6 +231,9 @@ class LLMWorker:
                 if response_format is not None
                 else config.response_format
             )
+            self._single_response = (
+                config.single_response if single_response is None else single_response
+            )
         else:
             self.model = model
             self.api_key = (
@@ -248,10 +259,18 @@ class LLMWorker:
             self._response_format = validate_llm_response_format(
                 response_format if response_format is not None else ""
             )
+            self._single_response = (
+                False if single_response is None else single_response
+            )
+
+        if not isinstance(self._single_response, bool):
+            raise ValueError("single_response must be a boolean")
 
         self._capacity = validate_llm_capacity(self._capacity)
         self._timeout = validate_llm_timeout(self._timeout)
         self._max_retries = validate_llm_max_retries(self._max_retries)
+        if self._single_response:
+            self._max_retries = 0
         self._max_output_tokens = validate_llm_max_output_tokens(
             self._max_output_tokens
         )
@@ -298,6 +317,14 @@ class LLMWorker:
         if self._thinking_mode:
             payload["thinking"] = {"type": self._thinking_mode}
 
+        if self._single_response and (
+            self._tool_definitions or "tool_calling" in self._capabilities
+        ):
+            raise WorkerExecutionError(
+                "single_response_native_tools",
+                "single_response cannot use native tools",
+            )
+
         if (
             "tool_calling" in self._capabilities
             and self._tool_definitions is not None
@@ -335,6 +362,10 @@ class LLMWorker:
 
         url = f"{self.base_url}/chat/completions"
         response = self._call_with_retry(url, headers, payload)
+        if self._single_response and not isinstance(response, Mapping):
+            raise WorkerExecutionError(
+                "single_response_invalid", "Expected one provider response"
+            )
         usage_metadata = _build_usage_metadata(
             response,
             model=self.model,
@@ -342,6 +373,8 @@ class LLMWorker:
             worker_profile=self.profile_id,
         )
         try:
+            if self._single_response:
+                _check_single_choice(response)
             if _response_was_truncated(response):
                 raise WorkerExecutionError(
                     "output_truncated",
@@ -370,11 +403,14 @@ class LLMWorker:
                 raise WorkerExecutionError(
                     "empty_response", "LLM response content is empty"
                 )
-            normalized_content = (
-                _normalize_json_action_wire(content)
-                if self._response_format == "json_object"
-                else _normalize_provider_action(content)
-            )
+            if self._response_format == "json_object":
+                normalized_content = _normalize_json_action_wire(content)
+            elif self._single_response:
+                normalized_content = content.strip()
+            else:
+                normalized_content = _normalize_provider_action(content)
+            if self._single_response:
+                _check_single_exec(normalized_content)
             if not normalized_content.strip():
                 raise WorkerExecutionError(
                     "empty_response", "LLM response content is empty"
@@ -495,7 +531,13 @@ class LLMWorker:
     ) -> Mapping[str, object]:
         if self._transport is not None:
             return self._transport(url, headers, payload)
-        return _post_json(url, headers, payload, timeout=self._timeout)
+        return _post_json(
+            url,
+            headers,
+            payload,
+            timeout=self._timeout,
+            reject_redirects=self._single_response,
+        )
 
     @staticmethod
     def _map_tool_calls_to_actions(
@@ -586,6 +628,56 @@ class LLMWorker:
         raw_output = json.dumps(actions[0], ensure_ascii=False)
         raw_output = f"/tool {raw_output}"
         return raw_output, {"type": "tool", "payload": actions[0]}
+
+
+def _check_single_choice(response):
+    choices = response.get("choices")
+    if (
+        not isinstance(choices, list)
+        or len(choices) != 1
+        or not isinstance(choices[0], Mapping)
+    ):
+        raise WorkerExecutionError(
+            "single_response_choice_count", "Expected exactly one provider choice"
+        )
+    choice = choices[0]
+    message = choice.get("message")
+    if (
+        not isinstance(message, Mapping)
+        or not isinstance(message.get("content"), str)
+        or choice.get("text") is not None
+        or choice.get("finish_reason") in ("tool_calls", "function_call")
+        or message.get("tool_calls") not in (None, [])
+        or message.get("function_call") is not None
+    ):
+        raise WorkerExecutionError(
+            "single_response_invalid_message",
+            "Expected one text message without tool calls",
+        )
+
+
+def _check_single_exec(normalized_content):
+    try:
+        if not normalized_content.startswith("/exec "):
+            raise ValueError
+        body = json.loads(
+            normalized_content[6:],
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+        if not isinstance(body, dict) or ("outputs" in body and len(body) != 1):
+            raise ValueError
+        action = parse_action(normalized_content)
+        if (
+            action.type != "exec"
+            or not action.outputs
+            or len(action.outputs) != len(body.get("outputs", body))
+        ):
+            raise ValueError
+    except ValueError as exc:
+        raise WorkerExecutionError(
+            "single_response_requires_exec", "Expected one direct /exec with outputs"
+        ) from exc
 
 
 def _extract_message_content(response: Mapping[str, object]) -> str:
@@ -868,11 +960,21 @@ def _post_json(
     headers: Mapping[str, str],
     payload: Mapping[str, object],
     timeout: float,
+    reject_redirects: bool = False,
 ) -> Mapping[str, object]:
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310
+        if reject_redirects:
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+
+            opened = urllib.request.build_opener(NoRedirect).open(req, timeout=timeout)
+        else:
+            opened = urllib.request.urlopen(req, timeout=timeout)  # noqa: S310
+        with opened as response:
             raw_response = response.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as e:
         raise ProviderError(e.code, f"HTTP {e.code}: {e.reason}") from e

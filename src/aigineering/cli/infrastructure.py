@@ -9,6 +9,7 @@ import click
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.application import require_collaboration
+from aigineering.auto_collaboration import observe_relay
 from aigineering.cli._common import _output_json
 from aigineering.runtime_services import RedisSyncPending
 
@@ -55,9 +56,18 @@ def protect_commands(group: click.Group, path: tuple[str, ...] = ()) -> None:
                     )
                     if callable(preflight_validator):
                         preflight_validator(ctx, kwargs)
-                    if not offline and operation[0] not in {"redis", "cache"}:
+                    if not offline and operation[0] not in {
+                        "redis",
+                        "cache",
+                        "collaboration",
+                    }:
                         require_collaboration()
-                    return callback(*args, **kwargs)
+                    with observe_relay() as notice:
+                        try:
+                            return callback(*args, **kwargs)
+                        finally:
+                            if notice:
+                                click.echo(json.dumps(notice), err=True)
                 except QueryProjectionUnavailable as exc:
                     payload = {
                         "ok": False,

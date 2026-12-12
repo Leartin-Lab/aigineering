@@ -3,7 +3,9 @@
 These invariants describe the current signed task runtime. Aigineering is a
 single-machine system: SQLite is the durable fact and claim authority. Local
 revision polling and the optional Redis relay provide discovery and wakeups.
-Neither backend grants claims. An unavailable configured relay fails visibly.
+Neither backend grants claims. A strict relay fails visibly when unavailable.
+Explicit auto mode keeps SQLite reads and reports deferred relay delivery.
+Only the relay may catch up. No failover can create or replay an action.
 
 ## 1. State changes use one signed Candidate
 

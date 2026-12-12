@@ -8,11 +8,21 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType
 
+from aigineering.core.claim_assignments import ASSIGNMENT_FACT
+from aigineering.plugins.task_priority import PRIORITY_FACT
 from aigineering.core.projection_context import EffectProjectionContext
 from aigineering.core.projection_store_view import ProjectionStoreView
 from aigineering.core.runtime_projection import RuntimeProjection
 
-_TASK_STATUS_FACT_TYPES = frozenset({"attempt.closed", "lifecycle.terminal"})
+_TASK_STATUS_FACT_TYPES = frozenset(
+    {
+        "attempt.closed",
+        "lifecycle.terminal",
+        "output.qualified",
+        ASSIGNMENT_FACT,
+        PRIORITY_FACT,
+    }
+)
 
 
 class TaskViewQueryMismatch(ValueError):
@@ -38,6 +48,7 @@ class TaskViewQueryContext:
     _contracts_by_id: Mapping = field(init=False, repr=False, compare=False)
     _contracts_by_parent: Mapping = field(init=False, repr=False, compare=False)
     _status_facts_by_contract: Mapping = field(init=False, repr=False, compare=False)
+    _commits_by_asset: Mapping = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         assets_by_name = defaultdict(list)
@@ -48,11 +59,14 @@ class TaskViewQueryContext:
             if contract.parent_id is not None:
                 contracts_by_parent[contract.parent_id].append(contract)
         status_facts_by_contract = defaultdict(list)
+        commits_by_asset = defaultdict(list)
         for _, record in self.runtime_records:
             if record.record_type in _TASK_STATUS_FACT_TYPES:
                 status_facts_by_contract[record.payload.get("contract_id")].append(
                     record
                 )
+            elif record.record_type == "asset.committed":
+                commits_by_asset[record.payload["asset"]["id"]].append(record)
         for name, values in (
             (
                 "_assets_by_name",
@@ -73,6 +87,10 @@ class TaskViewQueryContext:
             (
                 "_status_facts_by_contract",
                 {key: tuple(value) for key, value in status_facts_by_contract.items()},
+            ),
+            (
+                "_commits_by_asset",
+                {key: tuple(value) for key, value in commits_by_asset.items()},
             ),
         ):
             object.__setattr__(self, name, MappingProxyType(values))
@@ -138,6 +156,9 @@ class TaskViewQueryContext:
                 )
             )
         )
+
+    def read_asset_commit_facts(self, asset_id):
+        return self._commits_by_asset.get(asset_id, ())
 
     def get_all_assets(self):
         return list(self.assets)

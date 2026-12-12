@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from aigineering import __version__
+from aigineering.auto_collaboration import observe_relay
+from aigineering.task_acceptance import ContractNotFound, read_task_acceptance
 from aigineering.asset_publication import slice_publication_effects
 from aigineering.application import (
     find_trace_for_session as _find_trace_for_session,
@@ -18,6 +20,7 @@ from aigineering.application import (
     persistent_store as _persistent_store,
     query_projection,
     collaboration_backend,
+    collaboration_status,
     require_redis,
     redis_collaboration_service as collaboration_service,
     require_collaboration,
@@ -43,6 +46,53 @@ from aigineering.protocol.effect_builders import replacement_claim_effect
 from aigineering.protocol.immutability import deep_thaw
 
 app = FastAPI(title="Aigineering API", version=__version__)
+
+
+@app.middleware("http")
+async def relay_notice(request, call_next):
+    with observe_relay() as notice:
+        response = await call_next(request)
+    if notice:
+        response.headers["X-Aig-Relay"] = "pending"
+        response.headers["X-Aig-Relay-Reason"] = notice["reason"]
+        response.headers["X-Aig-Revision"] = str(notice["revision"])
+        for name in ("candidate", "receipt", "head", "claim", "rejection"):
+            value = notice.get(f"{name}_id")
+            if (
+                isinstance(value, str)
+                and value.isascii()
+                and value.isprintable()
+                and len(value) <= 256
+            ):
+                response.headers[f"X-Aig-{name}"] = value
+    return response
+
+
+@app.get("/contracts/{contract_id}/acceptance")
+def contract_acceptance(contract_id: str):
+    require_collaboration()
+    try:
+        with _persistent_store(read_only=True) as store, store.read_transaction():
+            return read_task_acceptance(store, contract_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="workspace_uninitialized") from exc
+    except (LookupError, ValueError, TypeError) as exc:
+        if isinstance(exc, ContractNotFound):
+            raise HTTPException(status_code=404, detail="contract_not_found") from exc
+        raise HTTPException(
+            status_code=409, detail="invalid_acceptance_history"
+        ) from exc
+
+
+@app.get("/collaboration/status")
+def selected_collaboration_status():
+    try:
+        with _persistent_store(read_only=True) as store, store.read_transaction():
+            return collaboration_status(store)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail="Workspace not initialized"
+        ) from exc
 
 
 @app.exception_handler(QueryProjectionUnavailable)

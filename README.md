@@ -25,7 +25,7 @@ appropriate checks.
 
 Development branch: **dev**, for bounded local single-machine CLI workflows.
 SQLite owns facts and claims. Local discovery, events and Worker wakeups
-work without Redis. For a shared relay, see [Redis setup](docs/reference/task-board.md). Version metadata alone does not qualify a delivery:
+work without Redis. Try [a valid number with the wrong answer](examples/layered_acceptance/README.md) to review and correct one output. For a shared relay, see [Redis setup](docs/reference/task-board.md). Version metadata alone does not qualify a delivery:
 claims depend on evidence for the applicable case. General unattended delivery,
 production MCP transport and distributed deployment are outside current support.
 See [support and limits](docs/reference/development-status.md).

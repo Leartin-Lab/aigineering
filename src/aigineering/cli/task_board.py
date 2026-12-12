@@ -193,8 +193,9 @@ def _cards(store, contracts, query_context) -> list[dict]:
 
 
 def _select_cards(cards, contracts, *, statuses, root_id):
-    by_id = {contract.id: contract for contract in contracts}
-    if root_id is not None and root_id not in by_id:
+    if root_id is not None and not any(
+        contract.id == root_id for contract in contracts
+    ):
         raise LookupError(f"Contract {root_id!r} does not exist")
     selected = cards
     if statuses:
@@ -223,6 +224,39 @@ def _fetch_cards(store, projection, contracts, revision: int) -> list[dict]:
     # Compare complete values without another index lookup or order assumption.
     del projection
     return _cards(store, contracts, query_context)
+
+
+def _query_cards(*, as_json, statuses=(), root_id=None, not_found=True):
+    """Open, project, select, and close one revision-bound task query."""
+    context = None
+    try:
+        context = _snapshot_context()
+        store, projection, contracts, revision = context
+        cards = _fetch_cards(store, projection, contracts, revision)
+        selected = _select_cards(cards, contracts, statuses=statuses, root_id=root_id)
+        return cards, selected, revision
+    except LookupError as exc:
+        if not_found:
+            _emit_failure(
+                str(exc), context[3] if context else None, as_json, code="not_found"
+            )
+        _emit_failure(
+            _safe_error("Task query unavailable", exc),
+            context[3] if context else None,
+            as_json,
+            code="redis_unavailable",
+        )
+    except click.exceptions.Exit:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        _emit_failure(
+            _safe_error("Task query unavailable", exc),
+            context[3] if context else None,
+            as_json,
+            code="redis_unavailable",
+        )
+    finally:
+        _close_context(context)
 
 
 @click.command("list")
@@ -265,28 +299,10 @@ def task_list(
     as_json: bool,
 ) -> None:
     """List task summaries from the query index and committed task facts."""
-    context = None
-    try:
-        context = _snapshot_context()
-        store, projection, contracts, revision = context
-        cards = _fetch_cards(store, projection, contracts, revision)
-        matching = _select_cards(cards, contracts, statuses=statuses, root_id=root_id)
-        selected = matching[:limit]
-    except LookupError as exc:
-        _emit_failure(
-            str(exc), context[3] if context else None, as_json, code="not_found"
-        )
-    except click.exceptions.Exit:
-        raise
-    except (OSError, RuntimeError, ValueError) as exc:
-        _emit_failure(
-            _safe_error("Task query unavailable", exc),
-            context[3] if context else None,
-            as_json,
-            code="redis_unavailable",
-        )
-    finally:
-        _close_context(context)
+    cards, matching, revision = _query_cards(
+        as_json=as_json, statuses=statuses, root_id=root_id
+    )
+    selected = matching[:limit]
     if as_json:
         _emit_success(
             {
@@ -321,27 +337,7 @@ def task_list(
 @click.option("--json", "as_json", is_flag=True, help="Output a JSON envelope.")
 def task_board(root_id: str | None, as_json: bool) -> None:
     """Show a Kanban-style grouping of projected task states."""
-    context = None
-    try:
-        context = _snapshot_context()
-        store, projection, contracts, revision = context
-        cards = _fetch_cards(store, projection, contracts, revision)
-        selected = _select_cards(cards, contracts, statuses=(), root_id=root_id)
-    except LookupError as exc:
-        _emit_failure(
-            str(exc), context[3] if context else None, as_json, code="not_found"
-        )
-    except click.exceptions.Exit:
-        raise
-    except (OSError, RuntimeError, ValueError) as exc:
-        _emit_failure(
-            _safe_error("Task query unavailable", exc),
-            context[3] if context else None,
-            as_json,
-            code="redis_unavailable",
-        )
-    finally:
-        _close_context(context)
+    _cards_result, selected, revision = _query_cards(as_json=as_json, root_id=root_id)
     columns: dict[str, list[dict]] = {}
     for item in selected:
         columns.setdefault(item["status"], []).append(item)
@@ -359,20 +355,7 @@ def task_board(root_id: str | None, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True, help="Output a JSON envelope.")
 def task_stats(as_json: bool) -> None:
     """Count tasks by projected status."""
-    context = None
-    try:
-        context = _snapshot_context()
-        store, projection, contracts, revision = context
-        cards = _fetch_cards(store, projection, contracts, revision)
-    except (OSError, RuntimeError, ValueError) as exc:
-        _emit_failure(
-            _safe_error("Task query unavailable", exc),
-            context[3] if context else None,
-            as_json,
-            code="redis_unavailable",
-        )
-    finally:
-        _close_context(context)
+    cards, _selected, revision = _query_cards(as_json=as_json, not_found=False)
     counts: dict[str, int] = {}
     for item in cards:
         counts[item["status"]] = counts.get(item["status"], 0) + 1

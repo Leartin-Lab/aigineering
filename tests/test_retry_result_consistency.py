@@ -121,9 +121,13 @@ def test_root_retry_rejection_pending_replays_exact_audit(
             if record.record_type.startswith("allowance.")
         )
 
-    def pending_after_rejection(_store, *, accepted=None):
-        assert accepted is False
-        raise RedisSyncPending(accepted=False)
+    def pending_after_rejection(_store, *, decision):
+        assert decision.accepted is False
+        raise RedisSyncPending(
+            accepted=decision.accepted,
+            decision=decision,
+            revision=_store.get_runtime_revision(),
+        )
 
     monkeypatch.setattr(local_publication, "sync_runtime", pending_after_rejection)
     first = _invoke(spelling, root_id)
@@ -285,10 +289,14 @@ def test_retry_postcommit_pending_exposes_exact_result_and_replays(
     database, original = _workspace(tmp_path, monkeypatch)
     state = {"pending": True}
 
-    def sync_after_commit(_store, *, accepted=None):
-        if accepted is True and state["pending"]:
+    def sync_after_commit(_store, *, decision):
+        if decision.accepted is True and state["pending"]:
             state["pending"] = False
-            raise RedisSyncPending(accepted=True)
+            raise RedisSyncPending(
+                accepted=decision.accepted,
+                decision=decision,
+                revision=_store.get_runtime_revision(),
+            )
 
     monkeypatch.setattr(local_publication, "sync_runtime", sync_after_commit)
     failed = _invoke(spelling, original.id)

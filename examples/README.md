@@ -6,6 +6,7 @@ adapter is loaded explicitly from the checkout; it is not included in the wheel.
 
 | Example | Purpose |
 | --- | --- |
+| [Layered acceptance](layered_acceptance/README.md) | Check a numeric claim, reject it and verify a correction locally. |
 | [CLI research](cli_research/README.md) | Small measurement report with tools and a separate verifier. |
 | [Report consistency](report-consistency/README.md) | Check a report against explicit source and criteria. |
 | [Claim-evidence review](claim-evidence-review/README.md) | Review synthetic claims and evidence bindings. |

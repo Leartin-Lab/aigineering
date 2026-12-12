@@ -222,3 +222,20 @@ The [CLI measurement research example](../../examples/cli_research/README.md)
 adds a small synthetic workload with two chained tools, explicit success-envelope
 schemas and independent report qualification. Its default profiles use the real
 provider; deterministic local Workers are test fixtures only.
+
+### Single response Workers
+
+An LLM Worker may set `single_response = true` in its `[[workers]]` table. This
+mode makes at most one application-level provider request per invocation, rejects
+native tools and responses with anything other than exactly one choice, and
+accepts only one valid direct `/exec` action. It disables provider retries even
+when `max_retries` is configured. This bounds the adapter's request behavior; it
+does not guarantee one network transmission or one provider-side execution.
+
+```toml
+[[workers]]
+id = "writer"
+kind = "llm"
+model = "example-model"
+single_response = true
+```

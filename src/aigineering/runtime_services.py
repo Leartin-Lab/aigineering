@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.application import collaboration_service
+from aigineering.auto_collaboration import pending_notice
 
 if TYPE_CHECKING:
     from aigineering.core.candidate_decision import CommitmentDecision
@@ -92,7 +93,8 @@ def sync_runtime(
 ) -> None:
     """Relay committed facts without pretending that Redis shares the transaction."""
     try:
-        collaboration_service(store).sync()
+        if collaboration_service(store).sync() is not False:
+            return
     except QueryProjectionUnavailable as exc:
         raise RedisSyncPending(
             accepted=decision.accepted if decision is not None else accepted,
@@ -105,6 +107,10 @@ def sync_runtime(
             ),
             reason=getattr(exc, "reason", "redis_unavailable"),
         ) from exc
+    if decision is not None or identifiers:
+        # A degraded optional relay cannot turn an accepted operation into a retry.
+        pending = RedisSyncPending(decision=decision, identifiers=identifiers)
+        pending_notice(store.get_runtime_revision(), **pending.committed_identifiers())
 
 
 def claim_next_application_package(store, **claim_options):

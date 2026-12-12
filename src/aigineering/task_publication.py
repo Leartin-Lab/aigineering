@@ -129,7 +129,7 @@ def funded_recovery_local_result(
     except CandidateCommitRejected as exc:
         data, revision = _funded_recovery_rejection_result(store, exc.decision, key)
         try:
-            sync_runtime(store, accepted=False)
+            sync_runtime(store, decision=exc.decision)
         except RedisSyncPending as pending:
             pending.decision = exc.decision
             pending.revision = revision
@@ -269,7 +269,7 @@ def _retry_local_task_operation(store, contract_id: str):
         decision = exc.decision
         data, revision = _retry_rejection_result(store, decision, key)
         try:
-            sync_runtime(store, accepted=False)
+            sync_runtime(store, decision=decision)
         except RedisSyncPending as pending:
             _attach_retry_pending(pending, decision, data, revision, accepted=False)
             raise
@@ -741,7 +741,7 @@ def publish_task_cancel(
             store, decision, contract_id, key, normalized_reason
         )
         try:
-            sync_runtime(store, accepted=False)
+            sync_runtime(store, decision=decision)
         except RedisSyncPending as pending:
             pending.decision = decision
             pending.data = rejection

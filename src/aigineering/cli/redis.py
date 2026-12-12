@@ -10,6 +10,7 @@ from aigineering.application import (
     redis_collaboration_service as collaboration_service,
     redis_query_projection as query_projection,
     collaboration_backend,
+    collaboration_status,
     require_redis,
 )
 from aigineering.cli._common import _output_json, _persistent_snapshot
@@ -186,3 +187,21 @@ def redis_sync(as_json: bool) -> None:
 def redis_rebuild(as_json: bool) -> None:
     """Explicitly rebuild this domain from a fresh routed SQLite snapshot."""
     _sync(as_json, rebuild=True)
+
+
+@click.group("collaboration")
+def collaboration_group() -> None:
+    """Inspect the selected local or relay-backed deployment."""
+
+
+@collaboration_group.command("status")
+@click.option("--json", "as_json", is_flag=True)
+def selected_status(as_json: bool) -> None:
+    """Inspect the selected mode and relay lag without synchronizing."""
+    with _persistent_snapshot() as store:
+        result = collaboration_status(store)
+    if as_json:
+        _output_json(result)
+    else:
+        for key, value in result.items():
+            click.echo(f"{key}: {value if value is not None else 'unknown'}")

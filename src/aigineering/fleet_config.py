@@ -45,6 +45,7 @@ class FleetWorkerSpec:
     max_output_tokens: int = 2048
     thinking_mode: str = ""
     response_format: str = ""
+    single_response: bool = False
     effect_capabilities: tuple[str, ...] = ()
     version: str = "1"
 
@@ -106,6 +107,14 @@ class FleetWorkerSpec:
                 "fleet thinking_mode must be 'enabled', 'disabled', or empty"
             )
         validate_llm_response_format(self.response_format)
+        if not isinstance(self.single_response, bool):
+            raise ValueError("fleet single_response must be a boolean")
+        if self.single_response and self.kind != "llm":
+            raise ValueError("single_response requires an LLM worker")
+        if self.single_response and self.tool_registry:
+            raise ValueError("single_response cannot use tool_registry")
+        if self.single_response and "tool_calling" in self.provider_capabilities:
+            raise ValueError("single_response cannot use native tool calling")
         if self.kind != "llm" and self.response_format:
             raise ValueError("response_format is only valid for LLM workers")
         if self.response_format and self.tool_registry:
@@ -162,6 +171,8 @@ def build_fleet_worker(spec: FleetWorkerSpec, *, registry=None):
             "engine Workers must be built by prepare_fleet_resources with their "
             "receiver Fleet"
         )
+    if spec.single_response and registry is not None:
+        raise ValueError("single_response cannot use a tool registry")
     if registry is None and spec.tool_registry:
         registry = load_tool_registry(spec.tool_registry)
     if spec.kind == "tool":
@@ -185,6 +196,7 @@ def build_fleet_worker(spec: FleetWorkerSpec, *, registry=None):
         max_output_tokens=spec.max_output_tokens,
         thinking_mode=spec.thinking_mode,
         response_format=spec.response_format,
+        single_response=spec.single_response,
         capabilities=frozenset(spec.provider_capabilities),
         tool_definitions=(
             provider_tool_definitions(registry) if registry is not None else None
@@ -222,6 +234,7 @@ def _worker_spec(raw: object) -> FleetWorkerSpec:
         "max_output_tokens",
         "thinking_mode",
         "response_format",
+        "single_response",
         "effect_capabilities",
         "version",
     }
@@ -286,6 +299,7 @@ def _worker_spec(raw: object) -> FleetWorkerSpec:
         max_output_tokens=max_output_tokens,
         thinking_mode=_strict_string(raw, "thinking_mode", ""),
         response_format=_strict_string(raw, "response_format", ""),
+        single_response=raw.get("single_response", False),
         effect_capabilities=tuple(raw.get("effect_capabilities", ())),
         version=_strict_string(raw, "version", "1"),
     )

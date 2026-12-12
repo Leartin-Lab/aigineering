@@ -8,6 +8,7 @@ from typing import Optional
 
 from aigineering.agent.llm import LLMWorker
 from aigineering.agent.mock import MockWorker
+from aigineering.auto_collaboration import AutoCollaborationService, retry_window
 from aigineering.core.session import SessionStore, session_trace_path
 from aigineering.core.query_projection import StoreQueryProjection
 from aigineering.core.sqlite_store import SQLiteStore
@@ -60,9 +61,9 @@ def collaboration_backend(redis_url: str | None = None) -> str:
     if redis_url is not None:
         return "redis"
     mode = os.getenv("AIGINEERING_COLLABORATION", "").strip()
-    if mode not in ("", "local", "redis"):
+    if mode not in ("", "local", "redis", "auto"):
         raise RedisCollaborationUnavailable(
-            "AIGINEERING_COLLABORATION must be local or redis",
+            "AIGINEERING_COLLABORATION must be local, redis or auto",
             reason="invalid_configuration",
         )
     if mode:
@@ -72,13 +73,24 @@ def collaboration_backend(redis_url: str | None = None) -> str:
 
 def require_collaboration() -> None:
     """Check the selected collaboration backend before any operational write."""
-    if collaboration_backend() == "redis":
+    mode = collaboration_backend()
+    if mode == "redis":
         require_redis()
+    elif mode == "auto":
+        retry_window(_effective_redis_url()).attempt(require_redis)
 
 
 def collaboration_service(store, *, redis_url: str | None = None):
     """Use the same backend for operational reads, synchronization and waiting."""
-    if collaboration_backend(redis_url) == "local":
+    mode = collaboration_backend(redis_url)
+    if mode == "auto":
+        endpoint = _effective_redis_url()
+        return AutoCollaborationService(
+            store,
+            retry_window(endpoint),
+            lambda: redis_collaboration_service(store, redis_url=endpoint),
+        )
+    if mode == "local":
         from aigineering.local_collaboration import LocalCollaborationService
 
         return LocalCollaborationService(store)
@@ -104,6 +116,36 @@ def redis_collaboration_service(store, *, redis_url: str | None = None):
     )
 
 
+def collaboration_status(store) -> dict:
+    """Inspect the selected feed without publishing records or advancing a cursor."""
+    mode = collaboration_backend()
+    revision = store.get_runtime_revision()
+    result = {
+        "mode": mode,
+        "backend": "redis" if mode == "redis" else "sqlite",
+        "authoritative_revision": revision,
+        "pending": False,
+        "watermark": None,
+        "lag": None,
+        "reason": "",
+    }
+    if mode == "local":
+        return result
+    try:
+        status = redis_collaboration_service(store).status()
+    except RedisCollaborationUnavailable as exc:
+        status = {"available": False, "reason": exc.reason}
+    current = bool(status.get("current"))
+    result.update(
+        pending=not current,
+        reason=status.get("reason", ""),
+        relay_available=bool(status.get("available")),
+    )
+    if status.get("available") and (current or status.get("reason") == "revision_lag"):
+        result.update(watermark=status["watermark"], lag=status["lag"])
+    return result
+
+
 def persistent_store(
     db_path: str = ".aig/store.db", *, read_only: bool = False
 ) -> SQLiteStore:
@@ -113,7 +155,7 @@ def persistent_store(
 
 def query_projection(store, *, redis_url: str | None = None, strict: bool = True):
     """Use the selected backend for CLI and HTTP read views."""
-    if collaboration_backend(redis_url) == "local":
+    if collaboration_backend(redis_url) != "redis":
         return StoreQueryProjection(store)
     return redis_query_projection(store, redis_url=redis_url, strict=strict)
 

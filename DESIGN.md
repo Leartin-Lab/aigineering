@@ -8,8 +8,10 @@ research. The supported deployment is a bounded single-machine workflow.
 SQLite stores signed facts and claim state. Local collaboration is the default.
 CLI, HTTP and Fleet use one application selection for queries, events and
 Worker wakeups. With no configuration, reads use SQLite and waits poll the
-committed revision with bounded backoff. A configured Redis relay remains
-strict. See [ADR-049](docs/adr/ADR-049-local-collaboration.md) and
+committed revision with bounded backoff. A configured Redis relay defaults to
+strict operation. Explicit auto mode keeps local reads and permits deferred
+delivery on connection loss under [ADR-050](docs/adr/ADR-050-optional-relay-recovery.md).
+See [ADR-049](docs/adr/ADR-049-local-collaboration.md) and
 [change 150](changes/150-local-collaboration.md).
 
 ## Implemented runtime path

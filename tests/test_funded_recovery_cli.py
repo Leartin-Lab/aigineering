@@ -71,8 +71,12 @@ def test_funding_cli_keeps_pending_ids_and_replays_after_reopen(tmp_path, monkey
             execute_claimed_package(claim, host, store)
         assert store.get_claim(original)["status"] == "released"
 
-    def interrupted_relay(_store, *, accepted):
-        raise RedisSyncPending(accepted=accepted)
+    def interrupted_relay(_store, *, decision):
+        raise RedisSyncPending(
+            accepted=decision.accepted,
+            decision=decision,
+            revision=_store.get_runtime_revision(),
+        )
 
     request = (
         "fund-recovery",

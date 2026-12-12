@@ -54,3 +54,19 @@ def test_local_collaboration_is_read_only_and_backend_selection_is_central():
         "get_all_contracts(",
     ):
         assert forbidden not in local
+
+
+def test_optional_relay_inherits_local_reads_and_cannot_create_work():
+    from aigineering.auto_collaboration import AutoCollaborationService
+    from aigineering.local_collaboration import LocalCollaborationService
+
+    assert AutoCollaborationService.wait is LocalCollaborationService.wait
+    source = (ROOT / "src/aigineering/auto_collaboration.py").read_text()
+    for forbidden in (
+        "claim_next_package(",
+        "commit_ingress_batch(",
+        "publish_effects(",
+        "append_runtime_record(",
+        "CandidateCommitter",
+    ):
+        assert forbidden not in source

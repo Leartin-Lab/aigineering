@@ -93,3 +93,29 @@ def test_query_context_rejects_change_during_claim_history_read(tmp_path, monkey
             load_task_view_query_context(store)
     finally:
         store.close()
+
+
+def test_snapshot_skips_absent_history_and_keeps_indexed_asset_facts(
+    tmp_path, monkeypatch
+):
+    from aigineering import task_views
+
+    _root, _child, _services, open_store = _signed_fixture(tmp_path, monkeypatch)
+    with open_store() as store:
+        context = load_task_view_query_context(store)
+        contract = context.contracts[0]
+        expected = task_views.project_task_status(contract, store)
+        for asset in context.assets:
+            assert context.read_asset_commit_facts(
+                asset.id
+            ) == store.read_asset_commit_facts(asset.id)
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("no history to validate")
+
+        monkeypatch.setattr(task_views, "assignment_head", unexpected)
+        monkeypatch.setattr(task_views, "task_priority_histories", unexpected)
+        assert (
+            task_views.project_task_status(contract, store, query_context=context)
+            == expected
+        )

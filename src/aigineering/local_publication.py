@@ -12,7 +12,7 @@ from aigineering.protocol.runtime_record import (
     runtime_record_effective_payload,
 )
 from aigineering.application import require_collaboration
-from aigineering.runtime_services import RedisSyncPending, sync_runtime
+from aigineering.runtime_services import sync_runtime
 
 
 def commit_local_effect(
@@ -167,10 +167,5 @@ def commit_local_effects(
         purpose=purpose,
         validate_fresh=validate_fresh,
     )
-    try:
-        sync_runtime(store, accepted=decision.accepted)
-    except RedisSyncPending as exc:
-        exc.decision = decision
-        exc.revision = store.get_runtime_revision()
-        raise
+    sync_runtime(store, decision=decision)
     return decision

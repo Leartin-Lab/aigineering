@@ -23,6 +23,7 @@ from aigineering.core.task_productivity import project_task_productivity
 from aigineering.protocol.wire import trace_entry_to_dict
 from aigineering.task_publication import prepare_task_contract, publish_task_contract
 from aigineering.cli.task_diagnostics import register_task_diagnostic_commands
+from aigineering.cli.task_acceptance import register_task_acceptance_command
 from aigineering.cli.task_context import register_task_context_command
 from aigineering.cli.task_logs import register_task_log_command
 from aigineering.cli.task_attachments import register_task_attachment_command
@@ -381,3 +382,4 @@ register_task_context_command(task_group)
 register_task_log_command(task_group)
 register_task_attachment_command(task_group)
 register_task_lineage_command(task_group)
+register_task_acceptance_command(task_group)

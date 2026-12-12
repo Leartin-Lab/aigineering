@@ -42,7 +42,7 @@ from aigineering.protocol.effect_builders import (
 from aigineering.protocol.identity import contract_from_fields
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.types import Asset
-from aigineering.runtime_services import RedisSyncPending, sync_runtime
+from aigineering.runtime_services import sync_runtime
 
 _REQUEST_PLUGIN = "task.review.request.operator.v2"
 _REQUEST_CAPABILITIES = ("asset.publish", "contract.publish")
@@ -419,15 +419,11 @@ def _publish(store, publisher, effects, *, key, parents):
         decision = publisher.publish(
             effects, idempotency_key=key, causal_parents=parents
         )
-    except CandidateCommitRejected:
-        sync_runtime(store, accepted=False)
+    except CandidateCommitRejected as exc:
+        sync_runtime(store, decision=exc.decision)
         raise
+    sync_runtime(store, decision=decision)
     if not decision.accepted:
-        try:
-            sync_runtime(store, accepted=False)
-        except RedisSyncPending as exc:
-            exc.decision = decision
-            raise
         rejected = next(
             (
                 item
@@ -441,11 +437,6 @@ def _publish(store, publisher, effects, *, key, parents):
             if rejected
             else "Candidate was not accepted"
         )
-    try:
-        sync_runtime(store, accepted=True)
-    except RedisSyncPending as exc:
-        exc.decision = decision
-        raise
     return decision
 
 

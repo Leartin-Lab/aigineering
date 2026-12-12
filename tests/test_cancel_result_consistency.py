@@ -563,10 +563,14 @@ def test_cancel_accepted_postcommit_pending_replays_original_fact(
     database, _key_path, (_other, contract) = _workspace(tmp_path, monkeypatch)
     state = {"pending": True}
 
-    def pending_after_commit(_store, *, accepted=None):
-        if accepted is True and state["pending"]:
+    def pending_after_commit(_store, *, decision):
+        if decision.accepted is True and state["pending"]:
             state["pending"] = False
-            raise RedisSyncPending(accepted=True)
+            raise RedisSyncPending(
+                accepted=decision.accepted,
+                decision=decision,
+                revision=_store.get_runtime_revision(),
+            )
 
     monkeypatch.setattr(local_publication, "sync_runtime", pending_after_commit)
     pending = _invoke(
@@ -637,10 +641,14 @@ def test_single_cancel_pending_keeps_operation_revision_after_store_advances(
     database, _key_path, (first, second) = _workspace(tmp_path, monkeypatch)
     state = {"pending": True}
 
-    def pending_after_commit(_store, *, accepted=None):
-        if accepted is True and state["pending"]:
+    def pending_after_commit(_store, *, decision):
+        if decision.accepted is True and state["pending"]:
             state["pending"] = False
-            raise RedisSyncPending(accepted=True)
+            raise RedisSyncPending(
+                accepted=decision.accepted,
+                decision=decision,
+                revision=_store.get_runtime_revision(),
+            )
 
     monkeypatch.setattr(local_publication, "sync_runtime", pending_after_commit)
     original_publish = task_publication.publish_task_cancel
@@ -748,10 +756,14 @@ def test_cancel_rejected_postcommit_pending_keeps_rejection_data(tmp_path, monke
     assert first.exit_code == 0
     state = {"pending": True}
 
-    def pending_rejection(_store, *, accepted=None):
-        if accepted is False and state["pending"]:
+    def pending_rejection(_store, *, decision):
+        if decision.accepted is False and state["pending"]:
             state["pending"] = False
-            raise RedisSyncPending(accepted=False)
+            raise RedisSyncPending(
+                accepted=decision.accepted,
+                decision=decision,
+                revision=_store.get_runtime_revision(),
+            )
 
     monkeypatch.setattr(local_publication, "sync_runtime", pending_rejection)
     result = _invoke(

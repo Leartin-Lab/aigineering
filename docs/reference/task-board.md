@@ -22,6 +22,36 @@ visibly. Redis administration commands always address Redis. After running
 locally, use `aig redis sync --json` to catch up the relay before switching
 back. Do not resubmit committed work to refresh the feed.
 
+### Optional delivery during an outage
+
+Set `AIGINEERING_COLLABORATION=auto` to keep reads, discovery and waits on
+the same SQLite Store and attempt Redis delivery at synchronization points.
+A connection failure, timeout or missing client defers delivery. The process
+backs off for two seconds per endpoint. A later sync checks the prefix and
+catches up from retained records. There is no background retry. Configuration,
+authentication and feed integrity errors still fail. Redis commands stay strict.
+
+Use `aig collaboration status --json` or `GET /collaboration/status` to check
+mode, backend, authoritative revision, pending state, reason, watermark and lag
+without publishing anything. A null lag is unknown or inapplicable. On deferred
+sync, CLI writes a `relay_pending` JSON notice to stderr. HTTP uses
+`X-Aig-Relay: pending`, `X-Aig-Relay-Reason` and `X-Aig-Revision`, with
+`X-Aig-Candidate`, `X-Aig-Receipt`, `X-Aig-Head`, `X-Aig-Claim` or
+`X-Aig-Rejection` when available. Keep the normal operation
+result. Use `aig redis sync --json` for an immediate explicit catch-up.
+
+### Inspect evidence and acceptance
+
+Run `aig task acceptance CONTRACT_ID --json` or read
+`GET /contracts/{contract_id}/acceptance`. The output names the selected
+Asset, frozen policy, evidence and rubric IDs, verifier capabilities and
+per-Asset decisions. A null shape result means no shape was specified.
+`missing` or `ineligible` calls for a matching publication. `pending` calls
+for independent review. `rejected` identifies negative evidence and leaves
+the obligation open. `satisfied` reports canonical selection for that slot.
+Read [the example](../../examples/layered_acceptance/README.md) for a complete
+local review. A signed decision is evidence under its policy.
+
 ## Create and run a task
 
 Initialize a workspace and publish explicit inputs and outputs:

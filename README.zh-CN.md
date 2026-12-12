@@ -20,7 +20,7 @@ Aigineering 面向已有 Agent Harness，提供可持久、可检查的外派执
 - 保留已有 Harness 的模型和工具循环，通过签名 Worker 接口接入。
 
 当前开发分支为 **dev**，面向有界本地单机 CLI 工作流。
-SQLite 保存事实与领取记录，默认在本机提供发现、事件和唤醒。需要中继时可[启用 Redis](docs/reference/task-board.md)。版本元数据本身
+SQLite 保存事实与领取记录，默认在本机提供发现、事件和唤醒。可从[格式正确但答案错误的示例](examples/layered_acceptance/README.md)体验按证据拒绝和修正输出。需要中继时可[启用 Redis](docs/reference/task-board.md)。版本元数据本身
 不构成交付资格，相关结论须有适用场景的证据。一般无人值守交付、生产 MCP
 transport 和分布式部署不在当前支持范围内。参见[支持范围与限制](docs/reference/development-status.md)。
 

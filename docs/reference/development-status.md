@@ -8,7 +8,7 @@ and [earlier import changes](../../changes/133-cli-guidance-and-runtime-contract
 
 | Area | Current scope |
 | --- | --- |
-| Runtime | Signed Candidates, transactional SQLite facts and claims, rebuildable views. Local discovery and events work without Redis. A selected Redis relay is strict. |
+| Runtime | Signed Candidates, transactional SQLite facts and claims, rebuildable views. Local discovery and events work without Redis. Redis defaults to strict delivery. Explicit auto mode permits outage recovery. |
 | Tasks and CLI | Create, run, inspect, cancel, retry, review and export ordinary tasks and Assets. |
 | Output matching | Any admitted Asset may meet frozen name, Definition, content, producer and shape conditions. No root, origin or task-tree completion gate. |
 | Planning and tools | Bounded ordinary child tasks; tool calls require real causal funding. Scope permits but does not require a call. |
@@ -17,6 +17,10 @@ and [earlier import changes](../../changes/133-cli-guidance-and-runtime-contract
 | MCP | Capability metadata and callable adapters; `mcp add` does not connect a server. Production transport is not supplied. |
 | Review | Ordinary reviewer Task and request Asset; decision commits canonical attestation and a descriptive decision Asset. |
 | Evidence | Exact Asset identity and frozen selectors; business truth and complete semantic dependencies are not inferred automatically. |
+
+Inspect [output acceptance](../../examples/layered_acceptance/README.md) by
+Asset, signer and evidence. A configured LLM Worker may also opt into
+[one direct response per invocation](configured-runs.md#single-response-workers).
 
 ## Operational boundaries
 

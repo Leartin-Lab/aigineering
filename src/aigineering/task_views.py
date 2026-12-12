@@ -28,9 +28,9 @@ from aigineering.core.publication_history import (
 )
 from aigineering.core.worker_routing import eligible_workers
 from aigineering.core.claim_assignments import (
+    ASSIGNMENT_FACT,
     assignment_context_from_projection,
     assignment_head,
-    effective_assignment,
 )
 from aigineering.core.projection_context import load_effect_projection_context
 from aigineering.plugins.task_priority import PRIORITY_FACT, priority_histories
@@ -132,10 +132,23 @@ def project_task_status(
         if query_context is not None
         else load_effect_projection_context(store)
     )
-    assignment_context = assignment_context_from_projection(projection_context)
-    assignment_fact = assignment_head(assignment_context, contract_id=contract.id)
-    effective_worker = effective_assignment(assignment_context, contract_id=contract.id)
-    if priority_facts is None:
+    assignment_fact = None
+    if query_context is None or query_context.read_task_facts(
+        contract.id, (ASSIGNMENT_FACT,)
+    ):
+        assignment_fact = assignment_head(
+            assignment_context_from_projection(projection_context),
+            contract_id=contract.id,
+        )
+    effective_worker = (
+        assignment_fact
+        if assignment_fact is not None and assignment_fact.payload["worker_id"]
+        else None
+    )
+    if priority_facts is None and (
+        query_context is None
+        or query_context.read_task_facts(contract.id, (PRIORITY_FACT,))
+    ):
         priority_facts = task_priority_histories(projection_context, (contract.id,))[
             contract.id
         ]
@@ -451,19 +464,12 @@ def _submitted_independent_output_assets(
         return {}
     projection_context = projection_context or load_effect_projection_context(store)
 
-    committed_asset_ids = {
-        str(asset_payload.get("id", ""))
-        for _revision, record in store.scan_runtime_records(
-            record_type="asset.committed"
-        )
-        if isinstance((asset_payload := record.payload.get("asset")), Mapping)
-    }
     for field in ("rubric_asset_ids", "evidence_asset_ids"):
         for asset_id in policy.get(field, ()):
             asset = store.get_asset(asset_id)
             if (
                 asset is None
-                or asset_id not in committed_asset_ids
+                or not store.read_asset_commit_facts(asset_id)
                 or asset.tombstoned
                 or not asset.promptable
                 or asset.disclosure_view != "original"
@@ -471,12 +477,11 @@ def _submitted_independent_output_assets(
                 return {}
 
     output_assets: dict[str, str] = {}
+    qualification_facts = store.read_task_facts(contract.id, ("output.qualified",))
     for output_name in contract.outputs:
         qualified_asset_ids = {
             str(record.payload.get("asset_id", ""))
-            for _revision, record in store.scan_runtime_records(
-                record_type="output.qualified"
-            )
+            for record in qualification_facts
             if record.payload.get("contract_id") == contract.id
             and record.payload.get("output_name") == output_name
         }
@@ -501,7 +506,7 @@ def _submitted_independent_output_assets(
                 or asset.disclosure_view != "original"
                 or not is_output_role_asset(asset, output_name)
                 or not output_asset_meets_conditions(contract, output_name, asset)
-                or asset.id not in committed_asset_ids
+                or not store.read_asset_commit_facts(asset.id)
             ):
                 continue
             eligible_asset_id = asset.id
