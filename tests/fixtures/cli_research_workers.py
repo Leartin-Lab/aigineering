@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 
 from aigineering.protocol.types import Candidate
 from aigineering.plugins.task_semantics import method_payload
@@ -146,7 +147,6 @@ class ResearchWorker:
                 },
             )
         if "plugin:plan.compile" in labels:
-            sample, _sample_payload = _asset_json(disclosed_assets, "sample")
             blueprint = {
                 "contracts": [
                     {
@@ -166,13 +166,7 @@ class ResearchWorker:
                     {
                         "name": "measurement_verifier",
                         "description": json.dumps(
-                            {
-                                "task": "Recompute the report from the exact sample and compare both complete tool observations in the business evidence. Attest only after every check succeeds.",
-                                "parent_contract_id": contract.parent_id,
-                                "sample_asset_id": sample.id,
-                                "policy": "measurement-research-v1",
-                            },
-                            sort_keys=True,
+                            {"parent_contract_id": contract.parent_id}
                         ),
                         "inputs": [
                             "sample",
@@ -308,6 +302,9 @@ class ResearchWorker:
             "observation_asset_ids": [summary_asset.id, conversion_asset.id],
             "limitations": sample_payload["limitations"],
         }
+        if os.getenv("AIG_TEST_RESEARCH_OMIT_TOTAL") == "1":
+            del summary["total_c"]
+            summary_observation["result"] = json.dumps(summary)
         evidence = {
             "sample_asset_id": sample.id,
             "observations": [
@@ -327,120 +324,5 @@ class ResearchWorker:
         )
 
 
-class VerifierWorker:
-    def __init__(self, worker_id: str) -> None:
-        self.worker_id = worker_id
-
-    def invoke(self, contract, disclosed_assets):
-        fail_result = _complete_fail_method(self.worker_id, contract)
-        if fail_result is not None:
-            return fail_result
-        sample, sample_payload = _asset_json(disclosed_assets, "sample")
-        report_asset, report = _asset_json(disclosed_assets, "measurement_report")
-        _evidence_asset, evidence = _asset_json(
-            disclosed_assets, "measurement_evidence"
-        )
-        try:
-            description = json.loads(contract.description)
-        except ValueError:
-            description = {}
-        values = sample_payload["values"]
-        expected_c = math.fsum(values) / len(values)
-        expected_f = expected_c * 9 / 5 + 32
-        observations = evidence.get("observations", [])
-        indexed = {
-            item.get("asset_id"): item.get("observation")
-            for item in observations
-            if isinstance(item, dict)
-        }
-        summary_obs = next(
-            (
-                item
-                for item in indexed.values()
-                if item.get("tool") == "summarize_sample"
-            ),
-            {},
-        )
-        conversion_obs = next(
-            (item for item in indexed.values() if item.get("tool") == "convert_mean"),
-            {},
-        )
-        try:
-            summary_result = json.loads(summary_obs["result"])
-            conversion_result = json.loads(conversion_obs["result"])
-        except (KeyError, TypeError, ValueError):
-            return _action(
-                self.worker_id, '/fail {"reason":"evidence observations are malformed"}'
-            )
-        checks_ok = (
-            contract.outputs == ("verification_receipt",)
-            and set(contract.inputs)
-            == {"sample", "measurement_report", "measurement_evidence"}
-            and isinstance(description.get("parent_contract_id"), str)
-            and bool(description.get("parent_contract_id", "").strip())
-            and description.get("sample_asset_id") == sample.id
-            and description.get("policy") == "measurement-research-v1"
-            and evidence.get("sample_asset_id") == sample.id
-            and len(observations) == 2
-            and len(indexed) == 2
-            and report.get("dataset") == sample_payload.get("dataset")
-            and report.get("sample_asset_id") == sample.id
-            and report.get("count") == len(values)
-            and math.isclose(
-                report.get("mean_c", float("nan")),
-                expected_c,
-                rel_tol=1e-12,
-                abs_tol=1e-12,
-            )
-            and math.isclose(
-                report.get("mean_f", float("nan")),
-                expected_f,
-                rel_tol=1e-12,
-                abs_tol=1e-12,
-            )
-            and report.get("limitations") == sample_payload.get("limitations")
-            and report.get("observation_asset_ids") == list(indexed)
-            and summary_result.get("count") == len(values)
-            and summary_result.get("success") is True
-            and summary_result.get("total_c") == math.fsum(values)
-            and math.isclose(
-                summary_result.get("mean_c", float("nan")),
-                expected_c,
-                rel_tol=1e-12,
-                abs_tol=1e-12,
-            )
-            and conversion_result.get("digest") == summary_result.get("digest")
-            and conversion_result.get("success") is True
-            and math.isclose(
-                conversion_result.get("mean_f", float("nan")),
-                expected_f,
-                rel_tol=1e-12,
-                abs_tol=1e-12,
-            )
-        )
-        if not checks_ok:
-            return _action(
-                self.worker_id,
-                '/fail {"reason":"independent measurement checks failed"}',
-            )
-        output = {
-            "contract_id": description["parent_contract_id"],
-            "output_name": "measurement_report",
-            "asset_id": report_asset.id,
-            "verdict": "accepted",
-            "evidence_asset_ids": [sample.id],
-            "outputs": {
-                "verification_receipt": json.dumps(
-                    {"sample_asset_id": sample.id, "checks": "passed"}, sort_keys=True
-                )
-            },
-        }
-        return _action(self.worker_id, "/attest " + json.dumps(output, sort_keys=True))
-
-
 def build_research_worker(*, worker_id: str) -> ResearchWorker:
     return ResearchWorker(worker_id)
-
-
-def build_verifier_worker(*, worker_id: str) -> VerifierWorker:
-    return VerifierWorker(worker_id)

@@ -97,8 +97,6 @@ def validate_asset_publication(context, asset):
 
 def validate_claim_bound_output(context, asset, producer=None):
     """Prove an output belongs to its producer's exact submitted claim."""
-    from aigineering.protocol.runtime_record import validate_runtime_record
-
     receipt, head, member = validate_asset_publication(context, asset)
     if producer is None:
         producer = next(
@@ -109,6 +107,13 @@ def validate_claim_bound_output(context, asset, producer=None):
             ),
             None,
         )
+    validate_output_producer(asset, producer, receipt, member)
+    validate_claim_submission(context.runtime_records, receipt, head)
+    return producer
+
+
+def validate_output_producer(asset, producer, receipt, member):
+    """Check the link from a validated publication to its producing Task."""
     policy = producer.acceptance_policy if producer is not None else None
     requirements = policy.get("output_requirements", {}) if policy is not None else {}
     requirement = requirements.get(asset.name, {})
@@ -134,7 +139,13 @@ def validate_claim_bound_output(context, asset, producer=None):
             or evidence.get("output_name") != asset.name
         ):
             raise ValueError("shared Definition output lacks its exact claim evidence")
-    rows = context.runtime_records
+
+
+def validate_claim_submission(rows, receipt, head):
+    """Bind one committed Worker action to its original grant and request."""
+    from aigineering.protocol.runtime_record import validate_runtime_record
+
+    contract_id = receipt.payload["contract_id"]
     submitted_rows = tuple(
         row
         for row in rows
@@ -176,10 +187,10 @@ def validate_claim_bound_output(context, asset, producer=None):
             head.payload.get("closure_version") == 1
             and submitted.id not in head.payload["committed_record_ids"]
         )
-        or submitted.payload.get("contract_id") != producer.id
+        or submitted.payload.get("contract_id") != contract_id
         or submitted.payload.get("worker_id") != receipt.payload.get("actor_id")
         or receipt.payload.get("claim_id") != claim_id
-        or grant.payload.get("contract_id") != producer.id
+        or grant.payload.get("contract_id") != contract_id
         or grant.payload.get("worker_id") != submitted.payload.get("worker_id")
         or grant.payload.get("package_id") != submitted.payload.get("package_id")
         or grant.payload.get("epoch") != submitted.payload.get("epoch")
@@ -204,7 +215,9 @@ def validate_claim_bound_output(context, asset, producer=None):
             )
         request = requests[0]
         validate_runtime_record(request)
-        if request.payload.get("contract_id") != grant.payload.get("contract_id"):
+        if "contract_id" not in request.payload or request.payload[
+            "contract_id"
+        ] not in (None, contract_id):
             raise ValueError(
                 "task output claim request does not match its granted Contract"
             )
@@ -219,9 +232,11 @@ def validate_claim_bound_output(context, asset, producer=None):
         if len(request.causal_parents) != 1 or len(request_receipts) != 1:
             raise ValueError("task output claim request lacks its signed receipt")
         validate_runtime_record(request_receipts[0])
-        if "worker.claim" not in read_effect_types(request_receipts[0].payload):
+        if read_effect_types(request_receipts[0].payload) != (
+            "worker.claim",
+        ) or request.payload.get("key_id") != request_receipts[0].payload.get("key_id"):
             raise ValueError("task output claim request receipt has the wrong effect")
-    return producer
+    return grant
 
 
 @dataclass(frozen=True)

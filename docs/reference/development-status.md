@@ -18,7 +18,7 @@ and [earlier import changes](../../changes/133-cli-guidance-and-runtime-contract
 | Review | Ordinary reviewer Task and request Asset; decision commits canonical attestation and a descriptive decision Asset. |
 | Evidence | Exact Asset identity and frozen selectors; business truth and complete semantic dependencies are not inferred automatically. |
 
-Inspect [output acceptance](../../examples/layered_acceptance/README.md) by
+Inspect [an Asset’s execution package](../../changes/154-asset-trace.md) or [output acceptance](../../examples/layered_acceptance/README.md) by
 Asset, signer and evidence. A configured LLM Worker may also opt into
 [one direct response per invocation](configured-runs.md#single-response-workers).
 

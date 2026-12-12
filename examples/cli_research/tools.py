@@ -15,6 +15,17 @@ from pathlib import Path
 from aigineering.core.tools import ToolRegistry
 from aigineering.protocol.types import ToolSpec
 
+VALUES_SCHEMA = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": 32,
+    "items": {
+        "type": "number",
+        "minimum": -273.15,
+        "maximum": 1000,
+    },
+}
+
 SUMMARY_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -33,7 +44,7 @@ def _encode(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _summary_digest(count: int, total: float, mean: float) -> str:
+def summary_digest(count: int, total: float, mean: float) -> str:
     return hashlib.sha256(_encode([count, total, mean]).encode()).hexdigest()
 
 
@@ -58,7 +69,7 @@ def _summarize(args) -> str:
             "count": len(values),
             "total_c": total,
             "mean_c": mean,
-            "digest": _summary_digest(len(values), total, mean),
+            "digest": summary_digest(len(values), total, mean),
         }
     )
 
@@ -69,7 +80,7 @@ def _convert(args) -> str:
     total, mean = float(summary["total_c"]), float(summary["mean_c"])
     if not math.isclose(total / count, mean, rel_tol=1e-12, abs_tol=1e-12) or summary[
         "digest"
-    ] != _summary_digest(count, total, mean):
+    ] != summary_digest(count, total, mean):
         raise ValueError("summary values or digest do not match")
     return _encode(
         {"success": True, "mean_f": mean * 9 / 5 + 32, "digest": summary["digest"]}
@@ -88,16 +99,7 @@ def build_registry() -> ToolRegistry:
                 "required": ["values"],
                 "additionalProperties": False,
                 "properties": {
-                    "values": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 32,
-                        "items": {
-                            "type": "number",
-                            "minimum": -273.15,
-                            "maximum": 1000,
-                        },
-                    }
+                    "values": VALUES_SCHEMA,
                 },
             },
             output_schema=SUMMARY_SCHEMA,

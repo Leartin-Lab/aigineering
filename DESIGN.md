@@ -160,6 +160,11 @@ They do not authorize claims, change output eligibility, qualify Assets or
 repair history. Pending independent acceptance is reported separately from
 missing recovery. Tool, provider and local invocation observations are
 auxiliary evidence, not signed business facts.
+[Asset trace](changes/154-asset-trace.md) binds a published output to its
+exact claim and checks the reconstructed package identity. New grants retain
+ordered disclosure IDs and package parameters. A target Contract can qualify
+an output produced elsewhere. Its reviewers have their own package histories.
+
 Task status and input readiness expose disclosure blockers, and a directed
 Worker pull reports capability mismatches within its requested scope.
 See [change 149](changes/149-task-readiness-and-claim-diagnostics.md).

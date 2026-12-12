@@ -38,15 +38,8 @@ tool_registry = "examples.cli_research.tools:build_registry"
 
 [[workers]]
 id = "measurement-verifier"
-kind = "llm"
-model = "deepseek-flash"
-base_url = "https://api.deepseek.com/v1"
-api_key_env = "AIGINEERING_API_KEY"
+kind = "local"
+worker_factory = "examples.cli_research.verifier:VerifierWorker"
 capabilities = ["measurement.verify"]
 pools = ["verification"]
 effect_capabilities = ["asset.attest", "measurement.verify"]
-max_output_tokens = 8192
-thinking_mode = "enabled"
-response_format = "json_object"
-timeout = 60
-max_retries = 1

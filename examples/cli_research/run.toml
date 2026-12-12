@@ -23,7 +23,7 @@ acceptance_evidence_inputs = ["sample"]
 
 [task.acceptance_policy]
 mode = "independent"
-policy_version = "measurement-research-v1"
+policy_version = "measurement-research-v2"
 required_attestations = 1
 verifier_capabilities = ["measurement.verify"]
 

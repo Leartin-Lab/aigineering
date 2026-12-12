@@ -220,8 +220,8 @@ instantiation, test and assessment commands before ordinary task execution.
 
 The [CLI measurement research example](../../examples/cli_research/README.md)
 adds a small synthetic workload with two chained tools, explicit success-envelope
-schemas and independent report qualification. Its default profiles use the real
-provider; deterministic local Workers are test fixtures only.
+schemas and independent report qualification. Planning and research use the configured provider. A local algorithm Worker
+checks the disclosed measurement evidence before issuing its verdict.
 
 ### Single response Workers
 

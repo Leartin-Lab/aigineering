@@ -974,6 +974,16 @@ class SQLiteStore:
         return [json.loads(row["payload_json"]) for row in rows]
 
     @_connection_scope
+    def read_asset_graph_sources(self, definition_id: str, content_id: str):
+        """Indexed original facts, including Definitions reused across actions."""
+        rows = self._conn.execute(
+            "SELECT source_record_id FROM asset_definitions WHERE definition_id = ? "
+            "UNION SELECT source_record_id FROM asset_contents WHERE content_id = ?",
+            (definition_id, content_id),
+        ).fetchall()
+        return tuple(self.get_runtime_record(row[0]) for row in rows)
+
+    @_connection_scope
     def read_asset_graph_values(
         self, definition_id: str, content_id: str
     ) -> tuple[dict, dict] | None:
@@ -2743,10 +2753,21 @@ class SQLiteStore:
         runtime_records: tuple[RuntimeRecord, ...] = (),
         *,
         claim_candidate=None,
+        package=None,
     ) -> dict | None:
         """Atomically arbitrate contract exclusivity and registered capacity."""
         from datetime import datetime, timedelta, timezone
 
+        context = {}
+        if package is not None:
+            if (package.contract_id, package.package_id) != (contract_id, package_id):
+                raise ValueError("claim package identity mismatch")
+            context["package_context"] = {
+                "disclosed_ids": [item["id"] for item in package.disclosed_assets],
+                "budget": package.budget_remaining,
+                "profile": package.worker_profile_id,
+                "registration": package.worker_registration_version,
+            }
         now = datetime.now(timezone.utc)
         lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
         claim_id = f"lease:{compute_content_hash(f'{contract_id}|{worker_id}|{now.isoformat()}')}"
@@ -2877,6 +2898,7 @@ class SQLiteStore:
                         "lease_until": lease_until,
                         "package_id": package_id,
                         "worker_id": worker_id,
+                        **context,
                     },
                     causal_parents=(claim_request.id,) if claim_request else (),
                 )

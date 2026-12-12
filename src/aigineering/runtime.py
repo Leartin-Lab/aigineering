@@ -294,7 +294,8 @@ def claim_next_package(
             worker_id,
             lease_seconds=lease_seconds,
             package_id=package.package_id,
-            expected_registration_version=(registration_version),
+            expected_registration_version=registration_version,
+            package=package,
             runtime_records=tuple(claim_runtime_records),
             claim_candidate=claim_candidate,
         )

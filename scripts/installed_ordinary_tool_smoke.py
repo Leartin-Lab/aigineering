@@ -373,6 +373,7 @@ def planning_completion_smoke(
     for name in (
         "__init__.py",
         "tools.py",
+        "verifier.py",
         "run.toml",
         "sample.json",
         "task-description.txt",
@@ -395,7 +396,7 @@ def planning_completion_smoke(
         '[[workers]]\nid="installed-tools"\nkind="tool"\n'
         'tool_registry="examples.cli_research.tools:build_registry"\n'
         '[[workers]]\nid="installed-verifier"\nkind="local"\n'
-        'worker_factory="fixtures.cli_research_workers:build_verifier_worker"\n'
+        'worker_factory="examples.cli_research.verifier:VerifierWorker"\n'
         'capabilities=["measurement.verify"]\npools=["verification"]\n'
         'effect_capabilities=["asset.attest", "measurement.verify"]\n',
         encoding="utf-8",

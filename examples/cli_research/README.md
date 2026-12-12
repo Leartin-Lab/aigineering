@@ -1,14 +1,14 @@
 # CLI research through ordinary runtime tasks
 
 This example analyzes a small synthetic temperature sample using a model-planned
-task tree, two deterministic tools and a different authorized verifier identity.
-It publishes a Skill, the input, one root Contract and Worker configuration.
-There is no example scheduler or predeclared business task graph. The tools
-compute the sample mean and convert that result to Fahrenheit; the verifier
-recalculates from the frozen source before qualifying the exact report.
+task tree, two deterministic tools and a local algorithmic verifier. It
+publishes a Skill, an input Asset, one root Contract and Worker configuration.
+The runtime controls planning, continuations and recovery.
 
-Use an empty workspace and an installed Aigineering package. The checkout must
-also be importable for the explicitly selected example tool adapter:
+Use a fresh workspace for the `measurement-research-v2` policy. Earlier runs
+retain their original policy and require the corresponding Worker configuration
+to resume. Install Aigineering and make the checkout importable so Fleet can
+load the explicitly configured tool and verifier adapters.
 
 ```bash
 export AIGINEERING_CHECKOUT=/path/to/aigineering
@@ -21,15 +21,31 @@ aig -C /path/to/empty-workspace run \
   --wait-timeout 300 --json
 ```
 
-The checked-in profiles use `deepseek-flash`. The planner
-uses strict JSON actions without native tools or thinking; the researcher uses
-native scoped tools with thinking, and the verifier uses thinking with strict
-JSON actions. Routing separates planning, business production and verification.
-Edit the
-Worker configuration explicitly to use another compatible
-provider. Credentials are environment variables and never task input Assets.
-The root's 32 units bound causal work; they are not a token quota or billing
-estimate. Provider usage can remain unknown.
+The checked-in planner and researcher profiles use `deepseek-flash`. The planner
+uses strict JSON actions with thinking disabled. The researcher uses scoped
+native tools with thinking enabled. Set provider credentials through the
+environment. The root's 32 units bound causal work. Token usage and billing
+are separate and may be unknown.
+
+## What the verifier checks
+
+The [local verifier](verifier.py) takes the frozen sample, one report and one
+evidence Asset. It recomputes both means, count, total and digest, compares
+the complete observation copies, and checks the two distinct IDs against
+the report in tool order. A missing `total_c` rejects even a numerically
+correct report. A missing or ambiguous input prevents a positive decision.
+The verifier sends a verdict and a `verification_receipt` in one signed action.
+Only an accepted attestation under the root policy can qualify this report.
+
+The policy binds the sample as evidence. The receipt identifies the report
+and evidence bundle that the verifier read. The bundle contains copies.
+Their IDs grant no access to the original tool Assets. The verifier marks
+`original_observations_checked` false. Two matching invented IDs could
+therefore survive this check. Audit the originals separately when available
+to establish provenance. Shared arithmetic and digest conventions can also
+leave common errors undetected.
+
+## Inspecting a run
 
 Planning uses Asset names for activation, not lifecycle events. For example,
 `sample` means the sample Asset must be available; `on_start` has no special
@@ -77,8 +93,23 @@ other tools keeps its existing semantics unless their adapters declare a schema
 or raise an execution error. The sample digest checks the two adapters' data
 handoff; it is not a signature or a proof of real-world truth.
 
-Test fixtures use explicitly configured local Workers, separate from these
-production LLM profiles. Fixture, real provider and installed-artifact evidence
-are reported separately. The two signing identities demonstrate
-separate authorization for this sample. Using the same model for both roles
-can leave shared errors undetected.
+The regression tests substitute local fixtures for the planner and researcher.
+They exercise the example's tool and verifier profiles without making model
+requests. These runs provide deterministic evidence only.
+
+## Comparing copies to their sources
+
+Use the selected report Asset ID from the acceptance view. The "audit" command
+below is a read-only operator check in a checkout with the example importable.
+
+```bash
+aig -C /path/to/empty-workspace task acceptance TASK_ID --json
+aig -C /path/to/empty-workspace asset trace REPORT_ID --contract-id TASK_ID --json
+python -m examples.cli_research.audit /path/to/empty-workspace/.aig/store.db TASK_ID REPORT_ID
+```
+
+The [audit](audit.py) locates the evidence in the reviewer's verified package,
+then checks that the evidence producer received both original observations.
+It checks their tool tasks and compares the copies with the original objects.
+Missing inputs, ambiguous reviews and mismatches fail the audit. This check
+leaves the decision unchanged and grants the verifier no new access.

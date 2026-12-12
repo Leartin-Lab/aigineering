@@ -321,7 +321,13 @@ def test_worker_host_exec_reuses_declared_definition_with_exact_claim_evidence(
     from aigineering.core.acceptance import validate_claim_bound_output
     from aigineering.core.projection_context import load_effect_projection_context
 
+    from aigineering.asset_trace import read_asset_trace
+
     assert assets[0].created_by != contract.id
+    with store.read_transaction():
+        producer = read_asset_trace(store, assets[0].id)["producer"]
+    assert producer["contract_id"] == contract.id
+    assert producer["package_status"] == "verified"
     assert (
         validate_claim_bound_output(load_effect_projection_context(store), assets[0])
         == contract

@@ -424,3 +424,50 @@ def asset_lineage(name: str, as_json: bool) -> None:
         for i, node in enumerate(lineage_chain):
             prefix = "├─ " if i < len(lineage_chain) - 1 else "└─ "
             click.echo(f"  {prefix}{node['id'][:24]:<26} {node['name']}")
+
+
+@asset_group.command("trace")
+@click.argument("asset_id")
+@click.option(
+    "--contract-id", help="Check acceptance against this exact target Contract."
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the full JSON view.")
+def asset_trace(asset_id, contract_id, as_json):
+    """Trace an exact publication, disclosed inputs and evidence."""
+    from aigineering.asset_trace import read_asset_trace
+
+    try:
+        with _asset_reader() as store:
+            view = read_asset_trace(store, asset_id, contract_id=contract_id)
+    except (ValueError, LookupError, TypeError, AttributeError) as exc:
+        error = (
+            "asset_not_found"
+            if exc.args == ("asset_not_found",)
+            else "invalid_asset_trace"
+        )
+        if as_json:
+            _output_json({"ok": False, "error": error})
+            raise click.exceptions.Exit(1) from exc
+        raise click.ClickException(error) from exc
+    if as_json:
+        _output_json(view)
+        return
+    click.echo(f"{view['name']} ({asset_id})")
+    producer = view["producer"]
+    click.echo(
+        f"Producer: {producer['actor_id']}  Task: {producer['contract_id'] or '-'}"
+    )
+    click.echo(f"Package: {producer['package_status']}")
+    for item in producer["disclosed_assets"]:
+        click.echo(
+            f"  {item['role']} {item['name']} {item['asset_id']} ({item['disclosure_view']})"
+        )
+    if view["artifact"]:
+        click.echo(f"Artifact: {view['artifact']['verification']}")
+    for edge in view["slices"]:
+        click.echo(
+            f"Slice: {edge['source_asset_id']} {edge['range_spec']} valid={edge['valid']}"
+        )
+    if view["acceptance"]:
+        click.echo(f"Acceptance: {view['acceptance']['status']} for {contract_id}")
+    click.echo("Semantic support: not evaluated")
