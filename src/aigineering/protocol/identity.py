@@ -214,12 +214,8 @@ def hash_contract_v3(
     return f"task:v3:{compute_content_hash(canonical_json(fields))}"
 
 
-def hash_contract_v4(
-    *,
-    context_asset_ids: list[str] | tuple[str, ...],
-    **fields: Any,
-) -> str:
-    """Contract identity with exact construction-time context references."""
+def _context_identity_fields(fields, context_asset_ids) -> dict[str, Any]:
+    """Fields bound by all context-aware identity versions."""
     values = {
         "activation": fields["activation"],
         "budget": fields["budget"],
@@ -239,6 +235,16 @@ def hash_contract_v4(
     }
     if fields.get("acceptance_policy") is not None:
         values["acceptance_policy"] = deep_thaw(fields["acceptance_policy"])
+    return values
+
+
+def hash_contract_v4(
+    *,
+    context_asset_ids: list[str] | tuple[str, ...],
+    **fields: Any,
+) -> str:
+    """Contract identity with exact construction-time context references."""
+    values = _context_identity_fields(fields, context_asset_ids)
     return f"task:v4:{compute_content_hash(canonical_json(values))}"
 
 
@@ -250,27 +256,9 @@ def hash_contract_v5(
     **fields: Any,
 ) -> str:
     """Contract identity with separate execution and delegation routing scopes."""
-    values = {
-        "activation": fields["activation"],
-        "budget": fields["budget"],
-        "context_asset_ids": sorted(context_asset_ids),
-        "delegation_capabilities": sorted(delegation_capabilities),
-        "delegation_pools": sorted(delegation_pools),
-        "description": fields["description"],
-        "inputs": sorted(fields["inputs"]),
-        "labels": sorted(fields["labels"]),
-        "minting_authority": sorted(fields.get("minting_authority", ())),
-        "name": fields["name"],
-        "origin": fields["origin"],
-        "outputs": sorted(fields["outputs"]),
-        "parent_id": fields.get("parent_id"),
-        "sensitive_input_policy": deep_thaw(fields.get("sensitive_input_policy")),
-        "tool_scope": sorted(fields["tool_scope"]),
-        "worker_capabilities": sorted(fields.get("worker_capabilities", ())),
-        "worker_pools": sorted(fields.get("worker_pools", ())),
-    }
-    if fields.get("acceptance_policy") is not None:
-        values["acceptance_policy"] = deep_thaw(fields["acceptance_policy"])
+    values = _context_identity_fields(fields, context_asset_ids)
+    values["delegation_capabilities"] = sorted(delegation_capabilities)
+    values["delegation_pools"] = sorted(delegation_pools)
     return f"task:v5:{compute_content_hash(canonical_json(values))}"
 
 
@@ -335,158 +323,81 @@ def contract_from_fields(**fields: Any) -> Contract:
     return Contract(id=identity, **materialized)
 
 
+def _identity_fields(contract: Contract) -> dict[str, Any]:
+    """Common materialized fields, with self-authority restored to its template."""
+    return {
+        "name": contract.name,
+        "description": contract.description,
+        "inputs": contract.inputs,
+        "outputs": contract.outputs,
+        "activation": contract.activation,
+        "budget": contract.budget,
+        "tool_scope": contract.tool_scope,
+        "labels": contract.labels,
+        "origin": contract.origin,
+        "parent_id": contract.parent_id,
+        "worker_capabilities": contract.worker_capabilities,
+        "worker_pools": contract.worker_pools,
+        "minting_authority": [
+            value.replace(contract.id, CONTRACT_SELF_REFERENCE)
+            for value in contract.minting_authority
+        ],
+        "sensitive_input_policy": contract.sensitive_input_policy,
+        "acceptance_policy": contract.acceptance_policy,
+    }
+
+
 def contract_identity_v3(contract) -> str:
     """Recompute a v3 identity from one materialized Contract entity."""
-    normalized_authority = [
-        value.replace(contract.id, CONTRACT_SELF_REFERENCE)
-        for value in contract.minting_authority
-    ]
-    policy = (
-        deep_thaw(contract.sensitive_input_policy)
-        if contract.sensitive_input_policy is not None
-        else None
-    )
-    acceptance_policy = (
-        deep_thaw(contract.acceptance_policy)
-        if contract.acceptance_policy is not None
-        else None
-    )
-    return hash_contract_v3(
-        name=contract.name,
-        description=contract.description,
-        inputs=contract.inputs,
-        outputs=contract.outputs,
-        activation=contract.activation,
-        budget=contract.budget,
-        tool_scope=contract.tool_scope,
-        labels=contract.labels,
-        origin=contract.origin,
-        parent_id=contract.parent_id,
-        worker_capabilities=contract.worker_capabilities,
-        worker_pools=contract.worker_pools,
-        minting_authority=normalized_authority,
-        sensitive_input_policy=policy,
-        acceptance_policy=acceptance_policy,
-    )
+    return hash_contract_v3(**_identity_fields(contract))
 
 
 def validate_contract_identity(contract) -> None:
-    """Fail closed when a v3 ID does not bind its complete effective entity."""
-    policy = (
-        deep_thaw(contract.sensitive_input_policy)
-        if contract.sensitive_input_policy is not None
-        else None
-    )
+    """Recompute the declared identity version, preserving older scope fences."""
+    policy = deep_thaw(contract.sensitive_input_policy)
     has_input_bindings = isinstance(policy, dict) and "input_asset_bindings" in policy
     if contract.id.startswith("task:v6:"):
         if not has_input_bindings:
             raise ValueError("task:v6 Contract requires input_asset_bindings marker")
-        normalized_authority = [
-            value.replace(contract.id, CONTRACT_SELF_REFERENCE)
-            for value in contract.minting_authority
-        ]
-        expected = hash_contract_v6(
-            name=contract.name,
-            description=contract.description,
-            inputs=contract.inputs,
-            outputs=contract.outputs,
-            activation=contract.activation,
-            budget=contract.budget,
-            tool_scope=contract.tool_scope,
-            labels=contract.labels,
-            origin=contract.origin,
-            parent_id=contract.parent_id,
-            worker_capabilities=contract.worker_capabilities,
-            worker_pools=contract.worker_pools,
-            delegation_capabilities=contract.delegation_capabilities,
-            delegation_pools=contract.delegation_pools,
-            minting_authority=normalized_authority,
-            sensitive_input_policy=policy,
-            acceptance_policy=contract.acceptance_policy,
-            context_asset_ids=contract.context_asset_ids,
-        )
-        if contract.id != expected:
-            raise ValueError(
-                f"Contract '{contract.id}' does not match canonical v6 identity"
-            )
-        return
-    if has_input_bindings:
+        version = "v6"
+    elif has_input_bindings:
         raise ValueError(
             "Contracts with input_asset_bindings require a task:v6 identity"
         )
-    if contract.id.startswith("task:v5:"):
-        normalized_authority = [
-            value.replace(contract.id, CONTRACT_SELF_REFERENCE)
-            for value in contract.minting_authority
-        ]
-        expected = hash_contract_v5(
-            name=contract.name,
-            description=contract.description,
-            inputs=contract.inputs,
-            outputs=contract.outputs,
-            activation=contract.activation,
-            budget=contract.budget,
-            tool_scope=contract.tool_scope,
-            labels=contract.labels,
-            origin=contract.origin,
-            parent_id=contract.parent_id,
-            worker_capabilities=contract.worker_capabilities,
-            worker_pools=contract.worker_pools,
+    elif contract.id.startswith("task:v5:"):
+        version = "v5"
+    elif contract.id.startswith("task:v4:"):
+        version = "v4"
+    elif contract.id.startswith("task:v3:"):
+        version = "v3"
+        if contract.context_asset_ids:
+            raise ValueError("task:v3 Contract cannot carry v4 context_asset_ids")
+    else:
+        return
+
+    if version in ("v3", "v4") and (
+        contract.delegation_capabilities or contract.delegation_pools
+    ):
+        raise ValueError(f"task:{version} Contract cannot carry v5 delegation scopes")
+
+    if version == "v3":
+        expected = contract_identity_v3(contract)
+    elif version == "v4":
+        expected = hash_contract_v4(
+            **_identity_fields(contract), context_asset_ids=contract.context_asset_ids
+        )
+    else:
+        identity = hash_contract_v6 if version == "v6" else hash_contract_v5
+        expected = identity(
+            **_identity_fields(contract),
+            context_asset_ids=contract.context_asset_ids,
             delegation_capabilities=contract.delegation_capabilities,
             delegation_pools=contract.delegation_pools,
-            minting_authority=normalized_authority,
-            sensitive_input_policy=contract.sensitive_input_policy,
-            acceptance_policy=contract.acceptance_policy,
-            context_asset_ids=contract.context_asset_ids,
         )
-        if contract.id != expected:
-            raise ValueError(
-                f"Contract '{contract.id}' does not match canonical v5 identity "
-                f"'{expected}'"
-            )
-        return
-    if contract.id.startswith("task:v4:"):
-        if contract.delegation_capabilities or contract.delegation_pools:
-            raise ValueError("task:v4 Contract cannot carry v5 delegation scopes")
-        normalized_authority = [
-            value.replace(contract.id, CONTRACT_SELF_REFERENCE)
-            for value in contract.minting_authority
-        ]
-        expected = hash_contract_v4(
-            name=contract.name,
-            description=contract.description,
-            inputs=contract.inputs,
-            outputs=contract.outputs,
-            activation=contract.activation,
-            budget=contract.budget,
-            tool_scope=contract.tool_scope,
-            labels=contract.labels,
-            origin=contract.origin,
-            parent_id=contract.parent_id,
-            worker_capabilities=contract.worker_capabilities,
-            worker_pools=contract.worker_pools,
-            minting_authority=normalized_authority,
-            sensitive_input_policy=contract.sensitive_input_policy,
-            acceptance_policy=contract.acceptance_policy,
-            context_asset_ids=contract.context_asset_ids,
-        )
-        if contract.id != expected:
-            raise ValueError(
-                f"Contract '{contract.id}' does not match canonical v4 identity "
-                f"'{expected}'"
-            )
-        return
-    if not contract.id.startswith("task:v3:"):
-        return
-    if contract.context_asset_ids:
-        raise ValueError("task:v3 Contract cannot carry v4 context_asset_ids")
-    if contract.delegation_capabilities or contract.delegation_pools:
-        raise ValueError("task:v3 Contract cannot carry v5 delegation scopes")
-    expected = contract_identity_v3(contract)
     if contract.id != expected:
+        detail = "" if version == "v6" else f" '{expected}'"
         raise ValueError(
-            f"Contract '{contract.id}' does not match canonical v3 identity "
-            f"'{expected}'"
+            f"Contract '{contract.id}' does not match canonical {version} identity{detail}"
         )
 
 

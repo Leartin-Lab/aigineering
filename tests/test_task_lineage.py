@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from aigineering.cli import task_lineage as lineage_cli
@@ -34,10 +35,10 @@ from test_redis_collaboration import MemoryRedis
 _ROOT = Path(__file__).resolve().parents[1]
 
 
-def _historical_handoff_fixture(tmp_path):
+def _historical_successor_fixture(tmp_path, kind):
     """Trust-import immutable signed vector members without running a projector."""
     document = json.loads(
-        (_ROOT / "conformance/v0.5.13/task-handoff-vectors.json").read_text(
+        (_ROOT / f"conformance/v0.5.13/task-{kind}-vectors.json").read_text(
             encoding="utf-8"
         )
     )
@@ -47,10 +48,14 @@ def _historical_handoff_fixture(tmp_path):
         document["ed25519_test_key"]["private_key_hex"]
     )
     actor = genesis.root_keys[0]
-    store = SQLiteStore(tmp_path / "historical-handoff.sqlite")
+    store = SQLiteStore(tmp_path / f"historical-{kind}.sqlite")
     initialize_genesis(store, genesis)
 
-    source = contract_from_dict(document["contract"]["value"])
+    source = contract_from_dict(
+        document["contract"]["value"]
+        if kind == "handoff"
+        else vector["context"]["contracts"][0]
+    )
     publisher = CandidatePublisher(store, store, genesis, actor, signer)
     source_decision = publisher.publish(
         (contract_declaration_effect(source),),
@@ -79,7 +84,9 @@ def _historical_handoff_fixture(tmp_path):
     from aigineering.core.publication_history import candidate_commit_head
 
     head = candidate_commit_head(receipt, members)
-    target = contract_from_dict(vector["successor"])
+    target = contract_from_dict(
+        vector["successor"] if kind == "handoff" else vector["contract"]
+    )
     with store._conn:
         store._insert_contract(target)
         for record in (receipt, *members, head):
@@ -378,10 +385,11 @@ def test_parent_containment_requires_a_published_parent(tmp_path, monkeypatch):
         store.close()
 
 
-def test_historical_signed_handoff_is_read_only_and_rejects_materialization_drift(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("kind", ["handoff", "revision"])
+def test_historical_signed_successor_is_read_only_and_rejects_materialization_drift(
+    tmp_path, monkeypatch, kind
 ):
-    store, source, target = _historical_handoff_fixture(tmp_path)
+    store, source, target = _historical_successor_fixture(tmp_path, kind)
     try:
         before_records = tuple(store.scan_runtime_records())
         before_revision = store.get_runtime_revision()
@@ -392,13 +400,22 @@ def test_historical_signed_handoff_is_read_only_and_rejects_materialization_drif
         edge = next(
             edge
             for edge in source_view["edges"]
-            if edge["kind"] == "handoff_publication"
+            if edge["kind"] == f"{kind}_publication"
         )
         assert (edge["source_contract_id"], edge["target_contract_id"]) == (
             source.id,
             target.id,
         )
-        assert edge["handoff_head_id"] in edge["evidence_record_ids"]
+        assert edge[f"{kind}_head_id"] == edge["target_head_id"]
+        assert edge[f"{kind}_receipt_id"] == edge["target_receipt_id"]
+        assert edge["evidence_record_ids"] == sorted(
+            {
+                value
+                for key, value in edge.items()
+                if key.endswith("_id") and not key.endswith("_contract_id")
+            }
+        )
+        assert edge[f"{kind}_link_id"] in edge["evidence_record_ids"]
         assert tuple(store.scan_runtime_records()) == before_records
         assert store.get_runtime_revision() == before_revision
 
@@ -415,7 +432,7 @@ def test_historical_signed_handoff_is_read_only_and_rejects_materialization_drif
         )
         changed = task_lineage(store, source.id)["data"]
         assert not any(
-            edge["kind"] == "handoff_publication" for edge in changed["edges"]
+            edge["kind"] == f"{kind}_publication" for edge in changed["edges"]
         )
         assert any(
             issue.get("contract_id") == target.id and "unverified" in issue["code"]
@@ -432,7 +449,7 @@ def test_historical_edit_view_preserves_row_and_hold_without_retired_command(
 ):
     from aigineering import task_handoff
 
-    store, source, target = _historical_handoff_fixture(tmp_path)
+    store, source, target = _historical_successor_fixture(tmp_path, "handoff")
     try:
         revision, handoff = store.scan_runtime_records(record_type="task.handed_off")[0]
         hold_id = "hold:historical"

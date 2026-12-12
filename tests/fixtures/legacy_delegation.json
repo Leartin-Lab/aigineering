@@ -1,0 +1,154 @@
+{
+  "fail": {
+    "id": "task:v5:2f94e92dcb3a7dd4d4ac2ec7a30b2f07bf671460069743d8d8112ce18dfb0dab",
+    "parent_id": "task:v5:0000c720f8557843d87ab68dbdbfacd5576c01725fed6e1f9ef412ab7b0e807d",
+    "name": "planning-compile.fail",
+    "description": "{\"method\": \"fail\", \"parent_contract_id\": \"task:v5:0000c720f8557843d87ab68dbdbfacd5576c01725fed6e1f9ef412ab7b0e807d\", \"parent_contract_name\": \"planning-compile\", \"parent_inputs\": [], \"parent_outputs\": [\"final_report\"], \"parent_tool_scope\": [\"lookup\"], \"payload\": {\"reason\": \"not recoverable\"}}",
+    "inputs": [],
+    "outputs": [
+      "failure_result_1accca9f60ddf5407c6d2a33"
+    ],
+    "activation": "",
+    "budget": 1,
+    "tool_scope": [
+      "lookup"
+    ],
+    "labels": [
+      "plugin:plan.compile",
+      "plugin:fail"
+    ],
+    "context_asset_ids": [],
+    "worker_capabilities": [],
+    "worker_pools": [],
+    "delegation_capabilities": [
+      "tool_calling"
+    ],
+    "delegation_pools": [],
+    "origin": "system",
+    "minting_authority": [],
+    "sensitive_input_policy": null,
+    "acceptance_policy": null
+  },
+  "tool": {
+    "id": "task:v5:b284add68e2fdcb1b5e8af4ac86bf62d5385be736d6ee88b18ebb7859086d489",
+    "parent_id": "task:v5:0000c720f8557843d87ab68dbdbfacd5576c01725fed6e1f9ef412ab7b0e807d",
+    "name": "planning-compile.tool",
+    "description": "{\"method\": \"tool\", \"parent_contract_id\": \"task:v5:0000c720f8557843d87ab68dbdbfacd5576c01725fed6e1f9ef412ab7b0e807d\", \"parent_contract_name\": \"planning-compile\", \"parent_inputs\": [], \"parent_outputs\": [\"final_report\"], \"parent_tool_scope\": [\"lookup\"], \"payload\": {\"args\": {}, \"name\": \"lookup\"}}",
+    "inputs": [
+      "_tool_capability_lookup"
+    ],
+    "outputs": [
+      "tool_observation_d11aff8d0a81fc100fd47e0c"
+    ],
+    "activation": "",
+    "budget": 1,
+    "tool_scope": [
+      "lookup"
+    ],
+    "labels": [
+      "plugin:plan.compile",
+      "plugin:tool"
+    ],
+    "context_asset_ids": [],
+    "worker_capabilities": [
+      "tool-execution",
+      "tool:lookup"
+    ],
+    "worker_pools": [],
+    "delegation_capabilities": [
+      "tool_calling"
+    ],
+    "delegation_pools": [],
+    "origin": "system",
+    "minting_authority": [],
+    "sensitive_input_policy": null,
+    "acceptance_policy": null
+  },
+  "task:v3:e3145126d18bff9679219189217616b3b14d1cb549838bde2afaf1dd288a2a1d": {
+    "id": "task:v3:9699f39dde4f96c4df334c78de94cec20a42ed19aa7b9796a25552419109bbb0",
+    "parent_id": "task:v3:e3145126d18bff9679219189217616b3b14d1cb549838bde2afaf1dd288a2a1d",
+    "name": "legacy-parallel-parent.parallel_tool.continue.2a94fc18399d59f2daa5",
+    "description": "",
+    "inputs": [
+      "tool_observation_2a94fc18399d59f2daa5_a7937b64b8ca",
+      "tool_observation_2a94fc18399d59f2daa5_16367aacb67a"
+    ],
+    "outputs": [
+      "final_report"
+    ],
+    "activation": "tool_observation_2a94fc18399d59f2daa5_a7937b64b8ca AND tool_observation_2a94fc18399d59f2daa5_16367aacb67a",
+    "budget": 6,
+    "tool_scope": [],
+    "labels": [
+      "plugin:parallel_tool.continuation"
+    ],
+    "context_asset_ids": [],
+    "worker_capabilities": [],
+    "worker_pools": [],
+    "delegation_capabilities": [],
+    "delegation_pools": [],
+    "origin": "continuation",
+    "minting_authority": [],
+    "sensitive_input_policy": null,
+    "acceptance_policy": null
+  },
+  "task:v3:f0b2bc26347ee67ba6c5970e8bb64a26a8a8dd6fa65752b62e9ebc78e191712f": {
+    "id": "task:v3:b9287e3baeb0a11607c2ba630e9112f3799f4a40f414777e026d43be008a6711",
+    "parent_id": "task:v3:f0b2bc26347ee67ba6c5970e8bb64a26a8a8dd6fa65752b62e9ebc78e191712f",
+    "name": "legacy-parallel-parent.parallel_tool.continue.2a94fc18399d59f2daa5",
+    "description": "",
+    "inputs": [
+      "tool_observation_2a94fc18399d59f2daa5_a7937b64b8ca",
+      "tool_observation_2a94fc18399d59f2daa5_16367aacb67a"
+    ],
+    "outputs": [
+      "final_report"
+    ],
+    "activation": "tool_observation_2a94fc18399d59f2daa5_a7937b64b8ca AND tool_observation_2a94fc18399d59f2daa5_16367aacb67a",
+    "budget": 6,
+    "tool_scope": [],
+    "labels": [
+      "plugin:parallel_tool.continuation"
+    ],
+    "context_asset_ids": [],
+    "worker_capabilities": [],
+    "worker_pools": [],
+    "delegation_capabilities": [],
+    "delegation_pools": [],
+    "origin": "continuation",
+    "minting_authority": [],
+    "sensitive_input_policy": null,
+    "acceptance_policy": null
+  },
+  "task:v3:83cb7391278a23819a4531082b663da3e1c08261325bb7abf8f417478e2eba48": {
+    "id": "task:v3:31bbc8ad44c0694db83bfd866f6011daaccb9160b8c9cf426ea61e95e6915efc",
+    "parent_id": "task:v3:83cb7391278a23819a4531082b663da3e1c08261325bb7abf8f417478e2eba48",
+    "name": "legacy-parallel-parent.parallel_tool.continue.2a94fc18399d59f2daa5",
+    "description": "",
+    "inputs": [
+      "tool_observation_2a94fc18399d59f2daa5_a7937b64b8ca",
+      "tool_observation_2a94fc18399d59f2daa5_16367aacb67a"
+    ],
+    "outputs": [
+      "final_report"
+    ],
+    "activation": "tool_observation_2a94fc18399d59f2daa5_a7937b64b8ca AND tool_observation_2a94fc18399d59f2daa5_16367aacb67a",
+    "budget": 6,
+    "tool_scope": [],
+    "labels": [
+      "plugin:parallel_tool.continuation"
+    ],
+    "context_asset_ids": [],
+    "worker_capabilities": [],
+    "worker_pools": [],
+    "delegation_capabilities": [],
+    "delegation_pools": [],
+    "origin": "continuation",
+    "minting_authority": [],
+    "sensitive_input_policy": null,
+    "acceptance_policy": {
+      "mode": "mechanical",
+      "output_source": "contract_tree"
+    }
+  }
+}

@@ -103,10 +103,3 @@ def assignment_head(
 ) -> RuntimeRecord | None:
     history = assignment_history(context, contract_id=contract_id)
     return history[-1] if history else None
-
-
-def effective_assignment(
-    context: AssignmentFactContext, *, contract_id: str
-) -> RuntimeRecord | None:
-    head = assignment_head(context, contract_id=contract_id)
-    return head if head is not None and head.payload["worker_id"] else None

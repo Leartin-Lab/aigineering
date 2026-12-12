@@ -8,7 +8,11 @@ from aigineering.core.ids import compute_content_hash, contract_from_fields
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.plugins.continuation import allocate_continuation_budget
 from aigineering.plugins.planning_roles import without_planning_stage_labels
-from aigineering.plugins.task_semantics import continuation_contract, method_contract
+from aigineering.plugins.task_semantics import (
+    continuation_contract,
+    followup_contract,
+    method_contract,
+)
 from aigineering.protocol.actions import WorkerAction
 from aigineering.protocol.effect_builders import contract_declaration_effect
 from aigineering.protocol.types import Contract
@@ -44,109 +48,43 @@ class TaskDelegationPlugin:
         from aigineering.plugins.base import PluginProposal
 
         if action.type == "parallel_tool":
-            payload = deep_thaw(action.payload)
-            calls = payload.get("calls")
-            if isinstance(calls, list) and 2 <= len(calls) <= 8:
-                if allowance < len(calls) + 1:
-                    # Preserve the original builder's explicit minimum-budget
-                    # rejection before applying any retained-work allocation.
-                    child_allowance = allowance
-                else:
-                    first_recovery_demand = min(
-                        len(calls), max(0, allowance - len(calls) - 1)
-                    )
-                    join_budget, _reserve = allocate_continuation_budget(
-                        parent,
-                        max(0, allowance - len(calls)),
-                        recovery_demand=first_recovery_demand,
-                    )
-                    child_allowance = len(calls) + join_budget
-            else:
-                child_allowance = allowance
-            # Recovery and default-review capacity share ordinary parent
-            # balance; child declarations still pass through the same signed
-            # aggregate allowance reservation.
-            children = _parallel_tool_contracts(parent, action, child_allowance)
-            return PluginProposal(
-                effects=tuple(contract_declaration_effect(child) for child in children)
+            calls = action.payload.get("calls")
+            # Leave malformed or underfunded requests to the builder's original
+            # validation order. Only allocate funds for a feasible batch.
+            if (
+                isinstance(calls, (list, tuple))
+                and 2 <= len(calls) <= 8
+                and allowance > len(calls)
+            ):
+                allowance = len(calls) + _join_budget(parent, allowance, len(calls))
+            children = _parallel_tool_contracts(parent, action, allowance)
+        elif action.type == "tool":
+            budget = _join_budget(parent, allowance, 1)
+            method = _claimed_method_contract(parent, action)
+            children = (
+                method,
+                continuation_contract(parent, method, method="tool", budget=budget),
             )
-        if action.type == "tool":
-            first_recovery_demand = min(1, max(0, allowance - 2))
-            continuation_budget, _reserve = allocate_continuation_budget(
-                parent,
-                max(0, allowance - 1),
-                recovery_demand=first_recovery_demand,
-            )
-            method_task = _claimed_method_contract(parent, action)
-            continuation = continuation_contract(
-                parent,
-                method_task,
-                method="tool",
-                budget=continuation_budget,
-            )
-            return PluginProposal(
-                effects=tuple(
-                    contract_declaration_effect(child)
-                    for child in (method_task, continuation)
-                )
-            )
-        child = (
-            _claimed_retry_contract(parent, allowance)
-            if action.type == "retry"
-            else _claimed_method_contract(parent, action)
+        elif action.type == "retry":
+            children = (_claimed_retry_contract(parent, allowance),)
+        else:
+            children = (_claimed_method_contract(parent, action),)
+        return PluginProposal(
+            effects=tuple(contract_declaration_effect(child) for child in children)
         )
-        return PluginProposal(effects=(contract_declaration_effect(child),))
+
+
+def _join_budget(parent: Contract, allowance: int, count: int) -> int:
+    """Reserve one unit per tool before sharing the remainder with recovery."""
+    remaining = allowance - count
+    budget, _ = allocate_continuation_budget(
+        parent, remaining, recovery_demand=min(count, remaining - 1)
+    )
+    return budget
 
 
 def _parallel_tool_contracts(
     parent: Contract, action: WorkerAction, allowance: int
-) -> tuple[Contract, ...]:
-    return _build_parallel_tool_contracts(
-        parent,
-        action,
-        allowance,
-        legacy_stage_labels=False,
-        legacy_consumed_tool_scope=False,
-        legacy_continuation=False,
-    )
-
-
-def _legacy_parallel_tool_contracts(
-    parent: Contract, action: WorkerAction, allowance: int
-) -> tuple[Contract, ...]:
-    """Recreate former signed parallel-tool declarations for history proofs."""
-    return _build_parallel_tool_contracts(
-        parent,
-        action,
-        allowance,
-        legacy_stage_labels=True,
-        legacy_consumed_tool_scope=True,
-        legacy_continuation=True,
-    )
-
-
-def _baseline_parallel_tool_contracts(
-    parent: Contract, action: WorkerAction, allowance: int
-) -> tuple[Contract, ...]:
-    """Recreate ecee5f7: current labels with consumed tool scope."""
-    return _build_parallel_tool_contracts(
-        parent,
-        action,
-        allowance,
-        legacy_stage_labels=False,
-        legacy_consumed_tool_scope=True,
-        legacy_continuation=True,
-    )
-
-
-def _build_parallel_tool_contracts(
-    parent: Contract,
-    action: WorkerAction,
-    allowance: int,
-    *,
-    legacy_stage_labels: bool,
-    legacy_consumed_tool_scope: bool,
-    legacy_continuation: bool,
 ) -> tuple[Contract, ...]:
     payload = deep_thaw(action.payload)
     calls = payload.get("calls")
@@ -181,64 +119,27 @@ def _build_parallel_tool_contracts(
         json.dumps(normalized, sort_keys=True, ensure_ascii=False)
     )[:20]
     tool_tasks = tuple(
-        _parallel_tool_item_contract(
-            parent, call, batch_key, legacy_stage_labels=legacy_stage_labels
-        )
-        for call in normalized
+        _parallel_tool_item_contract(parent, call, batch_key) for call in normalized
     )
     observations = tuple(task.outputs[0] for task in tool_tasks)
-    used_tools = {str(call["name"]) for call in normalized}
-    continuation_fields = {
-        "name": f"{parent.name or parent.id}.parallel_tool.continue.{batch_key}",
-        "description": parent.description,
-        "inputs": (
-            observations
-            if legacy_continuation
-            else tuple(dict.fromkeys((*parent.inputs, *observations)))
-        ),
-        "outputs": parent.outputs,
-        "activation": " AND ".join(observations),
-        "budget": allowance - len(tool_tasks),
-        "tool_scope": (
-            tuple(tool for tool in parent.tool_scope if tool not in used_tools)
-            if legacy_consumed_tool_scope
-            else parent.tool_scope
-        ),
-        "labels": tuple(
+    acceptance = deep_thaw(parent.acceptance_policy)
+    if acceptance is not None:
+        if not isinstance(acceptance, dict):
+            raise ValueError("parent acceptance policy must be an object")
+        acceptance.pop("output_source", None)
+    continuation = followup_contract(
+        parent,
+        name=f"{parent.name or parent.id}.parallel_tool.continue.{batch_key}",
+        origin="continuation",
+        parent_id=parent.id,
+        inputs=tuple(dict.fromkeys((*parent.inputs, *observations))),
+        activation=" AND ".join(observations),
+        budget=allowance - len(tool_tasks),
+        labels=tuple(
             dict.fromkeys((*parent.labels, "plugin:parallel_tool.continuation"))
         ),
-        "worker_capabilities": parent.worker_capabilities,
-        "worker_pools": parent.worker_pools,
-        "delegation_capabilities": parent.delegation_capabilities,
-        "delegation_pools": parent.delegation_pools,
-        "origin": "continuation",
-        "parent_id": parent.id,
-        "minting_authority": tuple(
-            output for output in parent.outputs if output in parent.minting_authority
-        ),
-        "sensitive_input_policy": (
-            dict(parent.sensitive_input_policy)
-            if parent.sensitive_input_policy is not None
-            else None
-        ),
-        "context_asset_ids": parent.context_asset_ids,
-    }
-    if legacy_continuation:
-        if (
-            parent.acceptance_policy is not None
-            and parent.acceptance_policy.get("mode") == "mechanical"
-            and parent.acceptance_policy.get("output_source") == "contract_tree"
-        ):
-            continuation_fields["acceptance_policy"] = deep_thaw(
-                parent.acceptance_policy
-            )
-    elif parent.acceptance_policy is not None:
-        acceptance_policy = deep_thaw(parent.acceptance_policy)
-        if not isinstance(acceptance_policy, dict):
-            raise ValueError("parent acceptance policy must be an object")
-        acceptance_policy.pop("output_source", None)
-        continuation_fields["acceptance_policy"] = acceptance_policy
-    continuation = contract_from_fields(**continuation_fields)
+        acceptance_policy=acceptance,
+    )
     return (*tool_tasks, continuation)
 
 
@@ -246,17 +147,11 @@ def _parallel_tool_item_contract(
     parent: Contract,
     call: dict[str, object],
     batch_key: str,
-    *,
-    legacy_stage_labels: bool = False,
 ) -> Contract:
     action = WorkerAction(
         type="tool", payload={"name": call["name"], "args": call["args"]}
     )
-    base = (
-        _legacy_claimed_method_contract(parent, action)
-        if legacy_stage_labels
-        else _claimed_method_contract(parent, action)
-    )
+    base = _claimed_method_contract(parent, action)
     description = json.loads(base.description)
     description["method"] = "parallel_tool_item"
     description["parallel_call_id"] = call["id"]
@@ -295,23 +190,8 @@ def _parallel_tool_item_contract(
 
 
 def _claimed_method_contract(parent: Contract, action: WorkerAction) -> Contract:
-    return _build_claimed_method_contract(parent, action, legacy_stage_labels=False)
-
-
-def _legacy_claimed_method_contract(parent: Contract, action: WorkerAction) -> Contract:
-    """Recreate the former signed shape for read-only publication proofs."""
-    return _build_claimed_method_contract(parent, action, legacy_stage_labels=True)
-
-
-def _build_claimed_method_contract(
-    parent: Contract, action: WorkerAction, *, legacy_stage_labels: bool
-) -> Contract:
     base = method_contract(parent, action)
-    parent_labels = (
-        parent.labels
-        if legacy_stage_labels
-        else without_planning_stage_labels(parent.labels)
-    )
+    parent_labels = without_planning_stage_labels(parent.labels)
     labels = tuple(dict.fromkeys((*parent_labels, f"plugin:{action.type}")))
     result_name = (
         f"tool_observation_{compute_content_hash(base.description)[:24]}"
@@ -345,37 +225,14 @@ def _build_claimed_method_contract(
 
 
 def _claimed_retry_contract(parent: Contract, allowance: int) -> Contract:
-    budget = max(1, allowance)
-    authority = tuple(
-        output for output in parent.outputs if output in parent.minting_authority
+    return followup_contract(
+        parent,
+        name=f"{parent.name or parent.id}.retry",
+        origin="retry",
+        parent_id=parent.id,
+        inputs=parent.inputs,
+        activation=parent.activation,
+        budget=max(1, allowance),
+        labels=tuple(dict.fromkeys((*parent.labels, "plugin:retry"))),
+        acceptance_policy=parent.acceptance_policy,
     )
-    labels = tuple(dict.fromkeys((*parent.labels, "plugin:retry")))
-    policy = (
-        dict(parent.sensitive_input_policy)
-        if parent.sensitive_input_policy is not None
-        else None
-    )
-    acceptance = (
-        dict(parent.acceptance_policy) if parent.acceptance_policy is not None else None
-    )
-    fields = {
-        "name": f"{parent.name or parent.id}.retry",
-        "description": parent.description,
-        "inputs": parent.inputs,
-        "outputs": parent.outputs,
-        "activation": parent.activation,
-        "budget": budget,
-        "tool_scope": parent.tool_scope,
-        "labels": labels,
-        "worker_capabilities": parent.worker_capabilities,
-        "worker_pools": parent.worker_pools,
-        "delegation_capabilities": parent.delegation_capabilities,
-        "delegation_pools": parent.delegation_pools,
-        "origin": "retry",
-        "parent_id": parent.id,
-        "minting_authority": authority,
-        "sensitive_input_policy": policy,
-        "acceptance_policy": acceptance,
-        "context_asset_ids": parent.context_asset_ids,
-    }
-    return contract_from_fields(**fields)

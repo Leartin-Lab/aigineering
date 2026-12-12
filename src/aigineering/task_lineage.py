@@ -22,8 +22,7 @@ from aigineering.task_diagnostics import (
     safe_recovery_reason,
 )
 from aigineering.task_publication import validate_retry_publication_relations
-from aigineering.plugins.handoff import validate_task_handoff_relations
-from aigineering.plugins.task_revision import validate_task_revision_relations
+from aigineering.plugins.successor_publications import validate_successor_publications
 from aigineering.task_view_query import (
     TaskViewQueryMismatch,
     load_task_view_query_context,
@@ -386,208 +385,73 @@ def task_lineage(store, selected_contract_id: str) -> dict:
     retry_witnesses, retry_issues = validate_retry_publication_relations(
         query, records, publication_index
     )
+    successor_witnesses, successor_issues = validate_successor_publications(
+        query, records, publication_index
+    )
     for witness in retry_witnesses:
         edges.append(
-            {
-                "kind": "retry_publication",
-                "source_contract_id": witness.source_contract_id,
-                "target_contract_id": witness.target_contract_id,
-                "evidence_record_ids": sorted(
-                    {
-                        witness.source_declaration_id,
-                        witness.source_receipt_id,
-                        witness.source_head_id,
-                        witness.target_declaration_id,
-                        witness.target_receipt_id,
-                        witness.target_head_id,
-                    }
-                ),
-                "source_declaration_id": witness.source_declaration_id,
-                "source_receipt_id": witness.source_receipt_id,
-                "source_head_id": witness.source_head_id,
-                "target_declaration_id": witness.target_declaration_id,
-                "target_receipt_id": witness.target_receipt_id,
-                "target_head_id": witness.target_head_id,
-                "candidate_id": witness.candidate_id,
-            }
+            _publication_edge(witness, "retry", candidate_id=witness.candidate_id)
         )
-    issues.extend(
-        {
-            "code": issue.code,
-            **(
-                {"target_contract_id": issue.target_contract_id}
-                if issue.target_contract_id is not None
-                else {}
-            ),
-            **(
-                {"source_contract_id": issue.source_contract_id}
-                if issue.source_contract_id is not None
-                else {}
-            ),
-            **({"record_id": issue.record_id} if issue.record_id else {}),
-        }
-        for issue in retry_issues
-    )
-
-    handoff_witnesses, handoff_issues = validate_task_handoff_relations(
-        query, records, publication_index
-    )
-    for witness in handoff_witnesses:
+    for witness in successor_witnesses:
+        kind = witness.kind
         edges.append(
-            {
-                "kind": "handoff_publication",
-                "source_contract_id": witness.source_contract_id,
-                "target_contract_id": witness.target_contract_id,
-                "evidence_record_ids": sorted(
-                    {
-                        witness.source_declaration_id,
-                        witness.source_receipt_id,
-                        witness.source_head_id,
-                        witness.handoff_link_id,
-                        witness.handoff_receipt_id,
-                        witness.handoff_head_id,
-                        witness.cancelled_terminal_id,
-                        witness.target_declaration_id,
-                        witness.target_receipt_id,
-                        witness.target_head_id,
-                    }
-                ),
-                "source_declaration_id": witness.source_declaration_id,
-                "source_receipt_id": witness.source_receipt_id,
-                "source_head_id": witness.source_head_id,
-                "handoff_link_id": witness.handoff_link_id,
-                "handoff_receipt_id": witness.handoff_receipt_id,
-                "handoff_head_id": witness.handoff_head_id,
-                "cancelled_terminal_id": witness.cancelled_terminal_id,
-                "target_declaration_id": witness.target_declaration_id,
-                "target_receipt_id": witness.target_receipt_id,
-                "target_head_id": witness.target_head_id,
-            }
+            _publication_edge(
+                witness,
+                kind,
+                link_evidence={
+                    f"{kind}_link_id": witness.link_record_id,
+                    f"{kind}_receipt_id": witness.link_receipt_id,
+                    f"{kind}_head_id": witness.link_head_id,
+                    "cancelled_terminal_id": witness.cancelled_terminal_id,
+                },
+            )
         )
-    issues.extend(
-        {
-            "code": issue.code,
-            **(
-                {"source_contract_id": issue.source_contract_id}
-                if issue.source_contract_id is not None
-                else {}
-            ),
-            **(
-                {"target_contract_id": issue.target_contract_id}
-                if issue.target_contract_id is not None
-                else {}
-            ),
-            **({"record_id": issue.record_id} if issue.record_id else {}),
-        }
-        for issue in handoff_issues
-    )
-
-    revision_witnesses, revision_issues = validate_task_revision_relations(
-        query, records, publication_index
-    )
-    for witness in revision_witnesses:
-        edges.append(
-            {
-                "kind": "revision_publication",
-                "source_contract_id": witness.source_contract_id,
-                "target_contract_id": witness.target_contract_id,
-                "evidence_record_ids": sorted(
-                    {
-                        witness.source_declaration_id,
-                        witness.source_receipt_id,
-                        witness.source_head_id,
-                        witness.revision_link_id,
-                        witness.revision_receipt_id,
-                        witness.revision_head_id,
-                        witness.cancelled_terminal_id,
-                        witness.target_declaration_id,
-                        witness.target_receipt_id,
-                        witness.target_head_id,
-                    }
-                ),
-                "source_declaration_id": witness.source_declaration_id,
-                "source_receipt_id": witness.source_receipt_id,
-                "source_head_id": witness.source_head_id,
-                "revision_link_id": witness.revision_link_id,
-                "revision_receipt_id": witness.revision_receipt_id,
-                "revision_head_id": witness.revision_head_id,
-                "cancelled_terminal_id": witness.cancelled_terminal_id,
-                "target_declaration_id": witness.target_declaration_id,
-                "target_receipt_id": witness.target_receipt_id,
-                "target_head_id": witness.target_head_id,
-            }
-        )
-    issues.extend(
-        {
-            "code": issue.code,
-            **(
-                {"source_contract_id": issue.source_contract_id}
-                if issue.source_contract_id is not None
-                else {}
-            ),
-            **(
-                {"target_contract_id": issue.target_contract_id}
-                if issue.target_contract_id is not None
-                else {}
-            ),
-            **({"record_id": issue.record_id} if issue.record_id else {}),
-        }
-        for issue in revision_issues
-    )
+    for issue in (*retry_issues, *successor_issues):
+        item = {"code": issue.code}
+        if issue.source_contract_id is not None:
+            item["source_contract_id"] = issue.source_contract_id
+        if issue.target_contract_id is not None:
+            item["target_contract_id"] = issue.target_contract_id
+        if issue.record_id:
+            item["record_id"] = issue.record_id
+        issues.append(item)
 
     # A repeated source/target edge is not resolved by first-match behavior.
-    pair_counts: dict[tuple[str, str], int] = defaultdict(int)
-    pair_kinds: dict[tuple[str, str], set[str]] = defaultdict(set)
+    publications = {
+        "recovery_publication",
+        "retry_publication",
+        "handoff_publication",
+        "revision_publication",
+    }
+    by_pair = defaultdict(list)
     for edge in edges:
-        if edge["kind"] in {
-            "recovery_publication",
-            "retry_publication",
-            "handoff_publication",
-            "revision_publication",
-        }:
+        if edge["kind"] in publications:
             pair = (edge["source_contract_id"], edge["target_contract_id"])
-            pair_counts[pair] += 1
-            pair_kinds[pair].add(edge["kind"])
-    duplicate_pairs = {pair for pair, count in pair_counts.items() if count != 1}
-    if duplicate_pairs:
+            by_pair[pair].append(edge["kind"])
+    duplicates = {pair for pair, kinds in by_pair.items() if len(kinds) > 1}
+    if duplicates:
         edges = [
             edge
             for edge in edges
-            if edge["kind"]
-            not in {
-                "recovery_publication",
-                "retry_publication",
-                "handoff_publication",
-                "revision_publication",
-            }
+            if edge["kind"] not in publications
             or (edge["source_contract_id"], edge["target_contract_id"])
-            not in duplicate_pairs
+            not in duplicates
         ]
-        for source_id, target_id in sorted(duplicate_pairs):
-            if "handoff_publication" in pair_kinds[(source_id, target_id)]:
+        for source_id, target_id in sorted(duplicates):
+            historical = {"handoff_publication", "revision_publication"}.intersection(
+                by_pair[(source_id, target_id)]
+            )
+            for kind in sorted(historical):
                 issues.append(
                     {
-                        "code": "handoff_publication_ambiguous",
+                        "code": f"{kind}_ambiguous",
                         "source_contract_id": source_id,
                         "target_contract_id": target_id,
                     }
                 )
-            if "revision_publication" in pair_kinds[(source_id, target_id)]:
+            if not historical:
                 issues.append(
-                    {
-                        "code": "revision_publication_ambiguous",
-                        "source_contract_id": source_id,
-                        "target_contract_id": target_id,
-                    }
-                )
-            if not pair_kinds[(source_id, target_id)].intersection(
-                {"handoff_publication", "revision_publication"}
-            ):
-                issues.append(
-                    {
-                        "code": "recovery_publication_ambiguous",
-                        "contract_id": target_id,
-                    }
+                    {"code": "recovery_publication_ambiguous", "contract_id": target_id}
                 )
 
     adjacent: dict[str, set[str]] = defaultdict(set)
@@ -677,6 +541,26 @@ def task_lineage(store, selected_contract_id: str) -> dict:
             ),
         },
         "revision": query.revision,
+    }
+
+
+def _publication_edge(witness, kind, *, link_evidence=None, candidate_id=None):
+    evidence = {
+        "source_declaration_id": witness.source_declaration_id,
+        "source_receipt_id": witness.source_receipt_id,
+        "source_head_id": witness.source_head_id,
+        "target_declaration_id": witness.target_declaration_id,
+        "target_receipt_id": witness.target_receipt_id,
+        "target_head_id": witness.target_head_id,
+        **(link_evidence or {}),
+    }
+    return {
+        "kind": f"{kind}_publication",
+        "source_contract_id": witness.source_contract_id,
+        "target_contract_id": witness.target_contract_id,
+        "evidence_record_ids": sorted(set(evidence.values())),
+        **evidence,
+        **({"candidate_id": candidate_id} if candidate_id is not None else {}),
     }
 
 

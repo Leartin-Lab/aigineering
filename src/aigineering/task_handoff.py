@@ -5,9 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from aigineering.application import collaboration_service
-from aigineering.plugins.handoff import (
-    project_task_handoffs,
-)
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.runtime_record import RuntimeRecord
 
@@ -34,16 +31,11 @@ def task_handoff_records(store, *, contract_id: str) -> tuple[list[dict], int]:
     collaboration_service(store).sync()
     pairs = store.scan_runtime_records(record_type="task.handed_off")
     current_revision = store.get_runtime_revision()
-    projected = {
-        record.id
-        for record in project_task_handoffs(
-            (record for _revision, record in pairs), source_contract_id=contract_id
-        )
-    }
     data = [
         _historical_link_view(record, revision)
         for revision, record in pairs
-        if record.id in projected
+        if record.record_type == "task.handed_off"
+        and record.payload.get("contract_id") == contract_id
     ]
     return data, current_revision
 

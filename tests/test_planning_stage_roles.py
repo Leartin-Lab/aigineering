@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from pathlib import Path
 import pytest
 
 from conftest import candidate_runtime, hosted_worker
@@ -15,14 +17,14 @@ from aigineering.agent.worker import (
 )
 from aigineering.core.capability_descriptors import create_tool_descriptor
 from aigineering.core.control_plane import build_control_plane_contract
+from aigineering.protocol.identity import validate_contract_identity
+from aigineering.protocol.wire import contract_from_dict
 from aigineering.core.domain import initialize_genesis
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.worker_routing import WorkerRegistration
 from aigineering.plugins.delegation import (
     TaskDelegationPlugin,
-    _legacy_parallel_tool_contracts,
-    _legacy_claimed_method_contract,
     _parallel_tool_contracts,
 )
 from aigineering.plugins.planning_roles import (
@@ -212,13 +214,20 @@ def _tool_registry():
     return registry
 
 
+def _historical_child(key, parent):
+    # Frozen before retiring the historical makers. Never regenerate on replay.
+    path = Path(__file__).parent / "fixtures" / "legacy_delegation.json"
+    child = contract_from_dict(json.loads(path.read_text(encoding="utf-8"))[key])
+    assert child.parent_id == parent.id
+    validate_contract_identity(child)
+    with pytest.raises(ValueError, match="canonical"):
+        validate_contract_identity(replace(child, budget=child.budget + 1))
+    return child
+
+
 def test_method_child_role_precedes_legacy_mixed_stage_labels():
     parent = _compile_contract()
-    legacy = _legacy_claimed_method_contract(
-        parent,
-        WorkerAction(type="fail", payload={"reason": "not recoverable"}),
-    )
-
+    legacy = _historical_child("fail", parent)
     assert set(legacy.labels) & PLANNING_STAGE_LABELS == {"plugin:plan.compile"}
     assert active_planning_stage(legacy) is None
     assert "Planning compiler protocol (required)" not in contract_prompt(legacy, [])
@@ -230,10 +239,7 @@ def test_method_child_role_precedes_legacy_mixed_stage_labels():
     assert "method:tool" in old_base_shape.labels
     assert active_planning_stage(old_base_shape) is None
 
-    legacy_tool = _legacy_claimed_method_contract(
-        parent,
-        WorkerAction(type="tool", payload={"name": "lookup", "args": {}}),
-    )
+    legacy_tool = _historical_child("tool", parent)
     legacy_tool_retry = retry_contract(legacy_tool)
     assert legacy_tool_retry.origin == "retry"
     assert active_planning_stage(legacy_tool_retry) is None
@@ -514,7 +520,7 @@ def test_parallel_tool_items_drop_stage_labels_while_join_retains_stage():
         ),
     ),
 )
-def test_parallel_continuation_preserves_policy_and_legacy_builder_identity(
+def test_parallel_continuation_preserves_policy_and_reads_legacy_identity(
     parent_policy, legacy_expected
 ):
     parent = build_control_plane_contract(
@@ -535,9 +541,7 @@ def test_parallel_continuation_preserves_policy_and_legacy_builder_identity(
     )
 
     continuation = _parallel_tool_contracts(parent, action, allowance=8)[-1]
-    historical_continuation = _legacy_parallel_tool_contracts(
-        parent, action, allowance=8
-    )[-1]
+    historical_continuation = _historical_child(parent.id, parent)
 
     expected_current = dict(parent_policy)
     expected_current.pop("output_source", None)

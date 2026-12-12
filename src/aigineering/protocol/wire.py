@@ -64,38 +64,6 @@ def asset_from_dict(data: Mapping[str, Any]) -> Asset:
     return Asset(**deep_thaw(dict(data)))
 
 
-def contract_to_canonical(contract: Contract) -> str:
-    d = {
-        "parent_id": contract.parent_id,
-        "name": contract.name,
-        "description": contract.description,
-        "inputs": sorted(contract.inputs),
-        "outputs": sorted(contract.outputs),
-        "activation": contract.activation,
-        "budget": contract.budget,
-        "tool_scope": sorted(contract.tool_scope),
-        "labels": sorted(contract.labels),
-        "context_asset_ids": sorted(contract.context_asset_ids),
-        "worker_capabilities": sorted(contract.worker_capabilities),
-        "worker_pools": sorted(contract.worker_pools),
-        "delegation_capabilities": sorted(contract.delegation_capabilities),
-        "delegation_pools": sorted(contract.delegation_pools),
-        "origin": contract.origin,
-        "minting_authority": sorted(contract.minting_authority),
-        "sensitive_input_policy": (
-            deep_thaw(contract.sensitive_input_policy)
-            if contract.sensitive_input_policy is not None
-            else None
-        ),
-        "acceptance_policy": (
-            deep_thaw(contract.acceptance_policy)
-            if contract.acceptance_policy is not None
-            else None
-        ),
-    }
-    return json.dumps(d, sort_keys=True, ensure_ascii=False)
-
-
 def contract_to_dict(contract: Contract) -> dict[str, Any]:
     return {
         "id": contract.id,

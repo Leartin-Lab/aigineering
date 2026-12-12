@@ -11,8 +11,6 @@ APP = ROOT / "src/aigineering/task_lineage.py"
 CLI = ROOT / "src/aigineering/cli/task_lineage.py"
 DIAGNOSTICS = ROOT / "src/aigineering/task_diagnostics.py"
 PUBLICATION = ROOT / "src/aigineering/task_publication.py"
-HANDOFF = ROOT / "src/aigineering/plugins/handoff.py"
-REVISION = ROOT / "src/aigineering/plugins/task_revision.py"
 SUCCESSOR_PUBLICATIONS = ROOT / "src/aigineering/plugins/successor_publications.py"
 PUBLICATION_HISTORY = ROOT / "src/aigineering/core/publication_history.py"
 TASK_LINEAGE = ROOT / "src/aigineering/task_lineage.py"
@@ -32,8 +30,7 @@ def test_lineage_proof_is_shared_and_cli_only_renders_it():
     assert "aigineering.task_view_query" in app_imports
     assert "aigineering.core.publication_history" in app_imports
     assert "aigineering.task_diagnostics" in app_imports
-    assert "aigineering.plugins.handoff" in app_imports
-    assert "aigineering.plugins.task_revision" in app_imports
+    assert "aigineering.plugins.successor_publications" in app_imports
     assert not any(
         any(
             module == blocked or module.startswith(blocked + ".")
@@ -49,8 +46,7 @@ def test_lineage_proof_is_shared_and_cli_only_renders_it():
     assert "validate_published_member" in app_source
     assert "task_invocation_failure_binding" in app_source
     assert "validate_retry_publication_relations" in app_source
-    assert "validate_task_handoff_relations" in app_source
-    assert "validate_task_revision_relations" in app_source
+    assert app_source.count("validate_successor_publications(") == 1
     assert "commit_ingress_batch" not in app_source
     assert "append_runtime_record" not in app_source
     assert "task_lineage" in app_source
@@ -84,33 +80,6 @@ def test_lineage_proof_is_shared_and_cli_only_renders_it():
     assert "SQLiteStore" not in publication_source
     assert "index_published_records" not in ast.unparse(validator)
 
-    handoff_tree = ast.parse(HANDOFF.read_text(encoding="utf-8"))
-    handoff_imports = tuple(_imports(handoff_tree))
-    assert "aigineering.plugins.successor_publications" in handoff_imports
-    handoff_validator = next(
-        node
-        for node in handoff_tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "validate_task_handoff_relations"
-    )
-    handoff_validator_source = ast.unparse(handoff_validator)
-    assert "validate_successor_publications" in handoff_validator_source
-    assert "load_task_view_query_context" not in handoff_validator_source
-    assert "SQLiteStore" not in handoff_validator_source
-    assert "project_task_handoff_effect" not in handoff_validator_source
-    assert "inventory_handoff_tree" not in handoff_validator_source
-
-    revision_tree = ast.parse(REVISION.read_text(encoding="utf-8"))
-    revision_validator = next(
-        node
-        for node in revision_tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "validate_task_revision_relations"
-    )
-    revision_source = ast.unparse(revision_validator)
-    assert "validate_successor_publications" in revision_source
-    assert "task_revision_records" not in revision_source
-
     common_tree = ast.parse(SUCCESSOR_PUBLICATIONS.read_text(encoding="utf-8"))
     common_imports = tuple(_imports(common_tree))
     assert "aigineering.core.publication_history" in common_imports
@@ -121,6 +90,15 @@ def test_lineage_proof_is_shared_and_cli_only_renders_it():
     assert "validate_published_member" in common_source
     assert "read_effect_types" in common_source
     assert "contract_to_dict" in common_source
+    for forbidden in (
+        "load_task_view_query_context",
+        "SQLiteStore",
+        "index_published_records",
+        "project_task_handoff_effect",
+        "inventory_handoff_tree",
+        "task_revision_records",
+    ):
+        assert forbidden not in common_source
 
     cli_tree = ast.parse(CLI.read_text(encoding="utf-8"))
     cli_imports = tuple(_imports(cli_tree))
@@ -193,18 +171,6 @@ def test_read_only_effect_container_checks_share_the_neutral_reader():
         source = ast.unparse(function)
         assert "read_effect_types" in source
         assert 'tuple(receipt.payload.get("effect_types"' not in source
-
-    for path, function_name in (
-        (HANDOFF, "validate_task_handoff_relations"),
-        (REVISION, "validate_task_revision_relations"),
-    ):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        function = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == function_name
-        )
-        assert "validate_successor_publications" in ast.unparse(function)
 
 
 def test_publication_history_is_neutral_and_attachments_keep_compatibility_shims():

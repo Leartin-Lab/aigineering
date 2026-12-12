@@ -18,6 +18,7 @@ from aigineering.protocol.wire import contract_to_dict
 class SuccessorPublicationWitness:
     """Neutral exact witnesses for one accepted source-to-successor link."""
 
+    kind: str
     source_contract_id: str
     target_contract_id: str
     source_declaration_id: str
@@ -36,6 +37,7 @@ class SuccessorPublicationWitness:
 class SuccessorPublicationIssue:
     """Safe known endpoint and exact-link IDs for unverified history."""
 
+    code: str
     source_contract_id: str | None = None
     target_contract_id: str | None = None
     record_id: str | None = None
@@ -45,17 +47,12 @@ def validate_successor_publications(
     query_context,
     records: tuple,
     publication_index,
-    *,
-    link_record_type: str,
-    sole_effect_type: str,
-    source_contract_field: str,
-    target_contract_field: str,
 ) -> tuple[
     tuple[SuccessorPublicationWitness, ...], tuple[SuccessorPublicationIssue, ...]
 ]:
     """Prove common endpoint, cancellation and unique-link publication shape.
 
-    Feature wrappers supply fixed record/effect/field constants. This helper
+    Both historical relations share a single endpoint index. This reader
     owns no feature policy and leaves receipt/head/member validation to the
     generic publication-history owner.
     """
@@ -82,12 +79,17 @@ def validate_successor_publications(
     issues: list[SuccessorPublicationIssue] = []
     endpoint_cache: dict[str, tuple] = {}
     for link in records:
-        if link.record_type != link_record_type:
+        link_record_type = link.record_type
+        if link_record_type == "task.handed_off":
+            kind, sole_effect_type = "handoff", "task.handoff"
+        elif link_record_type == "task.revised":
+            kind, sole_effect_type = "revision", "task.revise"
+        else:
             continue
         safe_record_id = None
         payload = link.payload if isinstance(link.payload, Mapping) else {}
-        raw_source = payload.get(source_contract_field)
-        raw_target = payload.get(target_contract_field)
+        raw_source = payload.get("contract_id")
+        raw_target = payload.get("successor_id")
         source_id = (
             raw_source
             if isinstance(raw_source, str)
@@ -197,6 +199,7 @@ def validate_successor_publications(
                 raise ValueError("successor source cancellation is detached")
             witnesses.append(
                 SuccessorPublicationWitness(
+                    kind=kind,
                     source_contract_id=source_id,
                     target_contract_id=target_id,
                     source_declaration_id=source_declaration.id,
@@ -214,6 +217,7 @@ def validate_successor_publications(
         except (KeyError, TypeError, ValueError, RuntimeError, AttributeError):
             issues.append(
                 SuccessorPublicationIssue(
+                    code=f"{kind}_publication_unverified",
                     source_contract_id=source_id,
                     target_contract_id=target_id,
                     record_id=safe_record_id,

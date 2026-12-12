@@ -132,40 +132,55 @@ def method_contract(parent: Contract, action: WorkerAction) -> Contract:
     )
 
 
-def retry_contract(parent: Contract) -> Contract:
-    """Create a security-equivalent replacement Contract for one failed attempt."""
-    name = f"{parent.name or parent.id}.retry"
-    authority = tuple(
-        output for output in parent.outputs if output in parent.minting_authority
-    )
-    policy = (
-        dict(parent.sensitive_input_policy)
-        if parent.sensitive_input_policy is not None
-        else None
-    )
+def followup_contract(
+    parent: Contract,
+    *,
+    name: str,
+    origin: str,
+    parent_id: str | None,
+    inputs: tuple[str, ...],
+    activation: str,
+    budget: int,
+    labels: tuple[str, ...],
+    acceptance_policy: Mapping | None,
+) -> Contract:
+    """Inherit routing and disclosure, limiting minting to existing output slots."""
     return contract_from_fields(
         name=name,
         description=parent.description,
-        inputs=parent.inputs,
+        inputs=inputs,
         outputs=parent.outputs,
-        activation=parent.activation,
-        budget=parent.budget,
+        activation=activation,
+        budget=budget,
         tool_scope=parent.tool_scope,
-        labels=parent.labels,
+        labels=labels,
         worker_capabilities=parent.worker_capabilities,
         worker_pools=parent.worker_pools,
         delegation_capabilities=parent.delegation_capabilities,
         delegation_pools=parent.delegation_pools,
+        origin=origin,
+        parent_id=parent_id,
+        minting_authority=tuple(
+            output for output in parent.outputs if output in parent.minting_authority
+        ),
+        sensitive_input_policy=parent.sensitive_input_policy,
+        acceptance_policy=acceptance_policy,
+        context_asset_ids=parent.context_asset_ids,
+    )
+
+
+def retry_contract(parent: Contract) -> Contract:
+    """Create a security-equivalent replacement Contract for one failed attempt."""
+    return followup_contract(
+        parent,
+        name=f"{parent.name or parent.id}.retry",
         origin="retry",
         parent_id=parent.parent_id,
-        minting_authority=authority,
-        sensitive_input_policy=policy,
-        acceptance_policy=(
-            dict(parent.acceptance_policy)
-            if parent.acceptance_policy is not None
-            else None
-        ),
-        context_asset_ids=parent.context_asset_ids,
+        inputs=parent.inputs,
+        activation=parent.activation,
+        budget=parent.budget,
+        labels=parent.labels,
+        acceptance_policy=parent.acceptance_policy,
     )
 
 
@@ -177,42 +192,17 @@ def continuation_contract(
     budget: int,
 ) -> Contract:
     """Create an ordinary follow-up retaining its source evidence and scope."""
-    effective_budget = max(1, budget)
-    name = f"{parent.name or parent.id}.{method}.continue.{source_contract.id}"
-    authority = tuple(
-        output for output in parent.outputs if output in parent.minting_authority
-    )
-    policy = (
-        dict(parent.sensitive_input_policy)
-        if parent.sensitive_input_policy is not None
-        else None
-    )
-    is_tool = method == "tool"
-    source_observations = source_contract.outputs if is_tool else ()
-    inputs = tuple(dict.fromkeys((*parent.inputs, *source_observations)))
-    return contract_from_fields(
-        name=name,
-        description=parent.description,
-        inputs=inputs,
-        outputs=parent.outputs,
-        activation=" AND ".join(source_observations),
-        budget=effective_budget,
-        tool_scope=parent.tool_scope,
-        labels=parent.labels,
-        worker_capabilities=parent.worker_capabilities,
-        worker_pools=parent.worker_pools,
-        delegation_capabilities=parent.delegation_capabilities,
-        delegation_pools=parent.delegation_pools,
+    observations = source_contract.outputs if method == "tool" else ()
+    return followup_contract(
+        parent,
+        name=f"{parent.name or parent.id}.{method}.continue.{source_contract.id}",
         origin="continuation",
         parent_id=parent.id,
-        minting_authority=authority,
-        sensitive_input_policy=policy,
-        acceptance_policy=(
-            dict(parent.acceptance_policy)
-            if parent.acceptance_policy is not None
-            else None
-        ),
-        context_asset_ids=parent.context_asset_ids,
+        inputs=tuple(dict.fromkeys((*parent.inputs, *observations))),
+        activation=" AND ".join(observations),
+        budget=max(1, budget),
+        labels=parent.labels,
+        acceptance_policy=parent.acceptance_policy,
     )
 
 
@@ -239,24 +229,6 @@ def _append_method_label(labels: tuple[str, ...], action_type: str) -> list[str]
     if method_label not in merged:
         merged.append(method_label)
     return merged
-
-
-def method_context_content(
-    parent: Contract,
-    action: WorkerAction,
-    child: Contract,
-) -> str:
-    """Canonical JSON payload for `_method_ctx_*` activation assets."""
-    return json.dumps(
-        {
-            "method": action.type,
-            "parent_contract_id": parent.id,
-            "child_contract_id": child.id,
-            "payload": deep_thaw(action.payload),
-        },
-        sort_keys=True,
-        ensure_ascii=False,
-    )
 
 
 def method_payload(contract: Contract) -> dict:
