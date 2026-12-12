@@ -10,7 +10,6 @@ from aigineering.agent.prompt import contract_prompt
 from aigineering.core.candidate_publisher import publish_effects
 from aigineering.core.ids import hash_contract_v3
 from aigineering.core.signing import Ed25519Signer
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import MemoryTraceStore
 from aigineering.plugins import (
     PluginRequest,
@@ -173,7 +172,7 @@ def test_nested_invocation_parameters_are_canonical_and_affect_stage_identity():
     ]
 
 
-def test_staged_plan_atomic_group_commits_through_candidate_boundary():
+def test_staged_plan_atomic_group_commits_through_candidate_boundary(store):
     proposal = StagedPlanningPlugin().propose(
         PluginRequest(parent=_parent(), allowance=8)
     )
@@ -186,7 +185,6 @@ def test_staged_plan_atomic_group_commits_through_candidate_boundary():
         ("contract.publish", "contract.publish.protected"),
     )
     genesis = create_genesis_manifest("staged-plan", (actor,), "policy:test")
-    store = MemoryStore()
     parent_decision = publish_effects(
         store,
         MemoryTraceStore(),

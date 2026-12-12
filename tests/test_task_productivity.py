@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.ids import hash_contract_current
-from aigineering.core.store import MemoryStore
 from aigineering.core.task_productivity import project_task_productivity
 from aigineering.core.trace import create_entry
 from aigineering.plugins.task_semantics import continuation_contract, method_contract
@@ -56,8 +55,7 @@ def _trace_record(
     _record(store, "trace.recorded", {"trace": trace_entry_to_dict(entry)})
 
 
-def test_productivity_projects_root_descendants_and_usage_without_mutation():
-    store = MemoryStore()
+def test_productivity_projects_root_descendants_and_usage_without_mutation(store):
     root = build_control_plane_contract(
         name="research",
         outputs=("report",),
@@ -156,8 +154,7 @@ def test_productivity_projects_root_descendants_and_usage_without_mutation():
     assert {item["kind"] for item in result["usage_records"]} == {"llm", "tool"}
 
 
-def test_productivity_excludes_unrelated_contracts_and_handles_orphans():
-    store = MemoryStore()
+def test_productivity_excludes_unrelated_contracts_and_handles_orphans(store):
     root = build_control_plane_contract(name="root", outputs=("result",))
     unrelated = build_control_plane_contract(name="unrelated", outputs=("other",))
     store.add_contract(root)

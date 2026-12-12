@@ -8,7 +8,6 @@ from aigineering.core.ids import (
     hash_asset_content,
     hash_asset_definition,
 )
-from aigineering.core.store import MemoryStore
 from aigineering.core.verification import (
     batch_verify_definition,
     check_sensitive_input_policy,
@@ -54,9 +53,8 @@ def _make_broken_asset(name: str, content: str) -> Asset:
 
 
 class TestBatchVerifyDefinition:
-    def test_verify_content_hashes_under_definition(self):
+    def test_verify_content_hashes_under_definition(self, store):
         """batch_verify_definition returns results for every asset under a def_hash."""
-        store = MemoryStore()
         name = "report"
 
         a1 = _make_asset(name, "v1")
@@ -78,9 +76,8 @@ class TestBatchVerifyDefinition:
         for r in result["results"]:
             assert r["valid"] is True
 
-    def test_verify_all_pass(self):
+    def test_verify_all_pass(self, store):
         """When all content hashes are correct, pass_count == total_count."""
-        store = MemoryStore()
         name = "dataset"
 
         for i in range(1, 6):
@@ -93,9 +90,8 @@ class TestBatchVerifyDefinition:
         assert result["fail_count"] == 0
         assert all(r["valid"] for r in result["results"])
 
-    def test_verify_detects_mismatch(self):
+    def test_verify_detects_mismatch(self, store):
         """A tampered content_hash is flagged as invalid."""
-        store = MemoryStore()
         name = "tampered_report"
 
         good = _make_asset(name, "legit content")
@@ -115,9 +111,8 @@ class TestBatchVerifyDefinition:
             elif r["asset_id"] == bad.id:
                 assert r["valid"] is False
 
-    def test_empty_definition_returns_zero_counts(self):
+    def test_empty_definition_returns_zero_counts(self, store):
         """When no assets match the definition, counts are zero."""
-        store = MemoryStore()
         result = batch_verify_definition(store, "def:nonexistent")
         assert result["pass_count"] == 0
         assert result["fail_count"] == 0
@@ -139,8 +134,7 @@ class TestSensitiveInputPolicy:
             {"required_definition_hashes": [hash_asset_definition("other")]},
         ],
     )
-    def test_check_matches_disclosure_for_all_selected_inputs(self, policy):
-        store = MemoryStore()
+    def test_check_matches_disclosure_for_all_selected_inputs(self, policy, store):
         store.add_asset(
             _make_asset(
                 "data",
@@ -167,8 +161,7 @@ class TestSensitiveInputPolicy:
             "violations": list(rejected.value.reasons),
         }
 
-    def test_nonpromptable_input_cannot_supply_required_signer(self):
-        store = MemoryStore()
+    def test_nonpromptable_input_cannot_supply_required_signer(self, store):
         store.add_asset(_make_asset("data", "v1", promptable=False, signed_by="alice"))
         contract = Contract(
             id="task:hidden",
@@ -185,9 +178,8 @@ class TestSensitiveInputPolicy:
         assert check_sensitive_input_policy(contract, store)["compliant"]
         assert [a.content for a in compute_disclosure(contract, store)] == ["v2"]
 
-    def test_sensitive_input_missing_signer_denied(self):
+    def test_sensitive_input_missing_signer_denied(self, store):
         """Policy with required_signer that has not signed any asset → not compliant."""
-        store = MemoryStore()
         store.add_asset(
             _make_asset("input_data", "secret content", signed_by="other-signer")
         )
@@ -208,9 +200,8 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is False
         assert any("signed_by" in v for v in result["violations"])
 
-    def test_sensitive_input_hash_mismatch_denied(self):
+    def test_sensitive_input_hash_mismatch_denied(self, store):
         """Policy with required definition hash that has no assets → not compliant."""
-        store = MemoryStore()
         # No assets at all
         contract = Contract(
             id="task:test456",
@@ -227,9 +218,8 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is False
         assert any("not among disclosed inputs" in v for v in result["violations"])
 
-    def test_sensitive_input_all_ok_accepted(self):
+    def test_sensitive_input_all_ok_accepted(self, store):
         """Policy where all requirements are met → compliant."""
-        store = MemoryStore()
         def_hash = hash_asset_definition("trusted_input")
 
         source = _make_asset("source", "safe content", trust_tier="verified")
@@ -270,9 +260,8 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is True
         assert result["violations"] == []
 
-    def test_sensitive_input_no_policy_returns_compliant(self):
+    def test_sensitive_input_no_policy_returns_compliant(self, store):
         """When contract has no sensitive_input_policy, it's compliant by default."""
-        store = MemoryStore()
         contract = Contract(
             id="task:no_policy",
             name="plain_task",
@@ -283,9 +272,8 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is True
         assert result["violations"] == []
 
-    def test_sensitive_input_invalid_claim_type_flagged(self):
+    def test_sensitive_input_invalid_claim_type_flagged(self, store):
         """accepted_claim_types with an invalid type → violation."""
-        store = MemoryStore()
         contract = Contract(
             id="task:bad_type",
             name="sensitive_task",
@@ -301,9 +289,8 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is False
         assert any("banana" in v for v in result["violations"])
 
-    def test_sensitive_input_trust_tier_too_low(self):
+    def test_sensitive_input_trust_tier_too_low(self, store):
         """required_trust_tier not met by any asset → not compliant."""
-        store = MemoryStore()
         store.add_asset(_make_asset("low_trust", "data", trust_tier="low"))
 
         contract = Contract(
@@ -321,9 +308,8 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is False
         assert any("trust_tier" in v for v in result["violations"])
 
-    def test_sensitive_input_policy_via_explicit_policy_param(self):
+    def test_sensitive_input_policy_via_explicit_policy_param(self, store):
         """check_sensitive_input_policy accepts policy via explicit parameter."""
-        store = MemoryStore()
         contract = Contract(
             id="task:plain",
             name="plain",
@@ -340,9 +326,8 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is False
         assert any("no matching input assets" in v for v in result["violations"])
 
-    def test_sensitive_input_invalid_trust_tier_name_flagged(self):
+    def test_sensitive_input_invalid_trust_tier_name_flagged(self, store):
         """An unrecognized trust tier name → violation."""
-        store = MemoryStore()
         contract = Contract(
             id="task:bad_tier",
             name="sensitive_task",
@@ -357,11 +342,10 @@ class TestSensitiveInputPolicy:
         assert result["compliant"] is False
         assert any("Unknown trust tier" in v for v in result["violations"])
 
-    def test_sensitive_input_invalid_asset_tier_does_not_crash(self):
+    def test_sensitive_input_invalid_asset_tier_does_not_crash(self, store):
         """Asset with unrecognized trust_tier does not crash policy check."""
         from aigineering.core.ids import hash_asset_definition
 
-        store = MemoryStore()
         store.add_asset(_make_asset("bad_asset", "content", trust_tier="banana_tier"))
         def_hash = hash_asset_definition("bad_asset")
 
@@ -387,9 +371,8 @@ class TestSensitiveInputPolicy:
 
 
 class TestVerifyReplacementClaims:
-    def test_verify_claims_all_valid(self):
+    def test_verify_claims_all_valid(self, store):
         """All claims valid when source and replacement assets exist and match."""
-        store = MemoryStore()
         name = "shared_def"
         def_hash = hash_asset_definition(name)
 
@@ -411,9 +394,8 @@ class TestVerifyReplacementClaims:
         assert result["fail_count"] == 0
         assert result["results"][0]["valid"] is True
 
-    def test_verify_claims_detects_missing_source(self):
+    def test_verify_claims_detects_missing_source(self, store):
         """Claim with missing source asset → fail."""
-        store = MemoryStore()
         name = "shared_def"
         def_hash = hash_asset_definition(name)
 
@@ -433,9 +415,8 @@ class TestVerifyReplacementClaims:
         assert result["fail_count"] == 1
         assert "not found" in result["results"][0]["issues"][0]
 
-    def test_verify_claims_detects_def_mismatch(self):
+    def test_verify_claims_detects_def_mismatch(self, store):
         """Claim with definition_hash that doesn't match assets → fail."""
-        store = MemoryStore()
         name = "shared_def"
         wrong_name = "other_def"
 

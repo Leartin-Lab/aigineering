@@ -1177,10 +1177,7 @@ def test_actual_declaration_reader_selects_many_distinct_parent_relations(
     store.close()
 
 
-def test_memory_store_implements_same_optional_projection_reader():
-    from aigineering.core.store import MemoryStore
-
-    store = MemoryStore()
+def test_store_implements_optional_projection_reader(store):
     runtime = candidate_runtime(store)
     contract = build_control_plane_contract(
         name="memory-narrow", inputs=(), outputs=(), activation="", budget=1
@@ -1202,12 +1199,10 @@ def test_memory_store_implements_same_optional_projection_reader():
     assert selected.runtime_records == ()
 
 
-def test_memory_reader_ignores_malformed_unrelated_allowance_shape():
+def test_reader_ignores_malformed_unrelated_allowance_shape(monkeypatch, store):
     from aigineering.core.projection_context import load_effect_projection_context
-    from aigineering.core.store import MemoryStore
     from aigineering.protocol.candidate import candidate_received_record
 
-    store = MemoryStore()
     runtime = candidate_runtime(store)
     parent = runtime.accept_contract(
         build_control_plane_contract(
@@ -1221,10 +1216,18 @@ def test_memory_reader_ignores_malformed_unrelated_allowance_shape():
     malformed = create_runtime_record(
         "allowance.granted", {"contract_id": {"not": "a source ID"}}
     )
-    store._runtime_records[malformed.id] = (
-        store.get_runtime_revision() + 1,
-        malformed,
-    )
+    # Supply the malformed row at the historical read boundary. Store ingress
+    # rejects raw allowance facts, even in an in-memory database.
+    scan = store.scan_runtime_records
+    revision = store.get_runtime_revision() + 1
+
+    def with_unrelated_record(*, after_revision=0, record_type=None):
+        records = list(scan(after_revision=after_revision, record_type=record_type))
+        if after_revision < revision and record_type in (None, malformed.record_type):
+            records.append((revision, malformed))
+        return records
+
+    monkeypatch.setattr(store, "scan_runtime_records", with_unrelated_record)
     child = Contract(id="", parent_id=parent.id, name="memory-child", budget=1)
     child = replace(child, id=contract_identity_v3(child))
     candidate = create_candidate_proposal(

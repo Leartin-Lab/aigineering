@@ -14,21 +14,12 @@ from aigineering.core.session import (
     build_runtime_record_reference_context,
     runtime_record_contract_references,
 )
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.runtime_record import (
     RuntimeRecord,
     create_runtime_record,
 )
 from aigineering.protocol.types import Contract
 from aigineering.core.trace import create_entry, trace_record_from_entry
-
-
-@pytest.fixture(params=["memory", "sqlite"])
-def store(request):
-    result = MemoryStore() if request.param == "memory" else SQLiteStore(":memory:")
-    yield result
-    if isinstance(result, SQLiteStore):
-        result.close()
 
 
 def test_runtime_record_payload_is_deeply_immutable():

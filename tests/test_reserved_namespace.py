@@ -7,7 +7,6 @@ from aigineering.core.ids import hash_asset_content
 from aigineering.core.provenance import sign_asset
 from conftest import candidate_runtime
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.types import Asset
 
 
@@ -61,12 +60,8 @@ def test_runtime_generated_capability_and_control_namespaces_are_reserved():
     } <= RESERVED_PREFIXES
 
 
-@pytest.mark.parametrize(
-    "store_factory", [MemoryStore, lambda: SQLiteStore(":memory:")]
-)
-def test_public_store_write_rejects_protected_assets(store_factory):
+def test_public_store_write_rejects_protected_assets(store):
     """The public persistence API cannot bypass the protected namespace gate."""
-    store = store_factory()
     asset = sign_asset(
         Asset(
             id=hash_asset_content("_sys_test", "blocked"),

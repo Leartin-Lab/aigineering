@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import pytest
 
+from aigineering.core.sqlite_store import SQLiteStore
+
 from aigineering.core.fact_reducer import FactReducer
 from aigineering.core.lifecycle_facts import create_terminal_record
 from aigineering.core.provenance import sign_asset
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.types import Asset, Contract
 
 
 @pytest.mark.parametrize("batch_size", [2, 8])
-def test_activation_reads_assets_once_per_nonempty_batch(batch_size, monkeypatch):
-    store = MemoryStore()
+def test_activation_reads_assets_once_per_nonempty_batch(
+    batch_size, monkeypatch, store
+):
     store.add_asset(
         sign_asset(
             Asset(id="committed", name="committed", content="value"),
@@ -57,22 +59,23 @@ def test_activation_batch_order_does_not_change_available_names():
     snapshots = []
 
     for batch in (assets, tuple(reversed(assets))):
-        store = MemoryStore()
-        store.add_contract(contract)
-        snapshots.append(
-            [
-                (event.type, event.contract_id, event.asset_name)
-                for event in FactReducer(store).on_assets_created(batch)
-            ]
-        )
+        with SQLiteStore(":memory:") as store:
+            store.add_contract(contract)
+            snapshots.append(
+                [
+                    (event.type, event.contract_id, event.asset_name)
+                    for event in FactReducer(store).on_assets_created(batch)
+                ]
+            )
 
     assert snapshots[0] == [("activation_active", "both", "left")]
     assert snapshots[1] == [("activation_active", "both", "right")]
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_invalid_pending_output_name_still_activates_but_does_not_complete(reverse):
-    store = MemoryStore()
+def test_invalid_pending_output_name_still_activates_but_does_not_complete(
+    reverse, store
+):
     contract = Contract(
         id="mixed-output",
         name="mixed-output",
@@ -105,8 +108,7 @@ def test_invalid_pending_output_name_still_activates_but_does_not_complete(rever
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_same_name_valid_pending_output_is_not_hidden_by_observation(reverse):
-    store = MemoryStore()
+def test_same_name_valid_pending_output_is_not_hidden_by_observation(reverse, store):
     contract = Contract(id="same-name", outputs=("result",))
     store.add_contract(contract)
     business = Asset(
@@ -130,8 +132,7 @@ def test_same_name_valid_pending_output_is_not_hidden_by_observation(reverse):
     }
 
 
-def test_empty_batch_does_not_read_assets():
-    store = MemoryStore()
+def test_empty_batch_does_not_read_assets(store):
     reads = 0
     original_get_all_assets = store.get_all_assets
 
@@ -146,34 +147,32 @@ def test_empty_batch_does_not_read_assets():
     assert reads == 0
 
 
-def test_activation_parenthesis_and_malformed_error_stay_lazy():
-    store = MemoryStore()
+def test_activation_parenthesis_and_malformed_error_stay_lazy(store):
     store.add_contract(Contract(id="parenthesized", activation="(alpha)"))
     reducer = FactReducer(store)
     assert (
         reducer.on_assets_created((Asset(id="a", name="(alpha)", content="v"),)) == []
     )
 
-    malformed = MemoryStore()
-    malformed.add_contract(Contract(id="malformed", activation="broken AND"))
-    malformed_reducer = FactReducer(malformed)
-    assert malformed_reducer.on_assets_created(()) == []
-    assert (
-        malformed_reducer.on_assets_created(
-            (Asset(id="b", name="unrelated", content="v"),)
+    with SQLiteStore(":memory:") as malformed:
+        malformed.add_contract(Contract(id="malformed", activation="broken AND"))
+        malformed_reducer = FactReducer(malformed)
+        assert malformed_reducer.on_assets_created(()) == []
+        assert (
+            malformed_reducer.on_assets_created(
+                (Asset(id="b", name="unrelated", content="v"),)
+            )
+            == []
         )
-        == []
-    )
-    assert (
-        malformed_reducer.on_assets_created(
-            (Asset(id="c", name="broken", content="v"),)
+        assert (
+            malformed_reducer.on_assets_created(
+                (Asset(id="c", name="broken", content="v"),)
+            )
+            == []
         )
-        == []
-    )
 
 
-def test_terminal_contract_keeps_activation_trace_and_skips_output():
-    store = MemoryStore()
+def test_terminal_contract_keeps_activation_trace_and_skips_output(store):
     contract = Contract(
         id="closed",
         activation="terminal_asset",

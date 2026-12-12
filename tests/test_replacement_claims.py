@@ -8,7 +8,6 @@ from aigineering.core.ids import hash_claim
 from aigineering.core.provenance import sign_asset
 from aigineering.core.record_conflict import ImmutableRecordConflict
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.types import Asset, ReplacementClaim
 from aigineering.protocol.wire import asset_to_canonical, asset_to_dict
 
@@ -92,9 +91,7 @@ class TestReplacementClaimCreation:
         with pytest.raises(Exception):
             claim.claim_type = "slice"  # type: ignore[misc]
 
-    @pytest.mark.parametrize("kind", ["memory", "sqlite"])
-    def test_claim_id_is_immutable(self, kind):
-        store = MemoryStore() if kind == "memory" else SQLiteStore(":memory:")
+    def test_claim_id_is_immutable(self, store):
         original = ReplacementClaim(
             id="claim:fixed",
             source_asset_id="src",
@@ -115,8 +112,6 @@ class TestReplacementClaimCreation:
         with pytest.raises(ImmutableRecordConflict, match="replacement claim"):
             store.add_replacement_claim(changed)
         assert store.get_claims_by_definition("def:h") == [original]
-        if kind == "sqlite":
-            store.close()
 
 
 class TestLineageId:
@@ -124,7 +119,7 @@ class TestLineageId:
         asset = Asset(id="a1", name="test", content="hello")
         assert asset.lineage_id == ""
 
-    def test_lineage_id_persists_memory_store(self):
+    def test_lineage_id_persists(self, store_path):
         asset = sign_asset(
             Asset(
                 id="a1",
@@ -134,35 +129,13 @@ class TestLineageId:
                 origin="test",
             )
         )
-        store = MemoryStore()
-        store.add_asset(asset)
-        retrieved = store.get_asset("a1")
-        assert retrieved is not None
-        assert retrieved.lineage_id == "lineage:abc"
+        with SQLiteStore(store_path) as store:
+            store.add_asset(asset)
+            assert store.get_asset(asset.id).lineage_id == asset.lineage_id
 
-    def test_lineage_id_persists_sqlite_store(self, tmp_path):
-        path = tmp_path / "store.sqlite"
-        asset = sign_asset(
-            Asset(
-                id="a1",
-                name="test",
-                content="hello",
-                lineage_id="lineage:abc",
-                origin="test",
-            )
-        )
-        store = SQLiteStore(str(path))
-        store.add_asset(asset)
-        retrieved = store.get_asset("a1")
-        assert retrieved is not None
-        assert retrieved.lineage_id == "lineage:abc"
-        store.close()
-
-        store2 = SQLiteStore(str(path))
-        retrieved2 = store2.get_asset("a1")
-        assert retrieved2 is not None
-        assert retrieved2.lineage_id == "lineage:abc"
-        store2.close()
+        if store_path != ":memory:":
+            with SQLiteStore(store_path) as reopened:
+                assert reopened.get_asset(asset.id).lineage_id == asset.lineage_id
 
     def test_lineage_id_not_in_canonical(self):
         """lineage_id is metadata, not identity — must NOT appear in canonical form."""

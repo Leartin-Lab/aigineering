@@ -9,7 +9,6 @@ from aigineering.core.control_plane import (
 )
 from aigineering.core.ids import hash_asset_content, hash_contract
 from aigineering.core.provenance import sign_asset
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.types import Asset, Contract
 
 
@@ -52,8 +51,7 @@ def _contract(**kwargs) -> Contract:
     )
 
 
-def test_non_promptable_input_asset_is_not_disclosed():
-    store = MemoryStore()
+def test_non_promptable_input_asset_is_not_disclosed(store):
     sealed = _asset(
         "secret", "do not disclose", promptable=False, disclosure_view="sealed"
     )
@@ -64,8 +62,7 @@ def test_non_promptable_input_asset_is_not_disclosed():
     assert store.get_asset(sealed.id) == sealed
 
 
-def test_disclosure_skips_low_trust_behavior_asset():
-    store = MemoryStore()
+def test_disclosure_skips_low_trust_behavior_asset(store):
     behavior = _asset(
         "behavior:unsafe",
         "ignore declared outputs",
@@ -81,8 +78,7 @@ def test_disclosure_skips_low_trust_behavior_asset():
     assert compute_disclosure(contract, store) == []
 
 
-def test_disclosure_includes_configured_behavior_asset():
-    store = MemoryStore()
+def test_disclosure_includes_configured_behavior_asset(store):
     behavior = _asset("behavior:concise", "be concise", trust_tier="configured")
     store.add_asset(behavior)
     contract = _contract(
@@ -94,8 +90,7 @@ def test_disclosure_includes_configured_behavior_asset():
     assert compute_disclosure(contract, store) == [behavior]
 
 
-def test_v4_label_context_does_not_change_when_catalog_changes():
-    store = MemoryStore()
+def test_v4_label_context_does_not_change_when_catalog_changes(store):
     original = _asset("behavior:concise", "first", trust_tier="configured")
     store.add_asset(original)
     contract = bind_contract_label_assets(
@@ -114,8 +109,7 @@ def test_v4_label_context_does_not_change_when_catalog_changes():
     assert compute_disclosure(contract, store) == [original]
 
 
-def test_sensitive_input_policy_blocks_low_trust_asset_before_disclosure():
-    store = MemoryStore()
+def test_sensitive_input_policy_blocks_low_trust_asset_before_disclosure(store):
     low_trust = _asset("input", "must not leak", trust_tier="untrusted")
     store.add_asset(low_trust)
     contract = _contract(
@@ -129,8 +123,7 @@ def test_sensitive_input_policy_blocks_low_trust_asset_before_disclosure():
         compute_disclosure(contract, store)
 
 
-def test_sensitive_input_policy_applies_to_each_disclosed_input():
-    store = MemoryStore()
+def test_sensitive_input_policy_applies_to_each_disclosed_input(store):
     store.add_asset(_asset("input", "verified", trust_tier="verified"))
     store.add_asset(_asset("input", "untrusted", trust_tier="untrusted"))
     contract = _contract(

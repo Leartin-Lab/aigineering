@@ -15,7 +15,6 @@ from aigineering.core.capability_descriptors import (
     verify_descriptor,
 )
 from aigineering.core.provenance import verify_asset_seal
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.types import Asset
 
 
@@ -24,10 +23,9 @@ from aigineering.protocol.types import Asset
 # ---------------------------------------------------------------------------
 
 
-def test_tool_descriptor_registration_and_query():
-    """A tool descriptor can be stored in a MemoryStore and queried back with
+def test_tool_descriptor_registration_and_query(store):
+    """A tool descriptor can be stored in a SQLiteStore and queried back with
     all expected metadata fields intact."""
-    store = MemoryStore()
 
     descriptor = create_tool_descriptor(
         name="web_search",
@@ -227,7 +225,7 @@ def test_default_capability_descriptors_pass_g10_gate():
 # ---------------------------------------------------------------------------
 
 
-def test_descriptor_disclosure_metadata_only():
+def test_descriptor_disclosure_metadata_only(store):
     """Capability descriptor content is disclosure-safe metadata — no hidden
     configuration is embedded in the asset content."""
     # Create one descriptor of each kind with "sensitive-looking" source URIs
@@ -287,7 +285,6 @@ def test_descriptor_disclosure_metadata_only():
                 assert not val.startswith("Basic "), f"Auth token leaked in {desc.name}"
 
     # Verify the store round-trip does not add hidden fields
-    store = MemoryStore()
     store._add_system_asset(t)
     rel = store.get_asset(t.id)
     assert rel is not None
@@ -301,7 +298,7 @@ def test_descriptor_disclosure_metadata_only():
 # ---------------------------------------------------------------------------
 
 
-def test_descriptors_carry_provenance():
+def test_descriptors_carry_provenance(store):
     """Every capability descriptor carries full provenance metadata:
     origin, trust_tier, minted_by, source_uri, signed_by, signature
     — and the signature verifies."""
@@ -362,7 +359,6 @@ def test_descriptors_carry_provenance():
     assert verify_asset_seal(tampered) is False
 
     # Provenance is preserved through store round-trip
-    store = MemoryStore()
     for desc in descriptors:
         store._add_system_asset(desc)
 

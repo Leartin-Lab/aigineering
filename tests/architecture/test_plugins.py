@@ -17,7 +17,6 @@ from aigineering.core.ids import (
     hash_contract_v3,
 )
 from aigineering.core.signing import Ed25519Signer
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import MemoryTraceStore
 from aigineering.plugins.task_semantics import method_contract, method_payload
 from aigineering.plugins import (
@@ -105,7 +104,7 @@ def test_planning_plugin_proposes_contained_tasks_without_store_access():
     assert proposal.rejections == ()
 
 
-def test_planning_plugin_fanout_commits_through_candidate_publisher():
+def test_planning_plugin_fanout_commits_through_candidate_publisher(store):
     plugin = PlanningExpansionPlugin()
     proposal = plugin.propose(
         PluginRequest(
@@ -124,7 +123,6 @@ def test_planning_plugin_fanout_commits_through_candidate_publisher():
         ("contract.publish",),
     )
     genesis = create_genesis_manifest("plugin-test", (actor,), "policy:plugin-test")
-    store = MemoryStore()
     trace = MemoryTraceStore()
     parent_decision = publish_effects(
         store,

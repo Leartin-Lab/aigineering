@@ -17,8 +17,6 @@ from aigineering.core.domain import initialize_genesis
 from aigineering.core.ids import hash_contract_v3
 from aigineering.core.signing import Ed25519Signer, Signer, Verifier
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
-from aigineering.core.trace import MemoryTraceStore
 from aigineering.core.worker_routing import WorkerRegistration
 from aigineering.protocol.candidate import (
     ActorKey,
@@ -193,8 +191,7 @@ def test_worker_registration_candidate_updates_rebuildable_routing_view(store):
     )
     initialize_genesis(store, genesis)
 
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
-    decision = CandidateCommitter(store, trace).commit(
+    decision = CandidateCommitter(store, store).commit(
         candidate, genesis, verifier_factory=_verifier_factory
     )
 
@@ -270,9 +267,8 @@ def test_multi_effect_candidate_commits_actor_and_worker_registration_atomically
         ],
         signer=root_signer,
     )
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
 
-    decision = CandidateCommitter(store, trace).commit(candidate, genesis)
+    decision = CandidateCommitter(store, store).commit(candidate, genesis)
 
     assert decision.accepted is True
     assert load_authorized_actor_keys(store) == (worker_key,)
@@ -323,9 +319,8 @@ def test_invalid_effect_rejects_entire_candidate_batch(store):
         ],
         signer=root_signer,
     )
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
 
-    decision = CandidateCommitter(store, trace).commit(candidate, genesis)
+    decision = CandidateCommitter(store, store).commit(candidate, genesis)
 
     assert decision.accepted is False
     assert load_authorized_actor_keys(store) == ()
@@ -392,13 +387,12 @@ def _authorize_worker(store, *, worker_capabilities=("asset.publish",)):
         effects=[actor_authorization_effect(worker_key)],
         signer=root_signer,
     )
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
-    assert CandidateCommitter(store, trace).commit(authorization, genesis).accepted
-    return genesis, root_signer, worker_signer, worker_key, trace
+    assert CandidateCommitter(store, store).commit(authorization, genesis).accepted
+    return genesis, root_signer, worker_signer, worker_key
 
 
 def test_authorized_actor_key_can_publish_its_own_candidate(store):
-    genesis, _, worker_signer, worker_key, trace = _authorize_worker(store)
+    genesis, _, worker_signer, worker_key = _authorize_worker(store)
 
     proposal = create_candidate_proposal(
         domain_id=genesis.id,
@@ -412,7 +406,7 @@ def test_authorized_actor_key_can_publish_its_own_candidate(store):
         ],
         signer=worker_signer,
     )
-    decision = CandidateCommitter(store, trace).commit(proposal, genesis)
+    decision = CandidateCommitter(store, store).commit(proposal, genesis)
 
     assert decision.accepted is True
     assert (
@@ -421,7 +415,7 @@ def test_authorized_actor_key_can_publish_its_own_candidate(store):
 
 
 def test_revoked_actor_key_cannot_publish_another_candidate(store):
-    genesis, root_signer, worker_signer, worker_key, trace = _authorize_worker(store)
+    genesis, root_signer, worker_signer, worker_key = _authorize_worker(store)
     revocation = create_candidate_proposal(
         domain_id=genesis.id,
         actor_id="human:owner",
@@ -433,7 +427,7 @@ def test_revoked_actor_key_cannot_publish_another_candidate(store):
         ],
         signer=root_signer,
     )
-    assert CandidateCommitter(store, trace).commit(revocation, genesis).accepted
+    assert CandidateCommitter(store, store).commit(revocation, genesis).accepted
     stale = create_candidate_proposal(
         domain_id=genesis.id,
         actor_id=worker_key.actor_id,
@@ -447,7 +441,7 @@ def test_revoked_actor_key_cannot_publish_another_candidate(store):
         signer=worker_signer,
     )
 
-    decision = CandidateCommitter(store, trace).commit(stale, genesis)
+    decision = CandidateCommitter(store, store).commit(stale, genesis)
 
     assert decision.accepted is False
     assert not store.get_assets_by_name("late_result")
@@ -460,7 +454,7 @@ def test_revoked_actor_key_cannot_publish_another_candidate(store):
 
 
 def test_actor_rotation_atomically_replaces_key_without_capability_escalation(store):
-    genesis, _, old_signer, old_key, trace = _authorize_worker(
+    genesis, _, old_signer, old_key = _authorize_worker(
         store, worker_capabilities=("actor.rotate", "asset.publish")
     )
     new_signer = Ed25519Signer()
@@ -479,7 +473,7 @@ def test_actor_rotation_atomically_replaces_key_without_capability_escalation(st
         signer=old_signer,
     )
 
-    assert CandidateCommitter(store, trace).commit(rotation, genesis).accepted
+    assert CandidateCommitter(store, store).commit(rotation, genesis).accepted
     replacement = create_candidate_proposal(
         domain_id=genesis.id,
         actor_id=new_key.actor_id,
@@ -492,7 +486,7 @@ def test_actor_rotation_atomically_replaces_key_without_capability_escalation(st
         ],
         signer=new_signer,
     )
-    assert CandidateCommitter(store, trace).commit(replacement, genesis).accepted
+    assert CandidateCommitter(store, store).commit(replacement, genesis).accepted
     assert store.get_assets_by_name("rotated_result")
 
     stale = create_candidate_proposal(
@@ -502,11 +496,11 @@ def test_actor_rotation_atomically_replaces_key_without_capability_escalation(st
         effects=list(replacement.effects),
         signer=old_signer,
     )
-    assert not CandidateCommitter(store, trace).commit(stale, genesis).accepted
+    assert not CandidateCommitter(store, store).commit(stale, genesis).accepted
 
 
 def test_actor_rotation_rejects_capability_escalation_atomically(store):
-    genesis, _, old_signer, old_key, trace = _authorize_worker(
+    genesis, _, old_signer, old_key = _authorize_worker(
         store, worker_capabilities=("actor.rotate", "asset.publish")
     )
     new_signer = Ed25519Signer()
@@ -525,7 +519,7 @@ def test_actor_rotation_rejects_capability_escalation_atomically(store):
         signer=old_signer,
     )
 
-    decision = CandidateCommitter(store, trace).commit(rotation, genesis)
+    decision = CandidateCommitter(store, store).commit(rotation, genesis)
 
     assert decision.accepted is False
     assert not any(
@@ -538,7 +532,7 @@ def test_sqlite_actor_rotation_rolls_back_both_key_facts_on_mid_commit_failure(
     tmp_path, monkeypatch
 ):
     store = SQLiteStore(str(tmp_path / "rotation-crash.db"))
-    genesis, _, old_signer, old_key, _ = _authorize_worker(
+    genesis, _, old_signer, old_key = _authorize_worker(
         store, worker_capabilities=("actor.rotate", "asset.publish")
     )
     new_signer = Ed25519Signer()
@@ -576,7 +570,7 @@ def test_sqlite_actor_rotation_rolls_back_both_key_facts_on_mid_commit_failure(
 def test_sqlite_revocation_race_fences_late_actor_candidate(tmp_path):
     path = str(tmp_path / "revocation-race.db")
     setup = SQLiteStore(path)
-    genesis, root_signer, worker_signer, worker_key, _ = _authorize_worker(setup)
+    genesis, root_signer, worker_signer, worker_key = _authorize_worker(setup)
     setup.close()
     worker_candidate = create_candidate_proposal(
         domain_id=genesis.id,
@@ -658,8 +652,7 @@ def test_actor_identity_cannot_be_rebound_to_another_public_key(store):
         "policy:delegation",
     )
     initialize_genesis(store, genesis)
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
-    committer = CandidateCommitter(store, trace)
+    committer = CandidateCommitter(store, store)
 
     for signer in (Ed25519Signer(), Ed25519Signer()):
         key = ActorKey(
@@ -704,9 +697,8 @@ def test_asset_relation_candidate_materializes_authenticated_claim(store):
             },
         ),
     )
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
 
-    decision = CandidateCommitter(store, trace).commit(
+    decision = CandidateCommitter(store, store).commit(
         candidate, genesis, verifier_factory=_verifier_factory
     )
 
@@ -738,18 +730,9 @@ def test_asset_relation_requires_dedicated_actor_capability():
     assert "asset.relate" in str(decision.runtime_records[1].payload["reason"])
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-def store(request):
-    value = MemoryStore() if request.param == "memory" else SQLiteStore(":memory:")
-    yield value
-    if isinstance(value, SQLiteStore):
-        value.close()
-
-
 def test_committer_is_conformant_and_idempotent(store):
     genesis, candidate = _proposal()
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
-    committer = CandidateCommitter(store, trace)
+    committer = CandidateCommitter(store, store)
 
     first = committer.commit(candidate, genesis, verifier_factory=_verifier_factory)
     revision = store.get_runtime_revision()
@@ -803,9 +786,8 @@ def test_invalid_effects_are_visible_rejections(capabilities, effect, reason):
 def test_authentication_failure_is_persisted_but_never_committed(store):
     genesis, candidate = _proposal()
     forged = replace(candidate, signature="forged")
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
 
-    decision = CandidateCommitter(store, trace).commit(
+    decision = CandidateCommitter(store, store).commit(
         forged, genesis, verifier_factory=_verifier_factory
     )
 
@@ -821,9 +803,8 @@ def test_authentication_failure_is_persisted_but_never_committed(store):
 def test_committer_reconstructs_genesis_from_store(store):
     genesis, candidate = _proposal()
     initialize_genesis(store, genesis)
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
 
-    decision = CandidateCommitter(store, trace).commit(
+    decision = CandidateCommitter(store, store).commit(
         candidate, verifier_factory=_verifier_factory
     )
 
@@ -833,8 +814,7 @@ def test_committer_reconstructs_genesis_from_store(store):
 
 def test_asset_effect_commits_fact_and_reduces_contract_completion(store):
     genesis, contract_candidate = _proposal()
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
-    committer = CandidateCommitter(store, trace)
+    committer = CandidateCommitter(store, store)
     committer.commit(contract_candidate, genesis, verifier_factory=_verifier_factory)
     signer = _Signer()
     asset_candidate = create_candidate_proposal(
@@ -990,9 +970,8 @@ def test_contract_and_activating_assets_commit_as_one_transaction_view(store):
         ],
         signer=signer,
     )
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
 
-    decision = CandidateCommitter(store, trace).commit(
+    decision = CandidateCommitter(store, store).commit(
         candidate, genesis, verifier_factory=_verifier_factory
     )
 
@@ -1021,9 +1000,8 @@ def test_one_candidate_can_publish_multiple_ordinary_tasks(store):
         ],
         signer=_Signer(),
     )
-    trace = store if isinstance(store, SQLiteStore) else MemoryTraceStore()
 
-    decision = CandidateCommitter(store, trace).commit(
+    decision = CandidateCommitter(store, store).commit(
         candidate, genesis, verifier_factory=_verifier_factory
     )
 

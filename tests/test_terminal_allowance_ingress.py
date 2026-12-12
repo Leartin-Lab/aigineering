@@ -13,7 +13,6 @@ from aigineering.core.candidate_publisher import CandidatePublisherRegistry
 from aigineering.core.ids import contract_identity_v3
 from aigineering.core.lifecycle_facts import create_terminal_record
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import create_entry
 from aigineering.protocol.effect_builders import (
     asset_proposal_effect,
@@ -147,16 +146,12 @@ def test_claimed_signed_worker_failure_extinguishes_remaining_allowance(
     store.close()
 
 
-@pytest.mark.parametrize("store_kind", ["sqlite", "memory"])
-def test_asset_free_internal_terminal_ingress_derives_and_returns_extinguishment(
-    store_kind, tmp_path
-):
+def test_asset_free_internal_terminal_ingress_derives_and_returns_extinguishment(store):
     # This directly exercises the trusted Store ingress seam; it is not an
     # operational identity or signed Candidate proof.
-    store = SQLiteStore(":memory:") if store_kind == "sqlite" else MemoryStore()
     setup = candidate_runtime(store)
     contract = setup.accept_contract(
-        Contract(id=f"task:asset-free-{store_kind}", outputs=("report",), budget=4)
+        Contract(id="task:asset-free", outputs=("report",), budget=4)
     )
     terminal = create_terminal_record(contract.id, "failed")
 
@@ -173,49 +168,39 @@ def test_asset_free_internal_terminal_ingress_derives_and_returns_extinguishment
     assert persisted[0].payload["amount"] == 4
     assert persisted[0].causal_parents == (terminal.id,)
     assert persisted[0] in derived
-    if isinstance(store, SQLiteStore):
-        before = store.runtime_materialization_digest()
-        _traces, replay_derived = store.commit_ingress_batch(
-            accepted_assets=[], trace_entries=[], runtime_records=(terminal,)
-        )
-        assert not replay_derived
-        assert store.runtime_materialization_digest() == before
-        assert store.rebuild_runtime_materializations(strict=True) == before
-    if isinstance(store, SQLiteStore):
-        store.close()
-
-
-@pytest.mark.parametrize("store_kind", ["sqlite", "memory"])
-def test_persisted_terminal_replay_does_not_mint_a_missing_historical_burn(
-    store_kind, tmp_path
-):
-    database = str(tmp_path / "historical-terminal.sqlite")
-    store = SQLiteStore(database) if store_kind == "sqlite" else MemoryStore()
-    setup = candidate_runtime(store)
-    contract = setup.accept_contract(
-        Contract(
-            id=f"task:historical-terminal-{store_kind}", outputs=("report",), budget=2
-        )
-    )
-    terminal = create_terminal_record(contract.id, "failed")
-    store.append_runtime_record(terminal)
-
-    _traces, derived = store.commit_ingress_batch(
+    before = store.runtime_materialization_digest()
+    _traces, replay_derived = store.commit_ingress_batch(
         accepted_assets=[], trace_entries=[], runtime_records=(terminal,)
     )
+    assert not replay_derived
+    assert store.runtime_materialization_digest() == before
+    assert store.rebuild_runtime_materializations(strict=True) == before
 
-    assert not _records(store, "allowance.extinguished")
-    assert not any(record.record_type == "allowance.extinguished" for record in derived)
-    if isinstance(store, SQLiteStore):
+
+def test_persisted_terminal_replay_does_not_mint_a_missing_historical_burn(store_path):
+    with SQLiteStore(store_path) as store:
+        setup = candidate_runtime(store)
+        contract = setup.accept_contract(
+            Contract(id="task:historical-terminal", outputs=("report",), budget=2)
+        )
+        terminal = create_terminal_record(contract.id, "failed")
+        store.append_runtime_record(terminal)
+
+        _traces, derived = store.commit_ingress_batch(
+            accepted_assets=[], trace_entries=[], runtime_records=(terminal,)
+        )
+
+        assert not _records(store, "allowance.extinguished")
+        assert not any(
+            record.record_type == "allowance.extinguished" for record in derived
+        )
         before = store.runtime_materialization_digest()
         assert store.rebuild_runtime_materializations(strict=True) == before
-        store.close()
-        reopened = SQLiteStore(database)
-        try:
+
+    if store_path != ":memory:":
+        with SQLiteStore(store_path) as reopened:
             assert reopened.rebuild_runtime_materializations(strict=True) == before
             assert not _records(reopened, "allowance.extinguished")
-        finally:
-            reopened.close()
 
 
 def test_signed_candidate_output_control_still_extinguishes_terminal_allowance():
@@ -244,9 +229,7 @@ def test_signed_candidate_output_control_still_extinguishes_terminal_allowance()
     store.close()
 
 
-@pytest.mark.parametrize("store_kind", ["sqlite", "memory"])
-def test_nonterminal_ingress_does_not_scan_allowance_history(store_kind, monkeypatch):
-    store = SQLiteStore(":memory:") if store_kind == "sqlite" else MemoryStore()
+def test_nonterminal_ingress_does_not_scan_allowance_history(store, monkeypatch):
 
     def unexpected_scan(*_args, **_kwargs):
         raise AssertionError("non-terminal ingress scanned allowance history")
@@ -257,8 +240,6 @@ def test_nonterminal_ingress_does_not_scan_allowance_history(store_kind, monkeyp
         trace_entries=[],
         runtime_records=(create_runtime_record("test.observed", {"ok": True}),),
     )
-    if isinstance(store, SQLiteStore):
-        store.close()
 
 
 def test_expired_claim_extinguishes_remaining_allowance(tmp_path, monkeypatch):

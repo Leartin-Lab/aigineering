@@ -36,9 +36,6 @@ from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.sqlite_store import SQLiteStore
 
 
-from aigineering.core.store import MemoryStore
-
-
 from aigineering.core.trace import MemoryTraceStore
 
 
@@ -55,9 +52,7 @@ def test_fact_reducer_cascades_completion_without_verifier_keepalive():
     assert "serves_pending_independent_acceptance" not in source
 
 
-@pytest.mark.parametrize("kind", ["memory", "sqlite"])
-def test_contract_terminal_is_single_assignment_and_exact_replay_is_idempotent(kind):
-    store = MemoryStore() if kind == "memory" else SQLiteStore(":memory:")
+def test_contract_terminal_is_single_assignment_and_exact_replay_is_idempotent(store):
     store.add_contract(Contract(id="task:one", name="one"))
     complete = create_runtime_record(
         "lifecycle.terminal", {"contract_id": "task:one", "terminal": "complete"}
@@ -70,9 +65,6 @@ def test_contract_terminal_is_single_assignment_and_exact_replay_is_idempotent(k
     assert store.append_runtime_record(complete) == revision
     with pytest.raises(ImmutableRecordConflict, match="contract terminal"):
         store.append_runtime_record(failed)
-
-    if isinstance(store, SQLiteStore):
-        store.close()
 
 
 def test_terminal_factory_preserves_optional_causal_fields():
@@ -116,9 +108,7 @@ def test_lifecycle_module_is_the_only_terminal_record_constructor():
     assert violations == []
 
 
-@pytest.mark.parametrize("kind", ["memory", "sqlite"])
-def test_non_terminal_insert_does_not_scan_terminal_history(kind, monkeypatch):
-    store = MemoryStore() if kind == "memory" else SQLiteStore(":memory:")
+def test_non_terminal_insert_does_not_scan_terminal_history(store, monkeypatch):
     original_scan = store.scan_runtime_records
 
     def guarded_scan(*, after_revision=0, record_type=None):
@@ -131,9 +121,6 @@ def test_non_terminal_insert_does_not_scan_terminal_history(kind, monkeypatch):
 
     assert store.append_runtime_record(record) == 1
     assert store.append_runtime_record(record) == 1
-
-    if isinstance(store, SQLiteStore):
-        store.close()
 
 
 def test_sqlite_terminal_uniqueness_arbitrates_competing_replicas(tmp_path):
@@ -207,9 +194,7 @@ def test_sqlite_terminal_atomically_releases_active_claim_and_rebuilds():
     store.close()
 
 
-@pytest.mark.parametrize("kind", ["memory", "sqlite"])
-def test_terminal_fact_cannot_precede_its_contract(kind):
-    store = MemoryStore() if kind == "memory" else SQLiteStore(":memory:")
+def test_terminal_fact_cannot_precede_its_contract(store):
     terminal = create_runtime_record(
         "lifecycle.terminal",
         {"contract_id": "task:missing", "terminal": "cancelled"},
@@ -218,12 +203,8 @@ def test_terminal_fact_cannot_precede_its_contract(kind):
     with pytest.raises(ValueError, match="unknown Contract"):
         store.append_runtime_record(terminal)
 
-    if isinstance(store, SQLiteStore):
-        store.close()
 
-
-def test_atomic_fact_batch_does_not_cancel_child_satisfied_by_same_batch():
-    store = MemoryStore()
+def test_atomic_fact_batch_does_not_cancel_child_satisfied_by_same_batch(store):
     parent = build_control_plane_contract(
         name="parent", outputs=("shared_result",), budget=2
     )
@@ -252,8 +233,7 @@ def test_atomic_fact_batch_does_not_cancel_child_satisfied_by_same_batch():
     assert ("child_cancelled", child.id) not in terminals
 
 
-def test_fact_reducer_does_not_repeat_a_recorded_terminal():
-    store = MemoryStore()
+def test_fact_reducer_does_not_repeat_a_recorded_terminal(store):
     contract = build_control_plane_contract(
         name="finished", outputs=("result",), budget=1
     )
@@ -277,8 +257,7 @@ def test_fact_reducer_does_not_repeat_a_recorded_terminal():
     assert not [event for event in events if event.contract_id == contract.id]
 
 
-def test_method_result_event_requires_declaring_contract_provenance():
-    store = MemoryStore()
+def test_method_result_event_requires_declaring_contract_provenance(store):
     result_name = "_plan_result_parent"
     plan_task = Contract(
         id="plan-task",

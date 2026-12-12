@@ -7,7 +7,6 @@ import pytest
 from conftest import candidate_runtime
 
 from aigineering.core.sqlite_store import CURRENT_SCHEMA_VERSION, SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import MemoryTraceStore
 from aigineering.core.verification import batch_verify_definition
 from aigineering.core.query_projection import StoreQueryProjection
@@ -592,8 +591,7 @@ def test_graph_materialization_rebuilds_strictly_and_reopens(tmp_path):
         reopened.close()
 
 
-def test_graph_assertion_materializes_same_compatibility_asset_in_memory() -> None:
-    store = MemoryStore()
+def test_graph_assertion_materializes_compatibility_asset_with_trace_export(store):
     runtime = candidate_runtime(store, MemoryTraceStore())
     content = create_content_object("portable")
     definition = _definition(

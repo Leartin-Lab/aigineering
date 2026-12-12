@@ -104,10 +104,9 @@ def test_worker_output_claim_and_attempt_belong_to_the_same_head(monkeypatch, tm
 
 
 def test_compound_replay_returns_original_closure_without_running_projectors(
-    monkeypatch, tmp_path
+    monkeypatch, store
 ):
     from aigineering.core.commitment import CandidateCommitter
-    from aigineering.core.store import MemoryStore
     from aigineering.protocol.candidate import create_candidate_proposal
     from aigineering.protocol.effect_builders import (
         asset_proposal_effect,
@@ -115,53 +114,46 @@ def test_compound_replay_returns_original_closure_without_running_projectors(
     )
     import aigineering.core.commitment as commitment
 
-    for store in (MemoryStore(), SQLiteStore(tmp_path / "replay-closure.sqlite")):
-        try:
-            setup = candidate_runtime(store)
-            task = build_control_plane_contract(
-                name="compound", outputs=("compound_result",), budget=2
-            )
-            candidate = create_candidate_proposal(
-                domain_id=setup.genesis.id,
-                actor_id=setup.actor_key.actor_id,
-                key_id=setup.actor_key.key_id,
-                signer=setup.signer,
-                effects=(
-                    contract_declaration_effect(task),
-                    asset_proposal_effect(
-                        Asset(
-                            id="fixture:compound",
-                            name="compound_result",
-                            content="Exact compound result.",
-                        )
-                    ),
-                ),
-                idempotency_key="compound-closure",
-            )
-            original = CandidateCommitter(store, store).commit(candidate, setup.genesis)
-            assert original.accepted, original
-            before = store.get_runtime_revision()
-            with monkeypatch.context() as patch:
-                patch.setattr(
-                    commitment,
-                    "_reduce_received_candidate",
-                    lambda *args, **kwargs: (_ for _ in ()).throw(
-                        AssertionError("replay ran projector")
-                    ),
+    setup = candidate_runtime(store)
+    task = build_control_plane_contract(
+        name="compound", outputs=("compound_result",), budget=2
+    )
+    candidate = create_candidate_proposal(
+        domain_id=setup.genesis.id,
+        actor_id=setup.actor_key.actor_id,
+        key_id=setup.actor_key.key_id,
+        signer=setup.signer,
+        effects=(
+            contract_declaration_effect(task),
+            asset_proposal_effect(
+                Asset(
+                    id="fixture:compound",
+                    name="compound_result",
+                    content="Exact compound result.",
                 )
-                replay = CandidateCommitter(store, store).commit(
-                    candidate, setup.genesis
-                )
-            assert replay.accepted
-            assert store.get_runtime_revision() == before
-            assert tuple(row.id for row in replay.runtime_records) == tuple(
-                row.id for row in original.runtime_records
-            )
-            assert replay.assets == original.assets
-            assert replay.contracts == original.contracts
-        finally:
-            if hasattr(store, "close"):
-                store.close()
+            ),
+        ),
+        idempotency_key="compound-closure",
+    )
+    original = CandidateCommitter(store, store).commit(candidate, setup.genesis)
+    assert original.accepted, original
+    before = store.get_runtime_revision()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            commitment,
+            "_reduce_received_candidate",
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                AssertionError("replay ran projector")
+            ),
+        )
+        replay = CandidateCommitter(store, store).commit(candidate, setup.genesis)
+    assert replay.accepted
+    assert store.get_runtime_revision() == before
+    assert tuple(row.id for row in replay.runtime_records) == tuple(
+        row.id for row in original.runtime_records
+    )
+    assert replay.assets == original.assets
+    assert replay.contracts == original.contracts
 
 
 def test_shared_store_candidates_serialize_one_decision_each(tmp_path):

@@ -8,7 +8,6 @@ from aigineering.core.activation import (
     validate_execution_activation,
 )
 from conftest import candidate_runtime
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import MemoryTraceStore
 from aigineering.protocol.types import Contract
 
@@ -55,8 +54,7 @@ def test_execution_activation_rejects_punctuation_as_operator(expression):
         validate_execution_activation(expression)
 
 
-def test_candidate_commitment_enforces_monotonic_activation():
-    store = MemoryStore()
+def test_candidate_commitment_enforces_monotonic_activation(store):
     trace = MemoryTraceStore()
     ingress = candidate_runtime(store, trace)
 

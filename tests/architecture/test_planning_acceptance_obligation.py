@@ -8,7 +8,6 @@ from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.fact_reducer import FactReducer
 from aigineering.core.ids import contract_identity_v3
 from aigineering.core.provenance import sign_asset
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import MemoryTraceStore
 from aigineering.plugins import (
     PluginRequest,
@@ -54,7 +53,7 @@ def test_plan_and_replan_compile_inherit_the_complete_acceptance_policy():
         }
 
 
-def test_compile_waits_for_ancestor_qualification_before_parent_can_cancel_it():
+def test_compile_waits_for_ancestor_qualification_before_parent_can_cancel_it(store):
     root = _parent()
     compile_contract = (
         StagedPlanningPlugin().stages(PluginRequest(parent=root, allowance=8)).compile
@@ -67,7 +66,6 @@ def test_compile_waits_for_ancestor_qualification_before_parent_can_cancel_it():
     )
     gate = replace(gate, parent_id=compile_contract.id)
     gate = replace(gate, id=contract_identity_v3(gate))
-    store = MemoryStore()
     for contract in (root, compile_contract, gate):
         store.add_contract(contract)
     report = sign_asset(

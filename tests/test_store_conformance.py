@@ -6,7 +6,6 @@ from aigineering.core.fact_reducer import FactReducer
 from aigineering.core.provenance import sign_asset
 from conftest import candidate_runtime
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import JsonLTraceStore, MemoryTraceStore, create_entry
 from aigineering.protocol.types import Asset, Contract
 from aigineering.protocol.wire import asset_to_dict, contract_to_dict
@@ -35,9 +34,8 @@ def _event_snapshot(events) -> list[tuple[str, str, str, dict[str, object]]]:
     ]
 
 
-def test_memory_and_sqlite_have_identical_fact_and_index_semantics():
-    memory = MemoryStore()
-    sqlite = SQLiteStore(":memory:")
+def test_memory_and_file_have_identical_fact_and_index_semantics(sqlite_pair):
+    memory, sqlite = sqlite_pair
     contract = Contract(
         id="c1",
         name="build-report",
@@ -65,12 +63,10 @@ def test_memory_and_sqlite_have_identical_fact_and_index_semantics():
             store.add_asset(asset)
 
     assert _canonical_store_snapshot(memory) == _canonical_store_snapshot(sqlite)
-    sqlite.close()
 
 
-def test_memory_and_sqlite_reducers_project_same_pending_fact():
-    memory = MemoryStore()
-    sqlite = SQLiteStore(":memory:")
+def test_memory_and_file_reducers_project_same_pending_fact(sqlite_pair):
+    memory, sqlite = sqlite_pair
     contract = Contract(id="c1", outputs=["report"])
     pending = sign_asset(
         Asset(
@@ -93,7 +89,6 @@ def test_memory_and_sqlite_reducers_project_same_pending_fact():
         "output_satisfied",
         "contract_complete",
     ]
-    sqlite.close()
 
 
 def test_memory_and_sqlite_trace_replay_semantics_match():
@@ -169,10 +164,9 @@ def test_sqlite_relation_target_index_is_created_when_reopening_existing_db(tmp_
         reopened.close()
 
 
-def test_ingress_appends_typed_facts_on_both_adapters():
-    memory = MemoryStore()
+def test_ingress_appends_typed_facts_on_both_sqlite_modes(sqlite_pair):
+    memory, sqlite = sqlite_pair
     memory_trace = MemoryTraceStore()
-    sqlite = SQLiteStore(":memory:")
     contract = Contract(id="c-runtime", outputs=["report"])
     asset = Asset(id="a-runtime", name="input", content="value", origin="human")
 
@@ -182,6 +176,7 @@ def test_ingress_appends_typed_facts_on_both_adapters():
     memory_runtime.accept_asset(asset)
     sqlite_runtime.accept_contract(contract)
     sqlite_runtime.accept_asset(asset)
+    assert memory_trace.get_all() == memory.get_all()
 
     for store in (memory, sqlite):
         record_types = [
@@ -190,4 +185,3 @@ def test_ingress_appends_typed_facts_on_both_adapters():
         assert record_types.count("contract.declared") == 1
         assert record_types.count("asset.committed") == 1
         assert record_types.count("trace.recorded") == 2
-    sqlite.close()

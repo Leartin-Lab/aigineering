@@ -8,13 +8,11 @@ from aigineering.core.provenance import sign_asset
 from conftest import candidate_runtime
 from aigineering.core.runtime_projection import RuntimeProjection
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.core.trace import MemoryTraceStore, create_entry
 from aigineering.protocol.types import Asset, Contract
 
 
-def test_contract_view_reports_fact_blockers_and_enables_monotonically():
-    store = MemoryStore()
+def test_contract_view_reports_fact_blockers_and_enables_monotonically(store):
     trace = MemoryTraceStore()
     contract = Contract(
         id="c1", activation="input_a AND input_b", outputs=["report"], budget=2
@@ -38,8 +36,7 @@ def test_contract_view_reports_fact_blockers_and_enables_monotonically():
     assert enabled.blockers == ()
 
 
-def test_declared_input_is_a_natural_blocker_without_activation_expression():
-    store = MemoryStore()
+def test_declared_input_is_a_natural_blocker_without_activation_expression(store):
     contract = Contract(id="task:input-blocker", inputs=("evidence",), budget=1)
     store.add_contract(contract)
 
@@ -51,8 +48,7 @@ def test_declared_input_is_a_natural_blocker_without_activation_expression():
     assert view.blockers == ("missing_asset:evidence",)
 
 
-def test_historical_invalid_activation_is_an_explicit_blocker():
-    store = MemoryStore()
+def test_historical_invalid_activation_is_an_explicit_blocker(store):
     contract = Contract(
         id="task:bad-activation", activation="input_a&input_b", budget=1
     )
@@ -65,10 +61,9 @@ def test_historical_invalid_activation_is_an_explicit_blocker():
     assert view.blockers == ("invalid_activation",)
 
 
-def test_projection_is_reconstructable_across_store_adapters():
-    memory = MemoryStore()
+def test_projection_is_reconstructable_across_sqlite_modes(sqlite_pair):
+    memory, sqlite = sqlite_pair
     memory_trace = MemoryTraceStore()
-    sqlite = SQLiteStore(":memory:")
     contract = Contract(id="c1", activation="input", outputs=["report"], budget=3)
     asset = sign_asset(
         Asset(id="input-a", name="input", content="ready", origin="human"),
@@ -84,11 +79,9 @@ def test_projection_is_reconstructable_across_store_adapters():
     memory_view = RuntimeProjection(memory, memory_trace).contract_view(contract)
     sqlite_view = RuntimeProjection(sqlite, sqlite).contract_view(contract)
     assert memory_view == sqlite_view
-    sqlite.close()
 
 
-def test_projection_snapshot_reuses_runtime_records_across_contract_views():
-    store = MemoryStore()
+def test_projection_snapshot_reuses_runtime_records_across_contract_views(store):
     contracts = (Contract(id="one", budget=1), Contract(id="two", budget=1))
     for contract in contracts:
         store.add_contract(contract)
@@ -150,8 +143,7 @@ def test_current_projection_reads_only_referenced_asset_names_and_reuses_fact_ro
         assert len(scans) == 1
 
 
-def test_trace_terminal_events_do_not_affect_projection():
-    store = MemoryStore()
+def test_trace_terminal_events_do_not_affect_projection(store):
     trace = MemoryTraceStore()
     contract = Contract(id="c1", budget=1)
     store.add_contract(contract)
@@ -165,8 +157,7 @@ def test_trace_terminal_events_do_not_affect_projection():
     assert view.blockers == ()
 
 
-def test_projection_as_of_uses_lifecycle_terminal_facts_not_trace():
-    store = MemoryStore()
+def test_projection_as_of_uses_lifecycle_terminal_facts_not_trace(store):
     trace = MemoryTraceStore()
     ingress = candidate_runtime(store, trace)
     contract = ingress.accept_contract(Contract(id="c1", budget=1))
@@ -188,8 +179,7 @@ def test_projection_as_of_uses_lifecycle_terminal_facts_not_trace():
     assert before_terminal.projection_hash != current.projection_hash
 
 
-def test_projection_as_of_revision_excludes_future_asset_fact():
-    store = MemoryStore()
+def test_projection_as_of_revision_excludes_future_asset_fact(store):
     trace = MemoryTraceStore()
     ingress = candidate_runtime(store, trace)
     contract = ingress.accept_contract(
@@ -210,8 +200,7 @@ def test_projection_as_of_revision_excludes_future_asset_fact():
     assert current.activation_satisfied is True
 
 
-def test_historical_projection_fails_closed_for_unrecorded_assets():
-    store = MemoryStore()
+def test_historical_projection_fails_closed_for_unrecorded_assets(store):
     trace = MemoryTraceStore()
     ingress = candidate_runtime(store, trace)
     contract = ingress.accept_contract(Contract(id="c-incomplete", budget=1))

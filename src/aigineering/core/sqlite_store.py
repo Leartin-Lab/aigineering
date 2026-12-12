@@ -1642,54 +1642,6 @@ class SQLiteStore:
 
     _row_to_runtime_record = staticmethod(runtime_record_from_row)
 
-    # ── Runtime Lifecycle ─────────────────────────────────────────────────
-
-    @_connection_scope
-    def upsert_runtime_lifecycle(
-        self, runtime_id: str, heartbeat_at: str, state: str
-    ) -> None:
-        """Insert or update a runtime lifecycle record."""
-        with self._conn:
-            self._conn.execute(
-                "INSERT INTO runtime_lifecycle (runtime_id, heartbeat_at, state, started_at) "
-                "VALUES (?, ?, ?, COALESCE((SELECT started_at FROM runtime_lifecycle "
-                "WHERE runtime_id = ?), ?)) "
-                "ON CONFLICT(runtime_id) DO UPDATE SET "
-                "heartbeat_at = excluded.heartbeat_at, state = excluded.state"
-                + (", stopped_at = ?" if state == "stopped" else ""),
-                (runtime_id, heartbeat_at, state, runtime_id, heartbeat_at)
-                + ((heartbeat_at,) if state == "stopped" else ()),
-            )
-
-    @_connection_scope
-    def get_runtime_lifecycle(self, runtime_id: str) -> dict | None:
-        """Return the lifecycle record for *runtime_id*, or None."""
-        row = self._conn.execute(
-            "SELECT runtime_id, heartbeat_at, state, started_at, stopped_at "
-            "FROM runtime_lifecycle WHERE runtime_id = ?",
-            (runtime_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        return dict(row)
-
-    @_connection_scope
-    def get_orphaned_runtimes(self, ttl_seconds: int) -> list[dict]:
-        """Return lifecycle records for active runtimes whose heartbeat
-        is older than *ttl_seconds* seconds from now."""
-        from datetime import datetime, timedelta, timezone
-
-        cutoff = (
-            datetime.now(timezone.utc) - timedelta(seconds=ttl_seconds)
-        ).isoformat()
-        rows = self._conn.execute(
-            "SELECT runtime_id, heartbeat_at, state, started_at, stopped_at "
-            "FROM runtime_lifecycle "
-            "WHERE state = 'active' AND heartbeat_at < ?",
-            (cutoff,),
-        ).fetchall()
-        return [dict(r) for r in rows]
-
     @property
     @_connection_scope
     def schema_version(self) -> int:

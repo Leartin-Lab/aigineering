@@ -8,7 +8,6 @@ import pytest
 
 from aigineering.core.capability_descriptors import create_provider_config_snapshot
 from aigineering.core.provenance import verify_asset_seal
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.types import Asset
 
 
@@ -265,9 +264,8 @@ def test_snapshot_is_immutable():
 # ---------------------------------------------------------------------------
 
 
-def test_snapshot_store_round_trip():
-    """A provider config snapshot survives a MemoryStore round-trip intact."""
-    store = MemoryStore()
+def test_snapshot_store_round_trip(store):
+    """A provider config snapshot survives a SQLiteStore round-trip intact."""
 
     snapshot = create_provider_config_snapshot(
         provider_name="vllm_local",

@@ -174,6 +174,25 @@ def rmtree_retrying_permissions(path: str | Path, retries: int = 5) -> None:
         raise last_error
 
 
+@pytest.fixture(params=["memory", "file"])
+def store_path(request, tmp_path):
+    return ":memory:" if request.param == "memory" else tmp_path / "store.sqlite"
+
+
+@pytest.fixture
+def store(store_path):
+    """Exercise the same transactional implementation with and without a file."""
+    with SQLiteStore(store_path) as database:
+        yield database
+
+
+@pytest.fixture
+def sqlite_pair(temp_sqlite_store):
+    """Compare identical input against in-memory and file databases side by side."""
+    with SQLiteStore(":memory:") as memory:
+        yield memory, temp_sqlite_store
+
+
 @pytest.fixture
 def temp_sqlite_store():
     """Create a temporary SQLiteStore with a unique database file in WAL mode."""

@@ -5,7 +5,6 @@ from dataclasses import replace
 
 import pytest
 
-from aigineering.core.store import MemoryStore
 from aigineering.core.sufficiency import (
     check_sufficiency,
     sufficiency_result_asset,
@@ -48,9 +47,8 @@ def _make_asset(name, content, trust_tier="human", tombstoned=False, signed=True
 # ── Missing inputs ───────────────────────────────────────────────────────
 
 
-def test_detects_missing_input():
+def test_detects_missing_input(store):
     contract = _make_contract(inputs=["data_file", "citation_db"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "some data"))
 
     report = check_sufficiency(contract, store)
@@ -60,9 +58,8 @@ def test_detects_missing_input():
     assert report["recommendation"] == "plan"
 
 
-def test_no_missing_inputs_when_all_present():
+def test_no_missing_inputs_when_all_present(store):
     contract = _make_contract(inputs=["data_file", "citation_db"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "some data"))
     store.add_asset(_make_asset("citation_db", "citations"))
 
@@ -71,9 +68,8 @@ def test_no_missing_inputs_when_all_present():
     assert report["missing_inputs"] == []
 
 
-def test_missing_input_triggers_plan_recommendation():
+def test_missing_input_triggers_plan_recommendation(store):
     contract = _make_contract(inputs=["missing_only"])
-    store = MemoryStore()
 
     report = check_sufficiency(contract, store)
 
@@ -84,9 +80,8 @@ def test_missing_input_triggers_plan_recommendation():
 # ── Stale / tombstoned assets ────────────────────────────────────────────
 
 
-def test_detects_stale_tombstoned_asset():
+def test_detects_stale_tombstoned_asset(store):
     contract = _make_contract(inputs=["data_file"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "old data", tombstoned=True))
 
     report = check_sufficiency(contract, store)
@@ -95,9 +90,8 @@ def test_detects_stale_tombstoned_asset():
     assert not report["sufficiency_ok"]
 
 
-def test_tombstoned_asset_triggers_replan():
+def test_tombstoned_asset_triggers_replan(store):
     contract = _make_contract(inputs=["data_file"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "old data", tombstoned=True))
 
     report = check_sufficiency(contract, store)
@@ -106,9 +100,8 @@ def test_tombstoned_asset_triggers_replan():
     assert not report["sufficiency_ok"]
 
 
-def test_non_tombstoned_asset_not_stale():
+def test_non_tombstoned_asset_not_stale(store):
     contract = _make_contract(inputs=["data_file"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "fresh data", tombstoned=False))
 
     report = check_sufficiency(contract, store)
@@ -119,9 +112,8 @@ def test_non_tombstoned_asset_not_stale():
 # ── Version conflicts ────────────────────────────────────────────────────
 
 
-def test_detects_multiple_versions_conflict():
+def test_detects_multiple_versions_conflict(store):
     contract = _make_contract(inputs=["report"])
-    store = MemoryStore()
 
     # Two assets with same name, same definition_hash, but different content (= different IDs)
     asset_a = _make_asset("report", "content version A")
@@ -139,9 +131,8 @@ def test_detects_multiple_versions_conflict():
     assert not report["sufficiency_ok"]
 
 
-def test_version_conflict_triggers_replan():
+def test_version_conflict_triggers_replan(store):
     contract = _make_contract(inputs=["report"])
-    store = MemoryStore()
 
     store.add_asset(_make_asset("report", "v1"))
     store.add_asset(_make_asset("report", "v2"))
@@ -151,9 +142,8 @@ def test_version_conflict_triggers_replan():
     assert report["recommendation"] == "replan"
 
 
-def test_no_version_conflict_when_single_version():
+def test_no_version_conflict_when_single_version(store):
     contract = _make_contract(inputs=["report"])
-    store = MemoryStore()
     store.add_asset(_make_asset("report", "v1"))
 
     report = check_sufficiency(contract, store)
@@ -161,8 +151,7 @@ def test_no_version_conflict_when_single_version():
     assert report["version_conflicts"] == []
 
 
-def test_bound_roles_inspect_exact_assets_only():
-    store = MemoryStore()
+def test_bound_roles_inspect_exact_assets_only(store):
     bound = [
         _make_asset("data_file", "primary"),
         _make_asset("data_file", "supporting"),
@@ -202,9 +191,10 @@ def test_bound_roles_inspect_exact_assets_only():
         ("invalid_seal", "seal_gaps", "escalate"),
     ],
 )
-def test_bound_role_reports_exact_target_defects(kind, gap, recommendation):
+def test_bound_role_reports_exact_target_defects(
+    kind, gap, recommendation, monkeypatch, store
+):
     role = "data_file"
-    store = MemoryStore()
     healthy = _make_asset(role, "healthy same-name Asset")
     store.add_asset(healthy)
     target = _make_asset(
@@ -215,7 +205,17 @@ def test_bound_role_reports_exact_target_defects(kind, gap, recommendation):
     )
     if kind == "invalid_seal":
         # Simulate a damaged historical materialization without changing admission.
-        store.assets[target.id] = replace(target, content="tampered")
+        store.add_asset(target)
+        read = store.get_asset
+
+        def damaged(asset_id):
+            return (
+                replace(target, content="tampered")
+                if asset_id == target.id
+                else read(asset_id)
+            )
+
+        monkeypatch.setattr(store, "get_asset", damaged)
     elif kind not in {"empty", "missing"}:
         store.add_asset(target)
     bound_ids = [] if kind == "empty" else sorted([healthy.id, target.id])
@@ -234,9 +234,8 @@ def test_bound_role_reports_exact_target_defects(kind, gap, recommendation):
 # ── Trust gaps ───────────────────────────────────────────────────────────
 
 
-def test_trust_gap_detection():
+def test_trust_gap_detection(store):
     contract = _make_contract(inputs=["worker_output"])
-    store = MemoryStore()
     store.add_asset(_make_asset("worker_output", "output", trust_tier="untrusted"))
 
     report = check_sufficiency(contract, store)
@@ -245,9 +244,8 @@ def test_trust_gap_detection():
     assert not report["sufficiency_ok"]
 
 
-def test_trust_gap_with_worker_tier():
+def test_trust_gap_with_worker_tier(store):
     contract = _make_contract(inputs=["worker_output"])
-    store = MemoryStore()
     store.add_asset(_make_asset("worker_output", "output", trust_tier="worker"))
 
     report = check_sufficiency(contract, store)
@@ -255,9 +253,8 @@ def test_trust_gap_with_worker_tier():
     assert report["trust_gaps"] == ["worker_output"]
 
 
-def test_no_trust_gap_for_human_tier():
+def test_no_trust_gap_for_human_tier(store):
     contract = _make_contract(inputs=["trusted"])
-    store = MemoryStore()
     store.add_asset(_make_asset("trusted", "data", trust_tier="human"))
 
     report = check_sufficiency(contract, store)
@@ -265,9 +262,8 @@ def test_no_trust_gap_for_human_tier():
     assert report["trust_gaps"] == []
 
 
-def test_trust_gap_triggers_escalate():
+def test_trust_gap_triggers_escalate(store):
     contract = _make_contract(inputs=["untrusted_asset"])
-    store = MemoryStore()
     store.add_asset(_make_asset("untrusted_asset", "data", trust_tier="untrusted"))
 
     report = check_sufficiency(contract, store)
@@ -278,10 +274,9 @@ def test_trust_gap_triggers_escalate():
 # ── Signature gaps ───────────────────────────────────────────────────────
 
 
-def test_seal_gap_detection_unsigned():
+def test_seal_gap_detection_unsigned(store):
     """Store rejects unsigned assets — sufficiency reports missing input."""
     contract = _make_contract(inputs=["unsigned_asset"])
-    store = MemoryStore()
 
     with pytest.raises(ValueError, match="missing or invalid canonical seal"):
         store.add_asset(_make_asset("unsigned_asset", "data", signed=False))
@@ -291,10 +286,9 @@ def test_seal_gap_detection_unsigned():
     assert not report["sufficiency_ok"]
 
 
-def test_seal_gap_detection_invalid():
+def test_seal_gap_detection_invalid(store):
     """Store rejects tampered assets — sufficiency reports missing input."""
     contract = _make_contract(inputs=["tampered"])
-    store = MemoryStore()
     signed = _make_asset("tampered", "original", signed=True)
     tampered = replace(signed, content="changed")
 
@@ -306,9 +300,8 @@ def test_seal_gap_detection_invalid():
     assert "tampered" in report["missing_inputs"]
 
 
-def test_no_seal_gap_for_validly_signed():
+def test_no_seal_gap_for_validly_signed(store):
     contract = _make_contract(inputs=["signed_asset"])
-    store = MemoryStore()
     store.add_asset(_make_asset("signed_asset", "data", signed=True))
 
     report = check_sufficiency(contract, store)
@@ -316,10 +309,9 @@ def test_no_seal_gap_for_validly_signed():
     assert report["seal_gaps"] == []
 
 
-def test_seal_gap_triggers_escalate():
+def test_seal_gap_triggers_escalate(store):
     """Store rejects unsigned — missing input triggers escalate."""
     contract = _make_contract(inputs=["unsigned_asset"])
-    store = MemoryStore()
 
     with pytest.raises(ValueError, match="missing or invalid canonical seal"):
         store.add_asset(_make_asset("unsigned_asset", "data", signed=False))
@@ -331,9 +323,8 @@ def test_seal_gap_triggers_escalate():
 # ── Recommendations ──────────────────────────────────────────────────────
 
 
-def test_recommends_exec_when_all_ok():
+def test_recommends_exec_when_all_ok(store):
     contract = _make_contract(inputs=["data_file"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "data", trust_tier="human", signed=True))
 
     report = check_sufficiency(contract, store)
@@ -342,9 +333,8 @@ def test_recommends_exec_when_all_ok():
     assert report["sufficiency_ok"]
 
 
-def test_recommends_plan_when_missing_inputs():
+def test_recommends_plan_when_missing_inputs(store):
     contract = _make_contract(inputs=["missing"])
-    store = MemoryStore()
 
     report = check_sufficiency(contract, store)
 
@@ -352,9 +342,8 @@ def test_recommends_plan_when_missing_inputs():
     assert not report["sufficiency_ok"]
 
 
-def test_recommends_replan_when_stale():
+def test_recommends_replan_when_stale(store):
     contract = _make_contract(inputs=["stale_data"])
-    store = MemoryStore()
     store.add_asset(_make_asset("stale_data", "old", tombstoned=True))
 
     report = check_sufficiency(contract, store)
@@ -362,9 +351,8 @@ def test_recommends_replan_when_stale():
     assert report["recommendation"] == "replan"
 
 
-def test_recommends_escalate_when_trust_gap():
+def test_recommends_escalate_when_trust_gap(store):
     contract = _make_contract(inputs=["low_trust"])
-    store = MemoryStore()
     store.add_asset(_make_asset("low_trust", "data", trust_tier="untrusted"))
 
     report = check_sufficiency(contract, store)
@@ -372,10 +360,9 @@ def test_recommends_escalate_when_trust_gap():
     assert report["recommendation"] == "escalate"
 
 
-def test_priority_missing_over_stale():
+def test_priority_missing_over_stale(store):
     """Missing beats stale in recommendation priority."""
     contract = _make_contract(inputs=["missing", "tombstoned"])
-    store = MemoryStore()
     store.add_asset(_make_asset("tombstoned", "old", tombstoned=True))
 
     report = check_sufficiency(contract, store)
@@ -384,10 +371,9 @@ def test_priority_missing_over_stale():
     assert report["missing_inputs"] == ["missing"]
 
 
-def test_priority_stale_over_trust():
+def test_priority_stale_over_trust(store):
     """Stale beats trust gap in recommendation priority."""
     contract = _make_contract(inputs=["tombstoned_trusted", "untrusted_ok"])
-    store = MemoryStore()
     store.add_asset(_make_asset("tombstoned_trusted", "old", tombstoned=True))
     store.add_asset(_make_asset("untrusted_ok", "data", trust_tier="untrusted"))
 
@@ -399,9 +385,8 @@ def test_priority_stale_over_trust():
 # ── Report as traceable asset ────────────────────────────────────────────
 
 
-def test_report_is_traceable_asset():
+def test_report_is_traceable_asset(store):
     contract = _make_contract(inputs=["data_file"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "data"))
 
     asset = sufficiency_result_asset(contract, store)
@@ -426,9 +411,8 @@ def test_report_is_traceable_asset():
     assert asset.id.startswith("content:")
 
 
-def test_sufficiency_asset_can_be_stored_and_retrieved():
+def test_sufficiency_asset_can_be_stored_and_retrieved(store):
     contract = _make_contract(inputs=["data_file"])
-    store = MemoryStore()
     store.add_asset(_make_asset("data_file", "data", signed=True))
 
     asset = sufficiency_result_asset(contract, store)
@@ -448,9 +432,8 @@ def test_sufficiency_asset_can_be_stored_and_retrieved():
     assert report2["recommendation"] == "exec"
 
 
-def test_contract_report_includes_contract_name():
+def test_contract_report_includes_contract_name(store):
     contract = _make_contract(name="build_report", inputs=[])
-    store = MemoryStore()
 
     report = check_sufficiency(contract, store)
 
@@ -461,9 +444,8 @@ def test_contract_report_includes_contract_name():
 # ── Edge cases ───────────────────────────────────────────────────────────
 
 
-def test_empty_inputs_contract_is_sufficient():
+def test_empty_inputs_contract_is_sufficient(store):
     contract = _make_contract(inputs=[])
-    store = MemoryStore()
 
     report = check_sufficiency(contract, store)
 
@@ -471,10 +453,9 @@ def test_empty_inputs_contract_is_sufficient():
     assert report["sufficiency_ok"]
 
 
-def test_tombstoned_asset_not_flagged_as_trust_gap():
+def test_tombstoned_asset_not_flagged_as_trust_gap(store):
     """A tombstoned asset with low trust should be a stale issue, not a trust gap."""
     contract = _make_contract(inputs=["stale_low_trust"])
-    store = MemoryStore()
     store.add_asset(
         _make_asset("stale_low_trust", "old", trust_tier="untrusted", tombstoned=True)
     )
@@ -485,10 +466,9 @@ def test_tombstoned_asset_not_flagged_as_trust_gap():
     assert "stale_low_trust" not in report["trust_gaps"]
 
 
-def test_tombstoned_asset_not_flagged_as_sig_gap():
+def test_tombstoned_asset_not_flagged_as_sig_gap(store):
     """A tombstoned signed asset should be a stale issue, not a sig gap."""
     contract = _make_contract(inputs=["stale_unsigned"])
-    store = MemoryStore()
     store.add_asset(_make_asset("stale_unsigned", "old", signed=True, tombstoned=True))
 
     report = check_sufficiency(contract, store)
@@ -498,13 +478,6 @@ def test_tombstoned_asset_not_flagged_as_sig_gap():
 
 
 # ── Parametrized across store types ──────────────────────────────────────
-
-
-@pytest.fixture(params=["memory"])
-def store(request):
-    """Store fixture for sufficiency tests."""
-    assert request.param == "memory"
-    return MemoryStore()
 
 
 def test_sufficiency_with_fixture(store):

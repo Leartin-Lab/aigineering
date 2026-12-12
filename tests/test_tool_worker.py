@@ -8,7 +8,6 @@ from aigineering.agent.tool_executor import ToolExecutor
 from aigineering.agent.worker import WorkerExecutionError
 from aigineering.agent.tool_worker import ToolWorker
 from aigineering.core.capability_descriptors import create_tool_descriptor
-from aigineering.core.store import MemoryStore
 from aigineering.core.tools import ToolRegistry
 from aigineering.protocol.types import Asset, Candidate, Contract, ToolSpec
 
@@ -259,7 +258,7 @@ def test_tool_worker_rejects_non_object_arguments_before_handler(args):
 # ── Handler integration tests ──────────────────────────────────────────
 
 
-def test_worker_candidate_not_committed_directly():
+def test_worker_candidate_not_committed_directly(store):
     """Candidate from ToolExecutor must go through projection to become a fact.
 
     ToolExecutor returns a Candidate — it is NOT an Asset and does NOT
@@ -283,5 +282,4 @@ def test_worker_candidate_not_committed_directly():
     assert not hasattr(candidate, "origin")
 
     # No side-effects: candidate exists only in memory
-    store = MemoryStore()
     assert len(store.get_all_assets()) == 0

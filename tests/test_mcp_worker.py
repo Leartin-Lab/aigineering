@@ -11,7 +11,6 @@ from aigineering.agent.mcp_worker import MCPWorker
 from aigineering.agent.worker import WorkerExecutionError
 from aigineering.core.capability_descriptors import create_mcp_descriptor
 from aigineering.core.provenance import verify_asset_seal
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.types import Asset, Candidate
 from aigineering.protocol.types import Contract
 
@@ -133,7 +132,7 @@ def test_mcp_descriptor_sealed_config():
     assert verify_asset_seal(descriptor) is True
 
 
-def test_mcp_descriptor_carries_provenance():
+def test_mcp_descriptor_carries_provenance(store):
     """Every MCP descriptor carries full provenance metadata:
     origin, trust_tier, minted_by, source_uri, signed_by, signature
     — and the signature verifies."""
@@ -186,7 +185,6 @@ def test_mcp_descriptor_carries_provenance():
     assert verify_asset_seal(tampered) is False
 
     # Provenance is preserved through store round-trip
-    store = MemoryStore()
     for desc in descriptors:
         store._add_system_asset(desc)
 
@@ -314,7 +312,7 @@ def test_mcp_worker_rejects_non_object_arguments_before_callable():
     assert called is False
 
 
-def test_mcp_worker_candidate_not_committed_directly():
+def test_mcp_worker_candidate_not_committed_directly(store):
     """Candidate from MCPExecutor must go through projection to become a fact.
 
     MCPExecutor returns a Candidate — it is NOT an Asset and does NOT
@@ -339,7 +337,6 @@ def test_mcp_worker_candidate_not_committed_directly():
     assert not hasattr(candidate, "origin")
 
     # No side-effects: candidate exists only in memory
-    store = MemoryStore()
     assert len(store.get_all_assets()) == 0
 
 
@@ -359,8 +356,8 @@ def test_mcp_worker_parity_with_direct_call():
     assert obs["ok"] is True
 
 
-def test_mcp_descriptor_store_round_trip():
-    """MCP descriptor survives MemoryStore round-trip with all metadata intact."""
+def test_mcp_descriptor_store_round_trip(store):
+    """MCP descriptor survives SQLiteStore round-trip with all metadata intact."""
     descriptor = create_mcp_descriptor(
         name="search",
         source_uri="mcp://search",
@@ -370,7 +367,6 @@ def test_mcp_descriptor_store_round_trip():
         output_schema={"type": "object", "properties": {"results": {"type": "array"}}},
     )
 
-    store = MemoryStore()
     store._add_system_asset(descriptor)
 
     # Query by ID

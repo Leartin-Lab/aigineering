@@ -3,7 +3,6 @@
 import pytest
 
 from aigineering.protocol.types import Contract, Asset
-from aigineering.core.store import MemoryStore
 
 
 # ============================================================================
@@ -391,14 +390,12 @@ class TestProtectedMintingAuthority:
 class TestTransactionalSubmit:
     """G3: Candidate submission must be atomic across stores."""
 
-    def test_store_enforces_sign_asset_on_write(self):
+    def test_store_enforces_sign_asset_on_write(self, store):
         """Store implementations must enforce canonical seal on asset write.
 
         Gate: G3, G4, G10
         """
         from aigineering.protocol.types import Asset
-
-        store = MemoryStore()
 
         unsigned = Asset(
             id="unsigned-asset",
@@ -497,15 +494,13 @@ class TestTransactionalSubmit:
                     "G3/C1: SQLiteStore must raise RuntimeError on future schema version"
                 )
 
-    def test_store_enforces_canonical_seal_on_write(self):
+    def test_store_enforces_canonical_seal_on_write(self, store):
         """Store must verify canonical seal (not just non-empty check).
 
         Gate: G3, G4, G10
         """
         from aigineering.core.provenance import sign_asset, verify_asset_seal
         from aigineering.protocol.types import Asset
-
-        store = MemoryStore()
 
         # Create a properly signed asset
         asset = Asset(
@@ -618,17 +613,14 @@ class TestDisclosureRedaction:
         # Original store asset's id/hash preserved
         assert redacted.id == asset.id
 
-    def test_sensitive_policy_checks_actual_disclosed_assets(self):
+    def test_sensitive_policy_checks_actual_disclosed_assets(self, store):
         """Sensitive policy must check only contract inputs, not get_all_assets().
 
         Gate: G10
         """
         from aigineering.core.verification import check_sensitive_input_policy
-        from aigineering.core.store import MemoryStore
         from aigineering.core.provenance import sign_asset
         from aigineering.protocol.types import Asset, Contract
-
-        store = MemoryStore()
 
         # An unrelated asset with high trust — should NOT satisfy policy
         unrelated = Asset(

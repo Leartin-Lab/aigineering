@@ -30,7 +30,6 @@ from aigineering.core.domain import initialize_genesis
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.trace import create_entry
 from aigineering.core.record_conflict import ImmutableRecordConflict
-from aigineering.core.store import MemoryStore
 from aigineering.core.provenance import sign_asset
 from aigineering.core.worker_routing import (
     WorkerRegistration,
@@ -594,9 +593,11 @@ def test_expanded_parent_does_not_report_budget_exhaustion_while_child_runs():
 
 
 def test_worker_execution_rejects_store_without_transactional_port():
-    store = MemoryStore()
-    store.add_contract(Contract(id="task:weak-store", outputs=("out",)))
+    from unittest.mock import Mock
+    from aigineering.core.store import StoreProtocol, require_runtime_store
 
+    store = Mock(spec_set=StoreProtocol)
+    assert require_runtime_store(store) is store
     with pytest.raises(TypeError, match="transactional worker StorePort"):
         claim_next_package(store, worker_id="worker")
 
@@ -615,9 +616,7 @@ def test_missing_declared_input_prevents_claim_without_explicit_activation():
     store.close()
 
 
-@pytest.mark.parametrize("kind", ["memory", "sqlite"])
-def test_worker_registration_versions_are_immutable_and_rebuildable(kind):
-    store = MemoryStore() if kind == "memory" else SQLiteStore(":memory:")
+def test_worker_registration_versions_are_immutable_and_rebuildable(store):
     v1 = WorkerRegistration("worker", capabilities=("text",), version="1")
     store.register_worker(v1)
     store.register_worker(v1)
@@ -632,15 +631,11 @@ def test_worker_registration_versions_are_immutable_and_rebuildable(kind):
     assert store.get_worker_registration("worker") == v2
     assert len(store.scan_runtime_records(record_type="worker.registered")) == 2
 
-    if kind == "memory":
-        store._worker_registrations.clear()
-    else:
-        with store._conn:
-            store._conn.execute("DELETE FROM worker_registrations")
+    with store._conn:
+        store._conn.execute("DELETE FROM worker_registrations")
+    assert store.get_worker_registration("worker") is None
     store.rebuild_worker_registration_projection()
     assert store.get_worker_registration("worker") == v2
-    if kind == "sqlite":
-        store.close()
 
 
 def test_claim_rechecks_registration_version_inside_transaction():

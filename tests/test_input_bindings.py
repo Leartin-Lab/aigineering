@@ -20,7 +20,6 @@ from aigineering.core.ids import hash_asset_content, hash_asset_definition
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_migrations import CURRENT_SCHEMA_VERSION
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.core.verification import check_sensitive_input_policy
 from aigineering.plugins.task_semantics import continuation_contract, method_contract
 from aigineering.protocol.actions import WorkerAction
@@ -117,12 +116,11 @@ def test_input_bindings_use_exact_ids_before_and_after_same_name_publication(
         store.close()
 
 
-def test_invalid_active_bindings_fail_closed_and_unused_roles_are_inert():
+def test_invalid_active_bindings_fail_closed_and_unused_roles_are_inert(store):
     original = sign_asset(
         Asset(id="asset:original", name="dataset", content="chosen"), "test"
     )
     twin = sign_asset(Asset(id="asset:twin", name="dataset", content="twin"), "test")
-    store = MemoryStore()
     store.add_asset(original)
     store.add_asset(twin)
 
@@ -163,7 +161,9 @@ def test_invalid_active_bindings_fail_closed_and_unused_roles_are_inert():
         )
 
 
-def test_bound_inputs_keep_signer_and_trust_policy_and_do_not_disclose_redacted_assets():
+def test_bound_inputs_keep_signer_and_trust_policy_and_do_not_disclose_redacted_assets(
+    store,
+):
     selected = sign_asset(
         Asset(
             id="asset:selected",
@@ -191,7 +191,6 @@ def test_bound_inputs_keep_signer_and_trust_policy_and_do_not_disclose_redacted_
         ),
         "trusted-source",
     )
-    store = MemoryStore()
     for asset in (selected, twin, redacted):
         store.add_asset(asset)
 
@@ -245,7 +244,7 @@ def test_bound_inputs_keep_signer_and_trust_policy_and_do_not_disclose_redacted_
         compute_disclosure(legacy_name_selection, store)
 
 
-def test_exact_slice_binding_preserves_verified_claim_policy_despite_name_twin():
+def test_exact_slice_binding_preserves_verified_claim_policy_despite_name_twin(store):
     source_content = "row 1\nrow 2\n"
     source = sign_asset(
         Asset(
@@ -277,7 +276,6 @@ def test_exact_slice_binding_preserves_verified_claim_policy_despite_name_twin()
         ),
         "worker-signer",
     )
-    store = MemoryStore()
     for asset in (source, selected, twin):
         store.add_asset(asset)
     store.add_replacement_claim(claim)

@@ -16,7 +16,6 @@ from aigineering.core.disclosure import DisclosurePolicyError, compute_disclosur
 from aigineering.core.ids import hash_asset_content, hash_asset_definition
 from aigineering.core.provenance import sign_asset
 from aigineering.core.sqlite_store import CURRENT_SCHEMA_VERSION, SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.core.verification import verify_replacement_claims
 from aigineering.protocol.types import Asset, Contract
 
@@ -54,8 +53,7 @@ def _valid_slice(source: Asset):
     return derived, claim
 
 
-def test_slice_claim_recomputes_exact_source_range():
-    store = MemoryStore()
+def test_slice_claim_recomputes_exact_source_range(store):
     source = _source()
     derived, claim = _valid_slice(source)
     store.add_asset(source)
@@ -79,8 +77,7 @@ def test_slice_constructor_rejects_caller_supplied_forgery():
         )
 
 
-def test_slice_verifier_rejects_forged_content_with_valid_lineage():
-    store = MemoryStore()
+def test_slice_verifier_rejects_forged_content_with_valid_lineage(store):
     source = _source()
     forged_name = "citations"
     forged_content = "W9\tFabricated title\n"
@@ -112,8 +109,7 @@ def test_slice_verifier_rejects_forged_content_with_valid_lineage():
     assert any("does not equal" in issue for issue in result["results"][0]["issues"])
 
 
-def test_sensitive_disclosure_requires_verified_incoming_slice_claim():
-    store = MemoryStore()
+def test_sensitive_disclosure_requires_verified_incoming_slice_claim(store):
     source = _source()
     derived, claim = _valid_slice(source)
     store.add_asset(source)

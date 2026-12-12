@@ -1,25 +1,18 @@
 """Only matching admitted Assets fulfill requirements; reads stay local."""
 
-import pytest
-
 from conftest import candidate_runtime
 from aigineering.core.commitment import CandidateCommitter
 from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.fact_reducer import FactReducer
 from aigineering.core.output_satisfaction import all_outputs_satisfied
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.candidate import CandidateEffect, create_candidate_proposal
 from aigineering.protocol.types import Asset
 
 
-@pytest.mark.parametrize("kind", ["memory", "sqlite"])
 def test_new_task_observes_preexisting_assets_without_domain_task_scan(
-    tmp_path, monkeypatch, kind
+    monkeypatch, store
 ):
-    store = (
-        MemoryStore() if kind == "memory" else SQLiteStore(tmp_path / "local.sqlite")
-    )
     setup = candidate_runtime(store)
     asset = setup.accept_asset(
         Asset(id="unused", name="existing_result", content="actual")
@@ -44,20 +37,17 @@ def test_new_task_observes_preexisting_assets_without_domain_task_scan(
         return reducer(self, *args, **kwargs)
 
     monkeypatch.setattr(FactReducer, "on_assets_created", reduce_without_scans)
-    if kind == "sqlite":
 
-        def forbidden_domain_read(*args, **kwargs):
-            raise AssertionError("new Task publication loaded unrelated objects")
+    def forbidden_domain_read(*args, **kwargs):
+        raise AssertionError("new Task publication loaded unrelated objects")
 
-        monkeypatch.setattr(store, "get_all_contracts", forbidden_domain_read)
-        monkeypatch.setattr(store, "get_all_assets", forbidden_domain_read)
+    monkeypatch.setattr(store, "get_all_contracts", forbidden_domain_read)
+    monkeypatch.setattr(store, "get_all_assets", forbidden_domain_read)
     setup.accept_contract(task)
     assert all_outputs_satisfied(task, store)
     (complete,) = store.read_task_facts(task.id, ("lifecycle.terminal",))
     assert complete.payload["terminal"] == "complete"
     assert store.read_asset_commit_facts(asset.id)[0].id in complete.causal_parents
-    if kind == "sqlite":
-        store.close()
 
 
 def test_unknown_signed_effect_cannot_invent_completion(tmp_path):

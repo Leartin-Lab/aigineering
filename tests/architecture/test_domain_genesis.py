@@ -7,7 +7,6 @@ import pytest
 from aigineering.core.domain import initialize_genesis, load_genesis
 from aigineering.core.record_conflict import ImmutableRecordConflict
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.protocol.candidate import ActorKey, create_genesis_manifest
 from aigineering.protocol.runtime_record import create_runtime_record
 
@@ -18,14 +17,6 @@ def _manifest(domain: str = "domain-a"):
         [ActorKey("owner", "root", "ed25519", "00" * 32, ("contract.publish",))],
         "policy:test",
     )
-
-
-@pytest.fixture(params=["memory", "sqlite"])
-def store(request):
-    value = MemoryStore() if request.param == "memory" else SQLiteStore(":memory:")
-    yield value
-    if isinstance(value, SQLiteStore):
-        value.close()
 
 
 def test_genesis_initialization_is_idempotent_and_reconstructable(store):

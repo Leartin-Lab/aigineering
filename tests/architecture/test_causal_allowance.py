@@ -6,14 +6,11 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import pytest
-
 from aigineering.core.candidate_publisher import publish_effect, publish_effects
 from aigineering.core.ids import hash_contract_v3
 from aigineering.core.runtime_projection import RuntimeProjection
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.core.store import MemoryStore
 from aigineering.core.lifecycle_facts import TERMINAL_EVENTS
 from aigineering.core.trace import MemoryTraceStore
 from aigineering.plugins import PluginRequest, StagedPlanningPlugin
@@ -26,34 +23,25 @@ from aigineering.protocol.effect_builders import contract_declaration_effect
 from aigineering.protocol.types import Contract
 
 
-@pytest.mark.parametrize("sqlite", [False, True])
-def test_generic_signed_publication_cannot_mint_a_root_retry_grant(sqlite):
+def test_generic_signed_publication_cannot_mint_a_root_retry_grant(store):
     from conftest import candidate_runtime
 
     from aigineering.plugins.task_semantics import retry_contract
     from aigineering.core.control_plane import build_control_plane_contract
 
-    store = SQLiteStore(":memory:") if sqlite else MemoryStore()
-    trace = store if sqlite else MemoryTraceStore()
-    try:
-        runtime = candidate_runtime(store, trace)
-        root = runtime.accept_contract(build_control_plane_contract(name="root"))
-        target = retry_contract(root)
-        before = tuple(store.scan_runtime_records(record_type="allowance.granted"))
-        decision = runtime.publisher.publish(
-            (contract_declaration_effect(target),),
-            idempotency_key="root-retry",
-            causal_parents=(root.id,),
-        )
-        assert not decision.accepted
-        assert store.get_contract(target.id) is None
-        assert (
-            tuple(store.scan_runtime_records(record_type="allowance.granted")) == before
-        )
-        assert len(store.scan_runtime_records(record_type="candidate.rejected")) == 1
-    finally:
-        if sqlite:
-            store.close()
+    runtime = candidate_runtime(store)
+    root = runtime.accept_contract(build_control_plane_contract(name="root"))
+    target = retry_contract(root)
+    before = tuple(store.scan_runtime_records(record_type="allowance.granted"))
+    decision = runtime.publisher.publish(
+        (contract_declaration_effect(target),),
+        idempotency_key="root-retry",
+        causal_parents=(root.id,),
+    )
+    assert not decision.accepted
+    assert store.get_contract(target.id) is None
+    assert tuple(store.scan_runtime_records(record_type="allowance.granted")) == before
+    assert len(store.scan_runtime_records(record_type="candidate.rejected")) == 1
 
 
 def test_terminal_event_values_have_one_dependency_neutral_owner():
@@ -176,13 +164,12 @@ def test_all_terminal_store_writers_use_the_shared_allowance_materializer():
         and node.func.id == "materialize_terminal_allowance"
         for node in ast.walk(consequence_owner)
     )
-    memory = class_method(core / "store.py", "MemoryStore", "commit_ingress_batch")
-    assert any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "materialize_terminal_allowance"
-        for node in ast.walk(memory)
-    )
+
+
+def test_store_protocol_module_does_not_export_a_parallel_memory_store():
+    from aigineering.core import store
+
+    assert not hasattr(store, "MemoryStore")
 
 
 def _contract(
@@ -227,9 +214,8 @@ def _records(store, record_type: str):
     return [record for _, record in store.scan_runtime_records(record_type=record_type)]
 
 
-def test_root_grant_and_staged_planning_are_reconstructed_from_facts():
+def test_root_grant_and_staged_planning_are_reconstructed_from_facts(store):
     signer, actor, genesis = _identity()
-    store = MemoryStore()
     trace = MemoryTraceStore()
     root = _contract("release", budget=8)
     root_decision = publish_effect(
@@ -275,9 +261,8 @@ def test_root_grant_and_staged_planning_are_reconstructed_from_facts():
     )
 
 
-def test_overallocation_rejects_the_whole_candidate_batch():
+def test_overallocation_rejects_the_whole_candidate_batch(store):
     signer, actor, genesis = _identity()
-    store = MemoryStore()
     trace = MemoryTraceStore()
     root = _contract("bounded", budget=3)
     publish_effect(
@@ -362,9 +347,8 @@ def test_sqlite_commit_rechecks_competing_reservations(tmp_path):
         reopened.close()
 
 
-def test_terminal_extinguishes_remaining_allowance_and_replay_is_stable():
+def test_terminal_extinguishes_remaining_allowance_and_replay_is_stable(store):
     signer, actor, genesis = _identity()
-    store = MemoryStore()
     trace = MemoryTraceStore()
     root = _contract("cancelled", budget=4)
     publish_effect(
