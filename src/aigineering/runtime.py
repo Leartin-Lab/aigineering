@@ -225,7 +225,11 @@ def claim_next_package(
         if expected_registration_version in (None, "")
         else expected_registration_version
     )
-    process_expired_claims(store, candidate_publishers=candidate_publishers)
+    if candidate_publishers is None:
+        # External pulls can close leases but cannot sign recovery work.
+        _expire_active_claims(store)
+    else:
+        process_expired_claims(store, candidate_publishers=candidate_publishers)
     # Maintenance can expire claims and therefore change the capacity snapshot.
     registered_worker = store.get_worker_registration(worker_id)
     if contract_id is not None:
@@ -960,14 +964,8 @@ def process_rejected_submissions(store, *, candidate_publishers=None) -> list[st
     return processed
 
 
-def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
-    """Materialize expired leases and replay their recovery subtasks.
-
-    Claim leases are sufficient evidence; runtime heartbeat ownership is not
-    required. Recovery publishes new work; the original claim stays closed
-    while the original Asset obligation remains unmet.
-    """
-    operational = require_operational_store(store)
+def _expire_active_claims(operational) -> None:
+    """Close expired leases under the Store fence, preserving evidence for replay."""
     observed = datetime.now(timezone.utc)
     observed_at = observed.isoformat()
     for claim in operational.get_active_claims():
@@ -1024,6 +1022,16 @@ def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
             observed_at=observed_at,
         )
 
+
+def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
+    """Materialize expired leases and replay their recovery subtasks.
+
+    Claim leases are sufficient evidence; runtime heartbeat ownership is not
+    required. Recovery publishes new work; the original claim stays closed
+    while the original Asset obligation remains unmet.
+    """
+    operational = require_operational_store(store)
+    _expire_active_claims(operational)
     processed: list[str] = []
     emitted_recovery_ids: set[str] = set()
     replay_baseline_revision = store.get_runtime_revision()

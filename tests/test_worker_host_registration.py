@@ -67,7 +67,7 @@ def test_previously_created_stale_host_is_refused_before_maintenance(
         )
         maintenance_calls = []
         monkeypatch.setattr(
-            "aigineering.runtime.process_expired_claims",
+            "aigineering.runtime._expire_active_claims",
             lambda *args, **kwargs: maintenance_calls.append((args, kwargs)) or [],
         )
 
@@ -99,6 +99,7 @@ def test_previously_created_stale_host_is_refused_before_maintenance(
         )
         assert claimed is not None
         assert claimed.package.worker_registration_version == "2"
+        assert len(maintenance_calls) == 1
     finally:
         store.close()
 
@@ -121,9 +122,6 @@ def test_registration_change_after_routing_preflight_is_writer_fenced(
         return original_claim(*args, **kwargs)
 
     monkeypatch.setattr(store, "claim_contract", pause_before_claim_writer)
-    monkeypatch.setattr(
-        "aigineering.runtime.process_expired_claims", lambda *args, **kwargs: []
-    )
 
     def select_and_claim():
         try:

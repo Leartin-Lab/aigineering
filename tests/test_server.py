@@ -722,6 +722,60 @@ def test_worker_protocol_cross_replica_claim_renew_submit(tmp_path, monkeypatch)
     assert record_types.count("claim.submitted") == 1
 
 
+@pytest.mark.parametrize("first_scan", ["cli", "http"])
+def test_expired_lease_does_not_block_signed_pull_without_publishers(
+    tmp_path, monkeypatch, first_scan
+):
+    import time
+
+    from click.testing import CliRunner
+
+    from aigineering.cli.main import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
+    client, actor = _signed_client()
+    worker = _register_worker(client, actor, "external")
+    expired, other = [
+        _post_contract(client, actor, name=name, outputs=[name], budget=3).json()["id"]
+        for name in ("abandoned", "other")
+    ]
+
+    def command(target, request_id, lease=60):
+        return _worker_command(
+            actor,
+            worker,
+            worker_claim_effect("external", contract_id=target, lease_seconds=lease),
+            request_id,
+        )
+
+    package = client.post(
+        "/worker/claims", json=command(expired, "first", lease=1)
+    ).json()
+    late = _worker_submission(actor, worker, package, "abandoned: late")
+    time.sleep(1.05)
+    for entry in (first_scan, "http" if first_scan == "cli" else "cli"):
+        request = command(expired, "rescan-" + entry)
+        if entry == "cli":
+            result = CliRunner().invoke(
+                cli, ["worker", "next", "--candidate", json.dumps(request), "--json"]
+            )
+            assert result.exit_code == 0, result.exception
+            assert json.loads(result.stdout) is None
+        else:
+            assert client.post("/worker/claims", json=request).status_code == 409
+
+    assert client.post("/worker/submissions", json=late).status_code == 422
+    taken = client.post("/worker/claims", json=command(other, "next"))
+    assert taken.status_code == 200 and taken.json()["contract_id"] == other
+    with SQLiteStore(".aig/store.db", read_only=True) as store:
+        assert store.get_claim(expired)["status"] == "expired"
+        assert len(store.read_task_facts(expired, ("claim.expired",))) == 1
+        assert len(store.read_task_facts(expired, ("claim.granted",))) == 1
+        assert {c.id for c in store.get_all_contracts()} == {expired, other}
+        assert not store.get_all_assets()
+
+
 def test_worker_coordination_pending_identifies_durable_command(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     client, actor = _signed_client()

@@ -658,7 +658,7 @@ def test_http_worker_ingress_never_provisions_local_private_keys_or_direct_recov
         '@app.post("/contracts/{contract_id}/run"', 1
     )[0]
 
-    assert "ensure_local_runtime_publishers" not in submit
+    assert "ensure_local_runtime_publishers" not in server
     assert "RuntimeIngress" not in submit
     assert "process_rejected_submissions" not in submit
 

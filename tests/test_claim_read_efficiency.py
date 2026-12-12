@@ -5,7 +5,11 @@ from __future__ import annotations
 from aigineering.cli._candidate import commit_local_effects, require_accepted
 from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.local_identity import ensure_local_domain, ensure_local_worker_host
+from aigineering.local_identity import (
+    ensure_local_domain,
+    ensure_local_runtime_publishers,
+    ensure_local_worker_host,
+)
 from aigineering.plugins.recovery import RecoveryDisposition
 from aigineering.protocol.effect_builders import contract_declaration_effect
 from aigineering.protocol.runtime_record import create_runtime_record
@@ -73,9 +77,6 @@ def test_claim_routes_before_asset_and_projection_reads(tmp_path, monkeypatch):
 
         store.get_all_contracts = counted_contracts
         store.get_all_assets = counted_assets
-        monkeypatch.setattr(
-            "aigineering.runtime.process_expired_claims", lambda *a, **k: []
-        )
 
         assert (
             claim_next_package(
@@ -126,6 +127,7 @@ def test_expiration_maintenance_reads_only_active_claims_and_typed_replay(
         worker = _Worker()
         host = ensure_local_worker_host(store, worker)
         contract = _publish_contract(store, name="expired", capability="text.extract")
+        publishers = ensure_local_runtime_publishers(store)
         recovery = build_control_plane_contract(
             name="expired-recovery",
             outputs=("expired-recovery.result",),
@@ -204,13 +206,24 @@ def test_expiration_maintenance_reads_only_active_claims_and_typed_replay(
             "idx_worker_claims_one_active" in row["detail"] for row in active_plan
         )
 
-        assert process_expired_claims(store) == [contract.id]
+        assert (
+            claim_next_package(
+                store, worker_id=host.worker_id, contract_id="task:unknown"
+            )
+            is None
+        )
         assert store.get_claim(contract.id)["status"] == "expired"
         assert full_scans == []
         assert active_reads == [True]
+        assert "claim.expired" not in typed_scans
+        assert recovery_publications == []
+        assert process_expired_claims(store, candidate_publishers=publishers) == [
+            contract.id
+        ]
         assert typed_scans.count("claim.expired") == 1
-        assert process_expired_claims(store) == []
-        assert active_reads == [True, True]
+        assert process_expired_claims(store, candidate_publishers=publishers) == []
+        assert active_reads == [True, True, True]
+        assert not full_scans
         assert typed_scans.count("claim.expired") == 2
         assert recovery_publications == [True, True]
         assert store.get_contract_declaration_revision(recovery.id) is not None

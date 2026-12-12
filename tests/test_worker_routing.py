@@ -535,7 +535,7 @@ def test_normal_empty_route_preserves_early_return_and_skips_order_hook(monkeypa
     )
 
     assert result is None
-    assert len(scan_calls) == 1
+    assert scan_calls == []
     store.close()
 
 

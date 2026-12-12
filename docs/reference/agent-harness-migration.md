@@ -107,6 +107,14 @@ action sequence and failure boundaries. Do not assume arbitrary parallel calls,
 automatic recovery, or complete tool-continuation lineage from the action name
 alone.
 
+A signed pull through `worker next` or `POST /worker/claims` records expired
+leases and frees Worker capacity. The old package stays closed. A pull does
+not sign recovery work. Authorized runtime maintenance can later inspect
+the expiration and publish a funded successor. For an exhausted mechanical
+root, inspect `task status` and use
+[operator funding](../../changes/148-operator-funded-recovery-successor.md)
+if you choose to grant new allowance.
+
 Recovery remains bounded by its proved source. Supported system tool-method
 recovery can follow authenticated invocation failure, claim expiration or
 admitted output rejection; legacy generic recovery keeps its existing
