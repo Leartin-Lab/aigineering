@@ -205,3 +205,26 @@ def test_legacy_grant_only_recovers_matching_package(run, monkeypatch):
     producer = run("asset", "trace", output.id)["producer"]
     assert producer["package_status"] == "unavailable"
     assert not producer["disclosed_assets"]
+
+
+def test_incoming_slice_lookup_uses_index_after_reopen(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "claims.db"
+    with SQLiteStore(path):
+        pass
+    with SQLiteStore(path):
+        with sqlite3.connect(path) as conn:
+            plan = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM claims WHERE replacement_asset_id = ?",
+                ("asset",),
+            ).fetchall()
+    assert "idx_claims_replacement_asset" in str(plan)
+
+
+@pytest.mark.parametrize("original", ['{"ok":1}', '{"ok":false,"ok":true}'])
+def test_audit_requires_unambiguous_typed_observation(original):
+    from examples.cli_research.audit import check_original
+
+    with pytest.raises(ValueError):
+        check_original(original, {"ok": True})

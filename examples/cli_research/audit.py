@@ -5,9 +5,10 @@ import json
 
 from aigineering.asset_trace import read_asset_trace
 from aigineering.core.sqlite_store import SQLiteStore
+from aigineering.core.tool_schema import validate_value
 from aigineering.plugins.task_semantics import method_payload
 
-from .verifier import check_measurements
+from .verifier import _object, check_measurements
 
 
 def _originals(execution):
@@ -18,6 +19,11 @@ def _originals(execution):
         for item in execution["disclosed_assets"]
         if item["disclosure_view"] == "original"
     }
+
+
+def check_original(content, copy):
+    """Reject ambiguous keys and JSON type substitutions such as 1 for true."""
+    validate_value(_object(content), {"const": copy}, path="observation")
 
 
 def audit(store, root_id, report_id):
@@ -48,9 +54,9 @@ def audit(store, root_id, report_id):
             not task
             or "tool-execution" not in task.worker_capabilities
             or method_payload(task).get("payload", {}).get("name") != copy["tool"]
-            or json.loads(store.get_asset(key).content) != copy
         ):
             raise ValueError("observation does not match the original tool result")
+        check_original(store.get_asset(key).content, copy)
     return {
         "report_id": report_id,
         "evidence_id": evidence_id,
