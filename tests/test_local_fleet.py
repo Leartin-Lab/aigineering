@@ -1871,10 +1871,9 @@ def test_fleet_routing_requires_slot_filter_and_registration(
         budget=1,
         worker_capabilities=("text.extract",),
     )
-    path, store, host = _prepare_local_cycle_case(
-        tmp_path, monkeypatch, worker, (task,)
-    )
-    slots = (FleetHost(host, required_contract_capability=required),)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "root.ed25519"))
+    path = str(tmp_path / "routing.sqlite")
     attempted = Event()
     select = local_fleet_module.claim_fleet_slot
 
@@ -1884,7 +1883,18 @@ def test_fleet_routing_requires_slot_filter_and_registration(
         return result
 
     monkeypatch.setattr(local_fleet_module, "claim_fleet_slot", observe)
-    with store:
+    with SQLiteStore(path) as store:
+        # Threaded slots also wait on the selected collaboration backend.
+        ensure_local_domain(store)
+        require_accepted(
+            commit_local_effects(
+                store,
+                (contract_declaration_effect(task),),
+                idempotency_key="routing-task",
+            )
+        )
+        host = ensure_local_worker_host(store, worker)
+        slots = (FleetHost(host, required_contract_capability=required),)
         if mode == "once":
             run_local_cycle(store, slots, db_path=path, target_contract_id=task.id)
         elif mode == "pool":
