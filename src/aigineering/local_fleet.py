@@ -22,6 +22,7 @@ from aigineering.runtime_services import (
     sync_runtime,
 )
 from aigineering.run_failure_diagnostics import (
+    dispatch_skipped_detail,
     format_worker_failure_detail as _format_worker_failure_detail,
     invocation_failure_detail as _invocation_failure_detail,
 )
@@ -351,8 +352,10 @@ def run_local_cycle(
                     warnings=capture_warnings,
                 )
             )
-        except WorkerClaimUnavailable as exc:
-            errors.append(str(exc))
+        except WorkerClaimUnavailable:
+            detail = dispatch_skipped_detail()
+            failure_details.append(detail)
+            errors.append(_format_worker_failure_detail(detail))
         except WorkerInvocationError:
             detail = _invocation_failure_detail(store, claimed)
             failure_details.append(detail)
@@ -383,7 +386,11 @@ def run_local_cycle(
     terminal = bool(projection and projection.get("terminal"))
     completed = bool(projection and projection.get("status") == "completed")
     if failure_details:
-        stop_reason = "worker_failure"
+        stop_reason = (
+            "claim_unavailable"
+            if failure_details[0]["kind"] == "dispatch_skipped"
+            else "worker_failure"
+        )
     elif terminal:
         stop_reason = "terminal"
     elif deadline_stopped:
@@ -481,8 +488,10 @@ def _run_slot(
                     candidate_publishers=publishers,
                     warnings=capture_warnings,
                 )
-            except WorkerClaimUnavailable as exc:
-                errors.put(str(exc))
+            except WorkerClaimUnavailable:
+                detail = dispatch_skipped_detail()
+                failure_details.put(detail)
+                errors.put(_format_worker_failure_detail(detail))
             except WorkerInvocationError:
                 # The failure and recovery decision are durable; another task may
                 # now be claimable, so the stateless slot continues pulling.
@@ -596,8 +605,10 @@ def _run_persistent_slot(
                             candidate_publishers=publishers,
                             warnings=capture_warnings,
                         )
-                    except WorkerClaimUnavailable as exc:
-                        errors.put(str(exc))
+                    except WorkerClaimUnavailable:
+                        errors.put(
+                            _format_worker_failure_detail(dispatch_skipped_detail())
+                        )
                     except WorkerInvocationError:
                         # The runtime has durably recorded failure/recovery; this
                         # is an invocation outcome, not a service process error.

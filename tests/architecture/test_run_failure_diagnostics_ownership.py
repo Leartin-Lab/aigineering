@@ -31,6 +31,7 @@ def test_run_and_fleet_reuse_shared_exact_claim_diagnostics_owner():
         for node in ast.walk(owner)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     } == {
+        "dispatch_skipped_detail",
         "invocation_failure_detail",
         "format_worker_failure_detail",
         "safe_worker_error_messages",
@@ -55,6 +56,7 @@ def test_run_and_fleet_reuse_shared_exact_claim_diagnostics_owner():
     }
     assert fleet_imports == {
         "format_worker_failure_detail",
+        "dispatch_skipped_detail",
         "invocation_failure_detail",
     }
     fleet_calls = _calls(fleet)
@@ -72,6 +74,7 @@ def test_run_and_fleet_reuse_shared_exact_claim_diagnostics_owner():
     }
     assert run_imports == {
         "format_worker_failure_detail",
+        "dispatch_skipped_detail",
         "invocation_failure_detail",
         "add_output_limit_guidance",
         "safe_task_rejections",

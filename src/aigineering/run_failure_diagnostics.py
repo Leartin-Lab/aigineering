@@ -1,4 +1,4 @@
-"""Safe application enrichment for a durably closed Worker invocation failure."""
+"""Safe diagnostics for skipped dispatches and closed Worker failures."""
 
 from __future__ import annotations
 
@@ -7,6 +7,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from aigineering.task_diagnostics import task_invocation_failure_binding
+
+
+def dispatch_skipped_detail() -> dict[str, str]:
+    return {
+        "kind": "dispatch_skipped",
+        "status": "not_invoked",
+        "category": "claim_unavailable",
+    }
 
 
 def invocation_failure_detail(store, claimed) -> dict[str, Any]:
@@ -33,6 +41,8 @@ def invocation_failure_detail(store, claimed) -> dict[str, Any]:
 
 def format_worker_failure_detail(detail: dict[str, Any]) -> str:
     """Render fixed safe text and only identifiers admitted by the proof owner."""
+    if detail.get("kind") == "dispatch_skipped":
+        return "Worker not invoked because the claim is no longer available"
     if detail.get("status") == "invocation_failed":
         category = detail.get("category")
         status_code = detail.get("status_code")

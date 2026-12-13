@@ -20,3 +20,7 @@ need their own idempotency or reconciliation.
 
 See [signed coordination](../docs/adr/ADR-037-transactional-worker-authentication.md)
 and [lease tests](../tests/test_worker_lease_fences.py).
+
+Quick, targeted and single-cycle runs identify skipped dispatches with
+`claim_unavailable` and a fixed `not_invoked` detail. The report contains
+no provider exception or inferred failure receipt.

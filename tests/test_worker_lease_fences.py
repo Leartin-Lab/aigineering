@@ -162,3 +162,43 @@ def test_dispatch_uses_current_matching_lease(tmp_path, clock, state):
                 invoked.assert_not_called()
                 assert store.get_runtime_revision() == before
                 assert not store.get_assets_by_name(contract.outputs[0])
+
+
+@pytest.mark.parametrize("mode", ["once", "target", "quick"])
+def test_run_reports_skipped_dispatch_without_invocation(tmp_path, monkeypatch, mode):
+    import json
+    from click.testing import CliRunner
+    from aigineering.cli.main import cli
+
+    class Late(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=1)
+
+    runner = CliRunner()
+    with runner.isolated_filesystem(temp_dir=str(tmp_path)):
+        assert runner.invoke(cli, ["domain", "init"]).exit_code == 0
+        args = ["goal"]
+        if mode != "quick":
+            created = runner.invoke(
+                cli,
+                ["task", "create", "--name", "lease", "--output", "result", "--json"],
+            )
+            task_id = json.loads(created.output)["contract_id"]
+            args = ["--once"] if mode == "once" else ["--task", task_id]
+        monkeypatch.setattr(runtime, "datetime", Late)
+        with patch.object(MockWorker, "invoke") as invoke:
+            result = runner.invoke(cli, ["run", *args, "--worker", "mock", "--json"])
+            invoke.assert_not_called()
+        assert result.exit_code == 1, result.output
+        payload = json.loads(result.output)
+        assert payload["stop_reason"] == "claim_unavailable"
+        assert payload["worker_failure_details"] == [
+            {
+                "kind": "dispatch_skipped",
+                "category": "claim_unavailable",
+                "status": "not_invoked",
+            }
+        ]
+        assert "not invoked" in payload["error"]
+        assert "invocation failed" not in result.output

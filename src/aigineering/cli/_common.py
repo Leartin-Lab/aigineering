@@ -126,6 +126,7 @@ class _RunSessionScope:
     start_revision: int
     end_revision: int
     capture_warnings: tuple[str, ...] = ()
+    dispatch_skipped: bool = False
 
 
 def _session_scope_for_run(
@@ -458,6 +459,7 @@ def _run_demo(
     )
 
     from aigineering.runtime import (
+        WorkerClaimUnavailable,
         WorkerInvocationError,
         execute_claimed_package,
         run_runtime_maintenance_step,
@@ -504,6 +506,9 @@ def _run_demo(
                     candidate_publishers=publishers,
                     warnings=capture_warnings,
                 )
+        except WorkerClaimUnavailable:
+            last_submission = "claim_unavailable"
+            break
         except WorkerInvocationError:
             last_submission = "worker_failed"
             continue
@@ -530,10 +535,14 @@ def _run_demo(
     finally:
         if scope_store is not store:
             scope_store.close()
-    if capture_warnings:
+    if capture_warnings or last_submission == "claim_unavailable":
         from dataclasses import replace
 
-        scope = replace(scope, capture_warnings=tuple(capture_warnings))
+        scope = replace(
+            scope,
+            capture_warnings=tuple(capture_warnings),
+            dispatch_skipped=last_submission == "claim_unavailable",
+        )
     return store, trace_store, contract, scope
 
 
