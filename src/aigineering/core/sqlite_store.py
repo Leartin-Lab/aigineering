@@ -959,6 +959,60 @@ class SQLiteStore:
                 return
             raise ImmutableRecordConflict(table, object_id) from None
 
+    @contextmanager
+    def asset_query_inputs(self, field: str, value: str):
+        """Pin both halves of an Asset query, including any full-view fallback."""
+        with (
+            self._conn.mutex,
+            nullcontext() if self._conn.in_transaction else self.read_transaction(),
+        ):
+            if field == "name" and "\0" not in value:
+                direct = self.get_assets_by_name(value)
+                where = "json_extract(d.payload_json, '$.name') = ?"
+                params = (value,)
+            elif field == "definition_hash":
+                direct = self.get_assets_by_definition(value)
+                where = "d.definition_id = ?"
+                params = (value,)
+            elif field == "id" and (asset := self.get_asset(value)) is not None:
+                direct = [asset]
+                where = "d.definition_id = ? AND a.content_id = ?"
+                params = (asset.definition_hash, asset.content_hash)
+            else:
+                # A historical assertion may have no compatibility row.
+                yield None
+                return
+            # Proposal and graph IDs share a prefix. Check ordinary rows
+            # together, so a conflicting assertion cannot escape the scope.
+            ordinary = {
+                a.id: a.definition_hash
+                for a in direct
+                if a.id.startswith("asset:v1:")
+                and not a.definition_hash.startswith("definition:v1:")
+            }
+            if ordinary:
+                facts = self._conn.execute(
+                    "SELECT json_extract(payload_json, '$.asset.id'), "
+                    "json_extract(payload_json, '$.asset.definition_hash') "
+                    "FROM json_each(?) wanted CROSS JOIN runtime_records "
+                    "WHERE record_type = 'asset.committed' "
+                    "AND json_extract(payload_json, '$.asset.id') = wanted.value",
+                    (json.dumps(list(ordinary)),),
+                ).fetchall()
+                if len(facts) != len(ordinary) or dict(facts) != ordinary:
+                    yield None
+                    return
+            rows = self._conn.execute(
+                "SELECT c.payload_json, d.payload_json, a.payload_json "
+                "FROM asset_definitions d "
+                "JOIN asset_definition_content_assertions a USING (definition_id) "
+                "JOIN asset_contents c USING (content_id) "
+                "WHERE json_extract(d.payload_json, '$.schema_version') = 1 AND "
+                + where,
+                params,
+            ).fetchall()
+            yield direct, [tuple(map(json.loads, row)) for row in rows]
+
     @_connection_scope
     def get_content_objects(self) -> list[dict]:
         rows = self._conn.execute(

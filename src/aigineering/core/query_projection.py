@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from aigineering.core.ids import canonical_json, compute_content_hash
-from aigineering.core.asset_graph_facts import project_graph_assets
+from aigineering.core.asset_graph_facts import asset_from_graph_values
 from aigineering.core.store_capabilities import (
     AssetReader,
     ContractReader,
@@ -59,6 +60,42 @@ class ClosableQuerySnapshotReader(QuerySnapshotReader, Protocol):
     def close(self) -> None: ...
 
 
+def _graph_rows(contents, definitions, assertions):
+    by_content = {item["id"]: item for item in contents}
+    by_definition = {item["id"]: item for item in definitions}
+    for edge in assertions:
+        if edge.get("schema_version") == 1:
+            content = by_content.get(edge["content_id"])
+            definition = by_definition.get(edge["definition_id"])
+            if content is not None and definition is not None:
+                yield content, definition, edge
+
+
+def _graph_overlay(rows):
+    for content, definition, edge in rows:
+        if all(item.get("schema_version") == 1 for item in (content, definition, edge)):
+            asset = asset_from_graph_values(content, definition, edge)
+            yield asset.id, asset
+
+
+def _merge_assets(direct, overlay):
+    values = {asset.id: asset for asset in direct}
+    values.update(overlay)
+    return [values[key] for key in sorted(values)]
+
+
+def _all_assets(store, graph):
+    return _merge_assets(store.get_all_assets(), _graph_overlay(_graph_rows(*graph)))
+
+
+def _read_graph(store):
+    return (
+        store.get_content_objects(),
+        store.get_asset_definitions(),
+        store.get_definition_content_assertions(),
+    )
+
+
 class StoreQueryProjection:
     """Authoritative fallback using the Store's existing read surface."""
 
@@ -74,29 +111,36 @@ class StoreQueryProjection:
         self._reason = reason
 
     def get_asset(self, asset_id: str) -> Asset | None:
-        return next(
-            (asset for asset in self.get_all_assets() if asset.id == asset_id), None
-        )
+        return next(iter(self._assets("id", asset_id)), None)
 
     def get_assets_by_name(self, name: str) -> list[Asset]:
-        return [asset for asset in self.get_all_assets() if asset.name == name]
+        return self._assets("name", name)
 
     def get_assets_by_definition(self, definition_hash: str) -> list[Asset]:
-        return [
-            asset
-            for asset in self.get_all_assets()
-            if asset.definition_hash == definition_hash
-        ]
+        return self._assets("definition_hash", definition_hash)
 
     def get_all_assets(self) -> list[Asset]:
-        values = {
-            asset.id: asset
-            for asset in (
-                *self._store.get_all_assets(),
-                *project_graph_assets(self._store),
+        return self._assets()
+
+    def _assets(self, field: str = "", value: str = "") -> list[Asset]:
+        select = getattr(self._store, "asset_query_inputs", None)
+        with select(field, value) if callable(select) else nullcontext() as inputs:
+            if inputs is not None:
+                direct, rows = inputs
+                overlay = dict(_graph_overlay(rows))
+                if all(
+                    a.id in overlay
+                    or not a.definition_hash.startswith("definition:v1:")
+                    for a in direct
+                ):
+                    assets = _merge_assets(direct, overlay)
+                else:
+                    inputs = None
+            if inputs is None:
+                assets = _all_assets(self._store, _read_graph(self._store))
+            return (
+                [a for a in assets if getattr(a, field) == value] if field else assets
             )
-        }
-        return [values[asset_id] for asset_id in sorted(values)]
 
     def get_contract(self, contract_id: str) -> Contract | None:
         return self._store.get_contract(contract_id)
@@ -181,60 +225,34 @@ def build_query_snapshot(
 def _build_query_snapshot_from_store(
     store: QuerySnapshotReader, *, domain_id: str
 ) -> QuerySnapshot:
-    assets = StoreQueryProjection(store).get_all_assets()
+    contents, definitions, assertions = _read_graph(store)
+    assets = _all_assets(store, (contents, definitions, assertions))
     contracts = sorted(store.get_all_contracts(), key=lambda contract: contract.id)
-    asset_rows = tuple((asset.id, _wire_json(asset_to_dict(asset))) for asset in assets)
-    contract_rows = tuple(
-        (contract.id, _wire_json(contract_to_dict(contract))) for contract in contracts
-    )
-    content_rows = tuple(
-        (str(value["id"]), _wire_json(value)) for value in store.get_content_objects()
-    )
-    signed_definition_rows = tuple(
-        (str(value["id"]), _wire_json(value)) for value in store.get_asset_definitions()
-    )
-    assertion_rows = tuple(
-        (str(value["id"]), _wire_json(value))
-        for value in store.get_definition_content_assertions()
-    )
 
-    names: dict[str, list[str]] = {}
-    definitions: dict[str, list[str]] = {}
-    for asset in assets:
-        names.setdefault(asset.name, []).append(asset.id)
-        definitions.setdefault(asset.definition_hash, []).append(asset.id)
-    name_rows = tuple(
-        (name, tuple(sorted(asset_ids))) for name, asset_ids in sorted(names.items())
-    )
-    definition_rows = tuple(
-        (definition, tuple(sorted(asset_ids)))
-        for definition, asset_ids in sorted(definitions.items())
-    )
-    revision = int(store.get_runtime_revision())
+    def wire_rows(values):
+        return tuple((str(item["id"]), _wire_json(item)) for item in values)
+
+    def asset_index(field):
+        index: dict[str, list[str]] = {}
+        for asset in assets:
+            index.setdefault(getattr(asset, field), []).append(asset.id)
+        return tuple((key, tuple(ids)) for key, ids in sorted(index.items()))
+
     payload = {
-        "asset_definitions": definition_rows,
-        "asset_names": name_rows,
-        "assets": asset_rows,
-        "contracts": contract_rows,
-        "contents": content_rows,
-        "signed_definitions": signed_definition_rows,
-        "assertions": assertion_rows,
+        "asset_definitions": asset_index("definition_hash"),
+        "asset_names": asset_index("name"),
+        "assets": wire_rows(map(asset_to_dict, assets)),
+        "contracts": wire_rows(map(contract_to_dict, contracts)),
+        "contents": wire_rows(contents),
+        "signed_definitions": wire_rows(definitions),
+        "assertions": wire_rows(assertions),
         "domain_id": domain_id,
-        "revision": revision,
-        "schema": QUERY_PROJECTION_SCHEMA,
+        "revision": int(store.get_runtime_revision()),
     }
-    return QuerySnapshot(
-        domain_id=domain_id,
-        revision=revision,
-        assets=asset_rows,
-        contracts=contract_rows,
-        asset_names=name_rows,
-        asset_definitions=definition_rows,
-        contents=content_rows,
-        signed_definitions=signed_definition_rows,
-        assertions=assertion_rows,
-        digest=compute_content_hash(canonical_json(payload)),
+    digest = compute_content_hash(
+        canonical_json(dict(payload, schema=QUERY_PROJECTION_SCHEMA))
     )
+    return QuerySnapshot(**payload, digest=digest)
 
 
 def asset_from_query_json(payload: str) -> Asset:

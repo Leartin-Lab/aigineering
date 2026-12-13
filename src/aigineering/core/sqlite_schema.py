@@ -300,6 +300,7 @@ DDL_INDEXES = [
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_records_one_actor_revocation ON runtime_records(json_extract(payload_json, '$.actor_id'), json_extract(payload_json, '$.key_id')) WHERE record_type = 'actor.revoked'",
     "CREATE INDEX IF NOT EXISTS idx_published_definition ON runtime_records(json_extract(payload_json, '$.definition.id')) WHERE record_type = 'asset.definition.published'",
     "CREATE INDEX IF NOT EXISTS idx_published_content ON runtime_records(json_extract(payload_json, '$.content.id')) WHERE record_type = 'asset.content.published'",
+    "CREATE INDEX IF NOT EXISTS idx_graph_definition_name ON asset_definitions(json_extract(payload_json, '$.name'))",
     "CREATE INDEX IF NOT EXISTS idx_asset_assertions_definition ON asset_definition_content_assertions(definition_id)",
     "CREATE INDEX IF NOT EXISTS idx_asset_assertions_content ON asset_definition_content_assertions(content_id)",
 ]

@@ -243,27 +243,3 @@ def project_new_graph_assets(
             raise ValueError("assertion references an unknown content object")
         projected.append((asset_from_graph_values(content, definition, edge), record))
     return tuple(projected)
-
-
-def project_graph_assets(store) -> tuple[Asset, ...]:
-    """Build legacy-shaped read views from accepted v1 assertions."""
-    contents = {
-        str(value["id"]): value
-        for value in store.get_content_objects()
-        if value.get("schema_version") == 1
-    }
-    definitions = {
-        str(value["id"]): value
-        for value in store.get_asset_definitions()
-        if value.get("schema_version") == 1
-    }
-    assets: list[Asset] = []
-    for assertion in store.get_definition_content_assertions():
-        if assertion.get("schema_version") != 1:
-            continue
-        definition = definitions.get(str(assertion["definition_id"]))
-        content = contents.get(str(assertion["content_id"]))
-        if definition is None or content is None:
-            continue
-        assets.append(asset_from_graph_values(content, definition, assertion))
-    return tuple(sorted(assets, key=lambda asset: asset.id))

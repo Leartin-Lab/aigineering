@@ -821,3 +821,159 @@ def test_graph_batch_missing_endpoints_reject_in_assertion_order(temp_sqlite_sto
         )
     assert temp_sqlite_store.get_asset_definitions() == []
     assert temp_sqlite_store.get_all_assets() == []
+
+
+def test_scoped_query_matches_graph_overlay_without_full_reads(
+    temp_sqlite_store, monkeypatch
+):
+    store = temp_sqlite_store
+    runtime = candidate_runtime(store)
+    proposal = runtime.accept_asset(Asset(id="ignored", name="report", content="plain"))
+    first = runtime.publisher.publish(
+        _graph_batch(runtime), idempotency_key="first"
+    ).assets[0]
+    second = runtime._publish(_graph_batch(runtime, evidence={"rev": 2})[0]).assets[0]
+    assert first.id != second.id
+    assert first.content_hash == second.content_hash
+    assert first.definition_hash == second.definition_hash
+    runtime.publisher.publish(_graph_batch(runtime, "noise"), idempotency_key="other")
+    query = StoreQueryProjection(store)
+    expected = query.get_all_assets()
+    assert len(expected) == 4
+
+    def wide_read(*_args, **_kwargs):
+        pytest.fail("scoped query loaded unrelated Assets or graph objects")
+
+    for method in (
+        "get_all_assets",
+        "get_content_objects",
+        "get_asset_definitions",
+        "get_definition_content_assertions",
+    ):
+        monkeypatch.setattr(store, method, wide_read)
+    with store.read_transaction():
+        for asset in (first, second, proposal):
+            assert query.get_asset(asset.id) == asset
+        assert query.get_assets_by_name("report") == [
+            a for a in expected if a.name == "report"
+        ]
+        assert query.get_assets_by_definition(first.definition_hash) == [
+            a for a in expected if a.definition_hash == first.definition_hash
+        ]
+        assert query.get_assets_by_name("absent") == []
+        assert store._conn.in_transaction
+    assert not store._conn.in_transaction
+
+
+def test_query_filters_after_graph_override_and_keeps_graph_only_history(
+    temp_sqlite_store,
+):
+    store = temp_sqlite_store
+    runtime = candidate_runtime(store)
+    graph = runtime.publisher.publish(
+        _graph_batch(runtime), idempotency_key="graph"
+    ).assets[0]
+    query = StoreQueryProjection(store)
+    revision = store.get_runtime_revision()
+    for sql in (
+        "UPDATE assets SET definition_hash='stale' WHERE id=?",
+        "UPDATE assets SET name='stale', definition_hash='stale' WHERE id=?",
+        "DELETE FROM assets WHERE id=?",
+    ):
+        with store._conn:
+            store._conn.execute(sql, (graph.id,))
+        assert query.get_all_assets() == [graph]
+        assert query.get_assets_by_name("stale") == []
+        assert query.get_assets_by_definition("stale") == []
+        assert query.get_assets_by_name(graph.name) == [graph]
+        assert query.get_assets_by_definition(graph.definition_hash) == [graph]
+        assert query.get_asset(graph.id) == graph
+    with store._conn:
+        store._conn.execute("DELETE FROM asset_contents")
+    assert query.get_assets_by_name(graph.name) == []
+    assert query.get_asset(graph.id) is None
+    assert not store.get_all_assets()
+    assert store.get_runtime_revision() == revision
+
+
+def test_query_keeps_one_revision_across_materialized_and_graph_reads(
+    tmp_path, monkeypatch
+):
+    path = str(tmp_path / "query.db")
+    with SQLiteStore(path) as writer, SQLiteStore(path, read_only=True) as reader:
+        runtime = candidate_runtime(writer)
+        first = runtime.accept_asset(
+            Asset(id="ignored", name="report", content="first")
+        )
+        original = reader.get_assets_by_name
+        original_all = reader.get_all_assets
+        query = StoreQueryProjection(reader)
+
+        def interrupted(*args):
+            matches = original(*args) if args else original_all()
+            assert runtime.publisher.publish(
+                _graph_batch(runtime), idempotency_key="next"
+            ).accepted
+            return matches
+
+        with monkeypatch.context() as patch:
+            patch.setattr(reader, "get_assets_by_name", interrupted)
+            patch.setattr(reader, "get_all_assets", interrupted)
+            assert query.get_assets_by_name(first.name) == [first]
+        assert len(query.get_assets_by_name(first.name)) == 2
+
+
+def test_snapshot_reads_graph_families_once(temp_sqlite_store, monkeypatch):
+    from aigineering.core.query_projection import build_query_snapshot
+
+    store = temp_sqlite_store
+    runtime = candidate_runtime(store)
+    assert runtime.publisher.publish(
+        _graph_batch(runtime), idempotency_key="graph"
+    ).accepted
+    expected = build_query_snapshot(store, domain_id=runtime.genesis.id)
+    copy = store.snapshot()
+    calls = []
+    for name in (
+        "get_content_objects",
+        "get_asset_definitions",
+        "get_definition_content_assertions",
+    ):
+
+        def counted(name=name, read=getattr(copy, name)):
+            calls.append(name)
+            return read()
+
+        monkeypatch.setattr(copy, name, counted)
+    monkeypatch.setattr(store, "snapshot", lambda: copy)
+    assert build_query_snapshot(store, domain_id=runtime.genesis.id) == expected
+    assert len(calls) == len(set(calls)) == 3
+
+
+def test_query_groups_proposal_checks_and_uses_indexed_graph_names(temp_sqlite_store):
+    store = temp_sqlite_store
+    runtime = candidate_runtime(store)
+    for i in range(8):
+        runtime.accept_asset(Asset(id="ignored", name="report", content=str(i)))
+    assert runtime.publisher.publish(
+        _graph_batch(runtime), idempotency_key="graph"
+    ).accepted
+    statements = []
+    store._conn.set_trace_callback(statements.append)
+    try:
+        assert len(StoreQueryProjection(store).get_assets_by_name("report")) == 9
+    finally:
+        store._conn.set_trace_callback(None)
+    queries = [sql for sql in statements if sql.startswith("SELECT")]
+    assert len(queries) <= 3
+    plans = [
+        row[3]
+        for sql in queries
+        for row in store._conn.execute("EXPLAIN QUERY PLAN " + sql)
+    ]
+    for index in (
+        "idx_assets_name",
+        "idx_graph_definition_name",
+        "idx_runtime_records_committed_asset",
+    ):
+        assert any(index in plan for plan in plans)
