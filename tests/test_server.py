@@ -1273,3 +1273,32 @@ def test_replacement_claim_rejects_invalid_claim_type(tmp_path, monkeypatch):
     )
     assert claim.status_code == 422
     assert "Invalid claim_type" in claim.json()["detail"]
+
+
+def test_worker_submission_storage_failure_returns_unavailable(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    client, actor = _signed_client()
+    cid = _post_contract(client, actor, name="storage", outputs=["out"]).json()["id"]
+    key = _register_worker(client, actor, "storage-worker")
+    command = _worker_command(
+        actor,
+        key,
+        worker_claim_effect("storage-worker", contract_id=cid),
+        "claim:storage",
+    )
+    package = client.post("/worker/claims", json=command).json()
+    submission = _worker_submission(actor, key, package, "out: result")
+
+    def unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("private storage diagnostic")
+
+    monkeypatch.setattr(CandidateCommitter, "commit", unavailable)
+    response = client.post("/worker/submissions", json=submission)
+    assert response.status_code == 503
+    assert "private storage diagnostic" not in response.text
+    with SQLiteStore.snapshot_from_path(".aig/store.db") as store:
+        assert store.get_claim(cid)["status"] == "active"
+        assert not store.get_all_assets()
+        assert not store.scan_runtime_records(record_type="candidate.rejected")

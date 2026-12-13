@@ -10,6 +10,7 @@ from aigineering.auto_collaboration import pending_notice
 
 if TYPE_CHECKING:
     from aigineering.core.candidate_decision import CommitmentDecision
+    from aigineering.core.worker_coordination import WorkerCommandIds
 
 
 class RedisSyncPending(QueryProjectionUnavailable):
@@ -111,6 +112,23 @@ def sync_runtime(
         # A degraded optional relay cannot turn an accepted operation into a retry.
         pending = RedisSyncPending(decision=decision, identifiers=identifiers)
         pending_notice(store.get_runtime_revision(), **pending.committed_identifiers())
+
+
+def sync_worker_command(
+    store, ids: WorkerCommandIds, *, claim_id: str, contract_id: str
+) -> None:
+    """Relay an accepted claim or renewal using only the verified command IDs."""
+    sync_runtime(
+        store,
+        accepted=True,
+        identifiers={
+            "candidate_id": ids.candidate_id,
+            "receipt_id": ids.receipt_id,
+            "operation_record_id": ids.operation_record_id,
+            "claim_id": claim_id,
+            "contract_ids": [contract_id],
+        },
+    )
 
 
 def claim_next_application_package(store, **claim_options):

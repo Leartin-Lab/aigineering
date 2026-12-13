@@ -651,3 +651,61 @@ def test_recordless_trusted_claim_and_renewal_keep_legacy_fact_shapes(tmp_path):
         assert store.get_claim(contract.id) == before_rebuild
     finally:
         store.close()
+
+
+def test_worker_replay_flag_follows_authenticated_commit_under_contention(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    from aigineering.core.commitment import CandidateCommitter
+    from aigineering.runtime import submit_worker_proposal_with_decision
+
+    path = str(tmp_path / "submit.db")
+    store, *_, adapter, contract = _world(path)
+    with store:
+        claimed = claim_next_package(
+            store,
+            worker_id=adapter.worker_id,
+            claim_candidate=adapter.claim_candidate(request_id="pull"),
+        )
+        candidate = adapter.result_candidate(claimed.package, "first_result: done")
+        barrier = Barrier(2, timeout=5)
+        commit = CandidateCommitter.commit
+
+        def simultaneous(*args, **kwargs):
+            barrier.wait()
+            return commit(*args, **kwargs)
+
+        def submit():
+            with SQLiteStore(path) as db:
+                return submit_worker_proposal_with_decision(candidate, db)
+
+        with (
+            patch.object(CandidateCommitter, "commit", simultaneous),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            futures = [pool.submit(submit) for _ in range(2)]
+            results = [job.result(timeout=10) for job in futures]
+        assert sorted(row["duplicate"] for row, _ in results) == [False, True]
+        assert all(row["complete"] for row, _ in results)
+        assert len(store.get_assets_by_name(contract.outputs[0])) == 1
+        assert len(store.scan_runtime_records(record_type="claim.submitted")) == 1
+        before = store.get_runtime_revision()
+        scan = store.scan_runtime_records
+
+        def targeted_scan(**kwargs):
+            assert kwargs.get("record_type") not in (None, "candidate.committed")
+            return scan(**kwargs)
+
+        with patch.object(store, "scan_runtime_records", targeted_scan):
+            replay, decision = submit_worker_proposal_with_decision(candidate, store)
+        assert replay["duplicate"] and decision.accepted
+        assert store.get_runtime_revision() == before
+        invalid = replace(candidate, signature="invalid")
+        rejected, decision = submit_worker_proposal_with_decision(invalid, store)
+        assert not decision.accepted and not rejected["duplicate"]
+        assert (
+            decision.runtime_records[0].record_type
+            == "candidate.authentication_rejected"
+        )

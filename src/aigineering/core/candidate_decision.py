@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from aigineering.core.trace import create_entry, trace_record_from_entry
 from aigineering.protocol.candidate import CandidateProposal, candidate_usage_metadata
@@ -20,6 +20,8 @@ class CommitmentDecision:
     trace_entries: tuple[TraceEntry, ...]
     contracts: tuple[Contract, ...] = ()
     assets: tuple[Asset, ...] = ()
+    # Call outcome only. Fresh and replayed decisions have identical facts.
+    replayed: bool = field(default=False, compare=False, repr=False)
 
     @property
     def contract(self) -> Contract | None:

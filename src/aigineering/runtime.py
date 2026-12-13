@@ -36,6 +36,7 @@ from aigineering.core.candidate_decision import CommitmentDecision, trace_record
 from aigineering.core.publication_history import CandidateHistoryError
 from aigineering.core.worker_routing import is_eligible
 from aigineering.core.worker_coordination import (
+    WorkerCommandIds,
     authenticate_worker_command,
     same_worker_command_records,
 )
@@ -76,6 +77,7 @@ class ClaimedPackage:
     method_context_assets: tuple[Asset, ...]
     package: WorkerPackage
     worker_id: str
+    command_ids: WorkerCommandIds | None = None
 
 
 @dataclass(frozen=True)
@@ -341,7 +343,12 @@ def claim_next_package(
             remaining_budget,
         )
         return ClaimedPackage(
-            contract, disclosed, method_context_assets, package, worker_id
+            contract,
+            disclosed,
+            method_context_assets,
+            package,
+            worker_id,
+            command.identifiers if claim_candidate is not None else None,
         )
     if policy_blockers:
         reasons = [reason for exc in policy_blockers for reason in exc.reasons]
@@ -706,10 +713,6 @@ def submit_worker_proposal_with_decision(
     trace = trace_store if trace_store is not None else store
     if proposal.claim_binding is None:
         raise ValueError("worker Candidate requires an explicit claim binding")
-    duplicate = any(
-        record.payload.get("candidate_id") == proposal.id
-        for _, record in store.scan_runtime_records(record_type="candidate.committed")
-    )
     try:
         decision = CandidateCommitter(store, trace).commit(proposal)
     except (CandidateCommitRejected, CandidateHistoryError):
@@ -722,7 +725,7 @@ def submit_worker_proposal_with_decision(
         raise
     except sqlite3.Error as exc:
         raise WorkerSubmissionCommitError(
-            f"Candidate commitment infrastructure failed: {exc}"
+            "Worker submission storage unavailable"
         ) from exc
     if not decision.accepted and candidate_publishers is not None:
         process_rejected_submissions(store, candidate_publishers=candidate_publishers)
@@ -742,7 +745,7 @@ def submit_worker_proposal_with_decision(
             "child_contract_id": first.id if len(decision.contracts) == 1 else None,
             "child_contract_ids": [item.id for item in decision.contracts],
             "complete": False,
-            "duplicate": duplicate,
+            "duplicate": decision.replayed,
         }
         return result, decision
     rejection_reasons = [
@@ -757,7 +760,7 @@ def submit_worker_proposal_with_decision(
         "accepted": [asset.name for asset in decision.assets],
         "rejected": rejection_reasons,
         "complete": terminal,
-        "duplicate": duplicate,
+        "duplicate": decision.replayed,
     }
     return result, decision
 

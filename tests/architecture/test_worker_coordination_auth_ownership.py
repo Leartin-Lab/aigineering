@@ -107,3 +107,26 @@ def test_writer_times_lease_after_signed_command_revalidation():
         (auth,) = [n.lineno for n in calls if ast.unparse(n.func) == validator]
         (clock,) = [n.lineno for n in calls if ast.unparse(n.func) == "datetime.now"]
         assert begin < auth < clock
+
+
+def test_worker_submission_uses_transaction_outcome_and_claims_share_relay():
+    def calls(path, name):
+        function = next(
+            node
+            for node in _tree("src/aigineering/" + path).body
+            if isinstance(node, ast.FunctionDef) and node.name == name
+        )
+        return {
+            ast.unparse(call.func)
+            for call in ast.walk(function)
+            if isinstance(call, ast.Call)
+        }
+
+    submit = calls("runtime.py", "submit_worker_proposal_with_decision")
+    assert not any(call.endswith(".scan_runtime_records") for call in submit)
+    for path, name in (
+        ("cli/worker.py", "worker_next"),
+        ("server/app.py", "claim_worker_package"),
+        ("server/app.py", "renew_worker_claim"),
+    ):
+        assert "sync_worker_command" in calls(path, name)

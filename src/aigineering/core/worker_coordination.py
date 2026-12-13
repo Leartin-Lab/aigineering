@@ -37,12 +37,24 @@ def same_worker_command_records(
 
 
 @dataclass(frozen=True)
+class WorkerCommandIds:
+    candidate_id: str
+    receipt_id: str
+    operation_record_id: str
+
+
+@dataclass(frozen=True)
 class AuthenticatedWorkerCommand:
     """One signed, actor-bound, single-use coordination request."""
 
     candidate: CandidateProposal
     payload: Mapping[str, Any]
     runtime_records: tuple[RuntimeRecord, ...]
+
+    @property
+    def identifiers(self) -> WorkerCommandIds:
+        receipt, request = self.runtime_records
+        return WorkerCommandIds(self.candidate.id, receipt.id, request.id)
 
 
 def compile_worker_command(

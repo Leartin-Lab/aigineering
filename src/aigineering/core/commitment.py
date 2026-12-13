@@ -219,7 +219,9 @@ class CandidateCommitter:
         try:
             historical = self._store.read_candidate_publication(candidate.id)
             if historical:
-                return committed_candidate_decision(receipt, historical)
+                return replace(
+                    committed_candidate_decision(receipt, historical), replayed=True
+                )
         except CandidateHistoryError:
             raise
         except (TypeError, ValueError) as exc:

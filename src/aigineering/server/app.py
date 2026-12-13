@@ -30,6 +30,7 @@ from aigineering.runtime_services import (
     RedisSyncPending,
     claim_next_application_package,
     sync_runtime,
+    sync_worker_command,
 )
 from aigineering.runtime import (
     WorkerSubmissionCommitError,
@@ -38,7 +39,10 @@ from aigineering.runtime import (
 
 from aigineering.core.commitment import CandidateCommitRejected, CandidateCommitter
 from aigineering.core.disclosure import redact_for_disclosure
-from aigineering.core.worker_coordination import authenticate_worker_command
+from aigineering.core.worker_coordination import (
+    authenticate_worker_command,
+    parse_worker_command_payload,
+)
 from aigineering.protocol.candidate import (
     candidate_proposal_from_dict,
 )
@@ -340,8 +344,6 @@ def _commit_candidate_request(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except WorkerSubmissionCommitError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _rejection_reason(decision) -> str:
@@ -651,10 +653,8 @@ def list_graph_assertions(
 def claim_worker_package(body: CandidateProposalRequest, store=Depends(_request_store)):
     """Authenticate and atomically claim one disclosure-bound worker package."""
     try:
-        command = authenticate_worker_command(
-            candidate_proposal_from_dict(body.model_dump()), "worker.claim", store
-        )
-        payload = command.payload
+        candidate = candidate_proposal_from_dict(body.model_dump())
+        payload = parse_worker_command_payload(candidate, "worker.claim")
         worker_id = payload["worker_id"]
         contract_id = payload["contract_id"]
         lease_seconds = payload["lease_seconds"]
@@ -663,16 +663,15 @@ def claim_worker_package(body: CandidateProposalRequest, store=Depends(_request_
             worker_id=worker_id,
             contract_id=contract_id,
             lease_seconds=lease_seconds,
-            claim_runtime_records=command.runtime_records,
-            claim_candidate=command.candidate,
+            claim_candidate=candidate,
         )
     except (LookupError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if claimed is None:
         raise HTTPException(status_code=409, detail="No eligible contract available")
-    _sync_worker_command(
+    sync_worker_command(
         store,
-        command,
+        claimed.command_ids,
         claim_id=claimed.package.claim_id,
         contract_id=claimed.package.contract_id,
     )
@@ -709,25 +708,13 @@ def renew_worker_claim(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if renewed is None:
         raise HTTPException(status_code=409, detail="Claim renewal was rejected")
-    _sync_worker_command(
-        store, command, claim_id=claim_id, contract_id=renewed["contract_id"]
+    sync_worker_command(
+        store,
+        command.identifiers,
+        claim_id=claim_id,
+        contract_id=renewed["contract_id"],
     )
     return renewed
-
-
-def _sync_worker_command(store, command, *, claim_id: str, contract_id: str):
-    receipt, request = command.runtime_records
-    sync_runtime(
-        store,
-        accepted=True,
-        identifiers={
-            "candidate_id": receipt.payload["candidate_id"],
-            "receipt_id": receipt.id,
-            "operation_record_id": request.id,
-            "claim_id": claim_id,
-            "contract_ids": [contract_id],
-        },
-    )
 
 
 @app.post("/worker/submissions")
@@ -743,6 +730,10 @@ def submit_worker_candidate(
         )
         sync_runtime(store, decision=decision)
         return result
+    except WorkerSubmissionCommitError as exc:
+        raise HTTPException(
+            status_code=503, detail="Worker submission storage unavailable"
+        ) from exc
     except CandidateCommitRejected as exc:
         sync_runtime(store, decision=exc.decision)
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -365,7 +365,9 @@ def test_http_slice_validates_fresh_pair_in_candidate_commitment():
             "receipt = candidate_received_record(",
             committer.index("def _commit_locked"),
         )
-        < committer.index("return committed_candidate_decision(receipt, historical)")
+        < committer.index(
+            "committed_candidate_decision(receipt, historical), replayed=True"
+        )
         < committer.index("validate_fresh()")
         < committer.index(
             "projection_context = context_inputs.load_candidate_projection_context"

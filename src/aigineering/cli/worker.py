@@ -25,15 +25,13 @@ from aigineering.runtime import (
 from aigineering.runtime_services import (
     claim_next_application_package,
     sync_runtime,
+    sync_worker_command,
 )
 from aigineering.core.commitment import CandidateCommitRejected
 from aigineering.core.disclosure import DisclosurePolicyError, compute_disclosure
 from aigineering.core.actor_facts import load_effective_actor_keys
 from aigineering.core.domain import load_genesis
-from aigineering.core.worker_coordination import (
-    authenticate_worker_command,
-    parse_worker_command_payload,
-)
+from aigineering.core.worker_coordination import parse_worker_command_payload
 from aigineering.core.worker_routing import WorkerRegistration
 from aigineering.local_identity import (
     ensure_local_worker_host,
@@ -323,14 +321,6 @@ def worker_next(
 
     store = _persistent_store()
     try:
-        if candidate_json is not None:
-            try:
-                authenticate_worker_command(claim_candidate, "worker.claim", store)
-            except (ValueError, LookupError, json.JSONDecodeError) as exc:
-                _worker_next_error(
-                    f"Invalid signed claim Candidate: {exc}",
-                    json_output=json_output,
-                )
         try:
             if candidate_json is None:
                 worker = _PullOnlyWorker(worker_id)
@@ -366,9 +356,14 @@ def worker_next(
             return
         except (ValueError, LookupError) as exc:
             _worker_next_error(str(exc), json_output=json_output)
-        sync_runtime(store)
         if claimed is not None:
             pkg = claimed.package
+            sync_worker_command(
+                store,
+                claimed.command_ids,
+                claim_id=pkg.claim_id,
+                contract_id=pkg.contract_id,
+            )
             if json_output:
                 result = json.loads(pkg.to_json())
                 _output_json(result)
@@ -376,6 +371,7 @@ def worker_next(
                 click.echo(pkg.to_json())
             return
 
+        sync_runtime(store)
         if blocked_capability_ids:
             if json_output:
                 _output_json(

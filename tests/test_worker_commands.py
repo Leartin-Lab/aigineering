@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from click.testing import CliRunner
 from conftest import candidate_runtime, hosted_worker
 
@@ -1534,3 +1536,86 @@ def test_no_push_semantics():
                 content = f.read()
             for term in forbidden:
                 assert term not in content, f"Found push semantic '{term}' in {fpath}"
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("external", [False, True])
+def test_worker_next_pending_reports_exact_grant(
+    tmp_path, monkeypatch, deferred, external
+):
+    from aigineering.adapters.redis_query import QueryProjectionUnavailable
+
+    runner = CliRunner()
+    monkeypatch.chdir(tmp_path)
+    with SQLiteStore(".aig/store.db") as store:
+        contract, _ = _seed_contract_with_asset(store)
+    args = ["worker", "next", "--json"]
+    if external:
+        _ensure_cli_worker_identity(runner)
+        args += ["--candidate", _cli_claim_candidate_json()]
+    else:
+        # Finish local registration before interrupting the grant relay.
+        from aigineering.local_identity import ensure_local_worker_host
+        from aigineering.cli.worker import _PullOnlyWorker
+
+        with SQLiteStore(".aig/store.db") as store:
+            ensure_local_worker_host(
+                store, _PullOnlyWorker("cli-worker"), pull_only=True
+            )
+
+    class Interrupted:
+        def sync(self):
+            if deferred:
+                return False
+            raise QueryProjectionUnavailable("relay interrupted")
+
+    monkeypatch.setattr(
+        "aigineering.runtime_services.collaboration_service", lambda _: Interrupted()
+    )
+    result = runner.invoke(cli, args)
+    assert result.exit_code == (0 if deferred else 1), result.output
+    payload = json.loads(result.stderr if deferred else result.stdout)
+    if deferred:
+        assert payload["event"] == "relay_pending"
+        assert json.loads(result.stdout)["claim_id"] == payload["claim_id"]
+    else:
+        assert payload["error"] == "redis_sync_pending"
+        assert payload["candidate_accepted"] and payload["facts_retained"]
+        assert "test input content" not in result.stdout
+    with SQLiteStore(".aig/store.db") as store:
+        assert payload["revision"] == store.get_runtime_revision()
+        assert payload["contract_ids"] == [contract.id]
+        assert payload["claim_id"] == store.get_claim(contract.id)["claim_id"]
+        receipt = store.get_runtime_record(payload["receipt_id"])
+        request = store.get_runtime_record(payload["operation_record_id"])
+        assert request.record_type == "worker.claim.requested"
+        assert request.causal_parents == (receipt.id,)
+        assert receipt.payload["candidate_id"] == payload["candidate_id"]
+        assert receipt.payload["signature"] not in result.output
+
+
+def test_worker_submit_storage_failure_preserves_claim_and_redacts(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    with SQLiteStore(".aig/store.db") as store:
+        contract, _ = _seed_contract_with_asset(store)
+        submission = _candidate_json_from_package(_claimed_package(runner))
+
+        def unavailable(*args, **kwargs):
+            raise sqlite3.OperationalError("private storage diagnostic")
+
+        monkeypatch.setattr(
+            "aigineering.runtime.CandidateCommitter.commit", unavailable
+        )
+        result = runner.invoke(cli, ["worker", "submit", "--json", submission])
+        assert result.exit_code == 1
+        assert (
+            json.loads(result.output)["error"]
+            == "Worker submission storage unavailable"
+        )
+        assert store.get_claim(contract.id)["status"] == "active"
+        assert not store.scan_runtime_records(record_type="candidate.rejected")
