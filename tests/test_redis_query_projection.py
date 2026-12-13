@@ -2171,3 +2171,45 @@ def test_native_live_read_rechecks_source_after_validating_exec(tmp_path):
     finally:
         source.close()
         writer.close()
+
+
+def test_hot_lists_reuse_watched_metadata(temp_sqlite_store, monkeypatch):
+    runtime, _, _ = _facts(temp_sqlite_store)
+    client = FakeRedis()
+    query = _projection(temp_sqlite_store, runtime, client)
+    snapshot = query.rebuild()
+    key = query._generation_root(snapshot.digest) + ":meta"
+    reads = []
+    hgetall = client.hgetall
+
+    def count(name):
+        reads.append(name)
+        return hgetall(name)
+
+    monkeypatch.setattr(client, "hgetall", count)
+    for load in (
+        query.get_all_assets,
+        query.get_all_contracts,
+        query.get_asset_definitions,
+        query.get_content_objects,
+        query.get_definition_content_assertions,
+    ):
+        reads.clear()
+        assert load()
+        # Selection and WATCH each read once. Payload decoding needs no third read.
+        assert reads == [key, key]
+
+
+def test_filtered_graph_read_still_detects_unrelated_missing_payload(temp_sqlite_store):
+    runtime, _, _ = _facts(temp_sqlite_store)
+    runtime.accept_asset(build_control_plane_asset(name="other", content="more"))
+    client = FakeRedis()
+    query = _projection(temp_sqlite_store, runtime, client)
+    snapshot = query.rebuild()
+    selected, other = temp_sqlite_store.get_definition_content_assertions()
+    key = f"{query._generation_root(snapshot.digest)}:assertion:{other['id']}"
+    del client.strings[key]
+    assert query.get_definition_content_assertions(
+        definition_id=selected["definition_id"], content_id=selected["content_id"]
+    ) == [selected]
+    assert key in client.strings

@@ -274,48 +274,50 @@ class RedisQueryProjection:
             )
             raise QueryProjectionUnavailable(message) from exc
 
+    @staticmethod
+    def _object_operations(generation, kind, object_id, payload):
+        return [
+            ["SET", f"{generation}:{kind}:{object_id}", payload],
+            ["SADD", f"{generation}:{kind}s", object_id],
+        ]
+
+    def _index_entry(self, generation, index, key, object_id):
+        return ["SADD", f"{generation}:{index}:{self._index_token(key)}", object_id]
+
     def _snapshot_operations(
         self, snapshot: QuerySnapshot, generation: str
     ) -> list[list[str]]:
-        operations: list[list[str]] = []
-
-        def add(command: str, key: str, value: str) -> None:
-            operations.append([command, key, value])
-
-        for asset_id, payload in snapshot.assets:
-            add("SET", f"{generation}:asset:{asset_id}", payload)
-            add("SADD", f"{generation}:assets", asset_id)
-        for name, asset_ids in snapshot.asset_names:
-            key = f"{generation}:asset-name:{self._index_token(name)}"
-            for asset_id in asset_ids:
-                add("SADD", key, asset_id)
-        for definition, asset_ids in snapshot.asset_definitions:
-            key = f"{generation}:asset-definition:{self._index_token(definition)}"
-            for asset_id in asset_ids:
-                add("SADD", key, asset_id)
-        for contract_id, payload in snapshot.contracts:
-            add("SET", f"{generation}:contract:{contract_id}", payload)
-            add("SADD", f"{generation}:contracts", contract_id)
-        for content_id, payload in snapshot.contents:
-            add("SET", f"{generation}:content:{content_id}", payload)
-            add("SADD", f"{generation}:contents", content_id)
-        for definition_id, payload in snapshot.signed_definitions:
-            add("SET", f"{generation}:definition:{definition_id}", payload)
-            add("SADD", f"{generation}:definitions", definition_id)
+        operations = []
+        for kind, rows in (
+            ("asset", snapshot.assets),
+            ("contract", snapshot.contracts),
+            ("content", snapshot.contents),
+            ("definition", snapshot.signed_definitions),
+            ("assertion", snapshot.assertions),
+        ):
+            for object_id, payload in rows:
+                operations.extend(
+                    self._object_operations(generation, kind, object_id, payload)
+                )
+        for index, entries in (
+            ("asset-name", snapshot.asset_names),
+            ("asset-definition", snapshot.asset_definitions),
+        ):
+            for key, ids in entries:
+                operations.extend(
+                    self._index_entry(generation, index, key, item) for item in ids
+                )
         for assertion_id, payload in snapshot.assertions:
             assertion = json.loads(payload)
-            add("SET", f"{generation}:assertion:{assertion_id}", payload)
-            add("SADD", f"{generation}:assertions", assertion_id)
-            add(
-                "SADD",
-                f"{generation}:assertion-definition:{self._index_token(str(assertion['definition_id']))}",
-                assertion_id,
-            )
-            add(
-                "SADD",
-                f"{generation}:assertion-content:{self._index_token(str(assertion['content_id']))}",
-                assertion_id,
-            )
+            for field in ("definition", "content"):
+                operations.append(
+                    self._index_entry(
+                        generation,
+                        f"assertion-{field}",
+                        str(assertion[f"{field}_id"]),
+                        assertion_id,
+                    )
+                )
         return operations
 
     @staticmethod
@@ -622,9 +624,37 @@ class RedisQueryProjection:
             ) from exc
         return generation, meta
 
-    @staticmethod
-    def _record_payload(record) -> dict[str, Any]:
-        return deep_thaw(record.payload)
+    def _incremental_operations(self, generation: str, records) -> list[list[str]]:
+        operations = []
+        for _, record in records:
+            if record.record_type == "asset.committed":
+                kind, decode = "asset", asset_from_query_json
+            elif record.record_type == "contract.declared":
+                kind, decode = "contract", contract_from_query_json
+            else:
+                continue
+            value = deep_thaw(record.payload.get(kind))
+            if not isinstance(value, dict):
+                continue
+            payload = json.dumps(
+                value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            )
+            decode(payload)
+            object_id = str(value["id"])
+            operations.extend(
+                self._object_operations(generation, kind, object_id, payload)
+            )
+            if kind == "asset":
+                for index, field in (
+                    ("asset-name", "name"),
+                    ("asset-definition", "definition_hash"),
+                ):
+                    operations.append(
+                        self._index_entry(
+                            generation, index, str(value[field]), object_id
+                        )
+                    )
+        return operations
 
     def catch_up(
         self,
@@ -693,53 +723,7 @@ class RedisQueryProjection:
                         "Redis query projection generation changed during catch-up"
                     )
 
-                operations: list[list[str]] = []
-
-                def add(command: str, key: str, value: str) -> None:
-                    operations.append([command, key, value])
-
-                for _, record in records:
-                    payload = self._record_payload(record)
-                    if record.record_type == "asset.committed":
-                        asset = payload.get("asset")
-                        if isinstance(asset, dict):
-                            asset_from_query_json(json.dumps(asset))
-                            asset_id = str(asset["id"])
-                            asset_json = json.dumps(
-                                asset,
-                                sort_keys=True,
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            )
-                            add("SET", f"{generation}:asset:{asset_id}", asset_json)
-                            add("SADD", f"{generation}:assets", asset_id)
-                            add(
-                                "SADD",
-                                f"{generation}:asset-name:{self._index_token(str(asset['name']))}",
-                                asset_id,
-                            )
-                            add(
-                                "SADD",
-                                f"{generation}:asset-definition:{self._index_token(str(asset['definition_hash']))}",
-                                asset_id,
-                            )
-                    elif record.record_type == "contract.declared":
-                        contract = payload.get("contract")
-                        if isinstance(contract, dict):
-                            contract_from_query_json(json.dumps(contract))
-                            contract_id = str(contract["id"])
-                            contract_json = json.dumps(
-                                contract,
-                                sort_keys=True,
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            )
-                            add(
-                                "SET",
-                                f"{generation}:contract:{contract_id}",
-                                contract_json,
-                            )
-                            add("SADD", f"{generation}:contracts", contract_id)
+                operations = self._incremental_operations(generation, records)
                 source_fingerprint = self._prefix_fingerprint(target_revision)
                 updated_meta = {
                     "revision": str(target_revision),
@@ -842,9 +826,25 @@ class RedisQueryProjection:
             "Redis query projection source changed during fallback"
         )
 
+    def _watch_generation(self, pipeline, generation):
+        pipeline.watch(self.active_key)
+        digest = generation.rsplit(":gen:", 1)[-1]
+        if pipeline.get(self.active_key) != digest:
+            raise _RetryQueryRead("active query generation changed")
+        key = f"{generation}:meta"
+        pipeline.watch(key)
+        meta = pipeline.hgetall(key)
+        return meta, self._fence_revision(meta, expected_digest=digest)
+
+    def _check_source(self, revision, fingerprint):
+        if self._store.get_runtime_revision() != revision:
+            raise _RetryQueryRead("source advanced during query read")
+        if self._prefix_fingerprint(revision) != fingerprint:
+            raise _RetryQueryRead("source history changed during query read")
+
     def _cached(
         self,
-        operation: Callable[[Any, str, int], Any],
+        operation: Callable[[Any, str, dict[str, str]], Any],
         fallback: Callable[[], Any],
     ):
         corruption_rebuilt = False
@@ -854,17 +854,7 @@ class RedisQueryProjection:
                 generation = self._current_generation()
                 pipeline = self._client.pipeline(transaction=True)
                 try:
-                    pipeline.watch(self.active_key)
-                    active_digest = pipeline.get(self.active_key)
-                    expected_digest = generation.rsplit(":gen:", 1)[-1]
-                    if active_digest != expected_digest:
-                        raise _RetryQueryRead("active query generation changed")
-                    pipeline.watch(f"{generation}:meta")
-                    meta = pipeline.hgetall(f"{generation}:meta")
-                    cached_revision = self._fence_revision(
-                        meta,
-                        expected_digest=expected_digest,
-                    )
+                    meta, cached_revision = self._watch_generation(pipeline, generation)
                     if cached_revision is None:
                         raise CorruptQueryProjection("generation metadata is missing")
                     if cached_revision != source_revision:
@@ -885,16 +875,10 @@ class RedisQueryProjection:
                         raise QueryProjectionUnavailable(
                             "Redis query projection source history diverged"
                         )
-                    value = operation(pipeline, generation, source_revision)
+                    value = operation(pipeline, generation, meta)
                     pipeline.multi()
                     pipeline.execute()
-                    source_after = self._store.get_runtime_revision()
-                    if source_after != source_revision:
-                        raise _RetryQueryRead("source advanced during query read")
-                    if self._prefix_fingerprint(source_after) != expected_fingerprint:
-                        raise _RetryQueryRead(
-                            "source history changed during query read"
-                        )
+                    self._check_source(source_revision, expected_fingerprint)
                     return value
                 finally:
                     pipeline.reset()
@@ -951,153 +935,98 @@ class RedisQueryProjection:
         self._on_degraded(ConnectionError("Redis query projection changed during read"))
         return self._consistent_fallback(fallback)
 
-    def get_asset(self, asset_id: str):
-        def read(client, generation: str, _source_revision: int):
-            payload = client.get(f"{generation}:asset:{asset_id}")
-            if payload is None:
-                return self._fallback.get_asset(asset_id)
-            try:
-                return asset_from_query_json(payload)
-            except (TypeError, ValueError) as exc:
-                raise CorruptQueryProjection("invalid cached Asset") from exc
-
-        return self._cached(read, lambda: self._fallback.get_asset(asset_id))
-
-    def _assets_for_ids(self, client, generation: str, asset_ids) -> list:
-        ordered_ids = sorted(str(asset_id) for asset_id in asset_ids)
-        if not ordered_ids:
-            return []
-        payloads = client.mget(
-            [f"{generation}:asset:{asset_id}" for asset_id in ordered_ids]
-        )
-        if any(payload is None for payload in payloads):
-            raise CorruptQueryProjection("asset index references a missing payload")
+    @staticmethod
+    def _decode(kind: str, payload: str):
         try:
-            return [asset_from_query_json(payload) for payload in payloads]
+            if kind == "asset":
+                return asset_from_query_json(payload)
+            if kind == "contract":
+                return contract_from_query_json(payload)
+            value = json.loads(payload)
         except (TypeError, ValueError) as exc:
-            raise CorruptQueryProjection("invalid cached Asset") from exc
+            raise CorruptQueryProjection(f"invalid cached {kind}") from exc
+        if not isinstance(value, dict):
+            raise CorruptQueryProjection(f"cached {kind} must be an object")
+        return value
+
+    def _one(self, kind, object_id, fallback):
+        def read(client, generation, _meta):
+            payload = client.get(f"{generation}:{kind}:{object_id}")
+            return fallback() if payload is None else self._decode(kind, payload)
+
+        return self._cached(read, fallback)
+
+    def _many(self, kind, fallback, *, index=None):
+        def read(client, generation, meta):
+            suffix = index if index is not None else f"{kind}s"
+            ids = sorted(client.smembers(f"{generation}:{suffix}"))
+            if index is None:
+                if len(ids) != int(meta.get(f"{kind}_count", "-1")):
+                    raise CorruptQueryProjection(f"{kind} index count mismatch")
+            elif not ids:
+                return fallback()
+            if not ids:
+                return []
+            payloads = client.mget([f"{generation}:{kind}:{key}" for key in ids])
+            if any(payload is None for payload in payloads):
+                raise CorruptQueryProjection(
+                    f"{kind} index references a missing payload"
+                )
+            return [self._decode(kind, payload) for payload in payloads]
+
+        return self._cached(read, fallback)
+
+    def get_asset(self, asset_id: str):
+        return self._one("asset", asset_id, lambda: self._fallback.get_asset(asset_id))
+
+    def get_contract(self, contract_id: str):
+        return self._one(
+            "contract", contract_id, lambda: self._fallback.get_contract(contract_id)
+        )
 
     def get_assets_by_name(self, name: str) -> list:
-        def read(client, generation: str, _source_revision: int):
-            ids = client.smembers(f"{generation}:asset-name:{self._index_token(name)}")
-            if not ids:
-                return self._fallback.get_assets_by_name(name)
-            return self._assets_for_ids(client, generation, ids)
-
-        return self._cached(read, lambda: self._fallback.get_assets_by_name(name))
+        return self._many(
+            "asset",
+            lambda: self._fallback.get_assets_by_name(name),
+            index=f"asset-name:{self._index_token(name)}",
+        )
 
     def get_assets_by_definition(self, definition_hash: str) -> list:
-        def read(client, generation: str, _source_revision: int):
-            ids = client.smembers(
-                f"{generation}:asset-definition:{self._index_token(definition_hash)}"
-            )
-            if not ids:
-                return self._fallback.get_assets_by_definition(definition_hash)
-            return self._assets_for_ids(client, generation, ids)
-
-        return self._cached(
-            read,
+        return self._many(
+            "asset",
             lambda: self._fallback.get_assets_by_definition(definition_hash),
+            index=f"asset-definition:{self._index_token(definition_hash)}",
         )
 
     def get_all_assets(self) -> list:
-        def read(client, generation: str, _source_revision: int):
-            ids = client.smembers(f"{generation}:assets")
-            meta = client.hgetall(f"{generation}:meta")
-            if len(ids) != int(meta.get("asset_count", "-1")):
-                raise CorruptQueryProjection("asset index count mismatch")
-            return self._assets_for_ids(client, generation, ids)
-
-        return self._cached(read, self._fallback.get_all_assets)
-
-    def get_contract(self, contract_id: str):
-        def read(client, generation: str, _source_revision: int):
-            payload = client.get(f"{generation}:contract:{contract_id}")
-            if payload is None:
-                return self._fallback.get_contract(contract_id)
-            try:
-                return contract_from_query_json(payload)
-            except (TypeError, ValueError) as exc:
-                raise CorruptQueryProjection("invalid cached Contract") from exc
-
-        return self._cached(read, lambda: self._fallback.get_contract(contract_id))
+        return self._many("asset", self._fallback.get_all_assets)
 
     def get_all_contracts(self) -> list:
-        def read(client, generation: str, _source_revision: int):
-            ids = sorted(client.smembers(f"{generation}:contracts"))
-            meta = client.hgetall(f"{generation}:meta")
-            if len(ids) != int(meta.get("contract_count", "-1")):
-                raise CorruptQueryProjection("contract index count mismatch")
-            if not ids:
-                return []
-            payloads = client.mget(
-                [f"{generation}:contract:{contract_id}" for contract_id in ids]
-            )
-            if any(payload is None for payload in payloads):
-                raise CorruptQueryProjection(
-                    "contract index references a missing payload"
-                )
-            try:
-                return [contract_from_query_json(payload) for payload in payloads]
-            except (TypeError, ValueError) as exc:
-                raise CorruptQueryProjection("invalid cached Contract") from exc
-
-        return self._cached(read, self._fallback.get_all_contracts)
-
-    def _graph_values(self, client, generation: str, kind: str) -> list[dict]:
-        ids = sorted(client.smembers(f"{generation}:{kind}s"))
-        meta = client.hgetall(f"{generation}:meta")
-        if len(ids) != int(meta.get(f"{kind}_count", "-1")):
-            raise CorruptQueryProjection(f"{kind} index count mismatch")
-        if not ids:
-            return []
-        payloads = client.mget(
-            [f"{generation}:{kind}:{object_id}" for object_id in ids]
-        )
-        if any(payload is None for payload in payloads):
-            raise CorruptQueryProjection(f"{kind} index references a missing payload")
-        try:
-            values = [json.loads(payload) for payload in payloads]
-        except (TypeError, ValueError) as exc:
-            raise CorruptQueryProjection(f"invalid cached {kind}") from exc
-        if not all(isinstance(value, dict) for value in values):
-            raise CorruptQueryProjection(f"cached {kind} must be an object")
-        return values
+        return self._many("contract", self._fallback.get_all_contracts)
 
     def get_content_objects(self) -> list[dict]:
-        return self._cached(
-            lambda client, generation, _source_revision: self._graph_values(
-                client, generation, "content"
-            ),
-            self._fallback.get_content_objects,
-        )
+        return self._many("content", self._fallback.get_content_objects)
 
     def get_asset_definitions(self) -> list[dict]:
-        return self._cached(
-            lambda client, generation, _source_revision: self._graph_values(
-                client, generation, "definition"
-            ),
-            self._fallback.get_asset_definitions,
-        )
+        return self._many("definition", self._fallback.get_asset_definitions)
 
     def get_definition_content_assertions(
         self, *, definition_id: str = "", content_id: str = ""
     ) -> list[dict]:
-        def read(client, generation: str, _source_revision: int):
-            values = self._graph_values(client, generation, "assertion")
-            return [
-                value
-                for value in values
-                if (not definition_id or value["definition_id"] == definition_id)
-                and (not content_id or value["content_id"] == content_id)
-            ]
-
-        return self._cached(
-            read,
+        # The secondary sets cannot certify completeness. Check the entire
+        # generation's assertion index and payloads before filtering.
+        values = self._many(
+            "assertion",
             lambda: self._fallback.get_definition_content_assertions(
                 definition_id=definition_id, content_id=content_id
             ),
         )
+        return [
+            value
+            for value in values
+            if (not definition_id or value["definition_id"] == definition_id)
+            and (not content_id or value["content_id"] == content_id)
+        ]
 
     def memoize_json(
         self,
@@ -1113,17 +1042,7 @@ class RedisQueryProjection:
                 source_fingerprint = self._prefix_fingerprint(source_revision)
                 pipeline = self._client.pipeline(transaction=True)
                 try:
-                    pipeline.watch(self.active_key)
-                    active_digest = pipeline.get(self.active_key)
-                    expected_digest = generation.rsplit(":gen:", 1)[-1]
-                    if active_digest != expected_digest:
-                        raise _RetryQueryRead("active query generation changed")
-                    meta_key = f"{generation}:meta"
-                    pipeline.watch(meta_key)
-                    meta = pipeline.hgetall(meta_key)
-                    cached_revision = self._fence_revision(
-                        meta, expected_digest=expected_digest
-                    )
+                    meta, cached_revision = self._watch_generation(pipeline, generation)
                     if (
                         cached_revision != source_revision
                         or meta.get("source_fingerprint") != source_fingerprint
@@ -1156,29 +1075,17 @@ class RedisQueryProjection:
                             separators=(",", ":"),
                         )
                     else:
-                        try:
-                            value = json.loads(payload)
-                        except (TypeError, ValueError) as exc:
-                            raise CorruptQueryProjection(
-                                "invalid cached JSON view"
-                            ) from exc
-                        if not isinstance(value, dict):
-                            raise CorruptQueryProjection(
-                                "cached JSON view must be an object"
-                            )
+                        value = self._decode("JSON view", payload)
                     pipeline.multi()
                     if built:
                         pipeline.set(key, encoded)
                         # Same-value HSET is the watched invalidation for SCAN cleanup.
                         pipeline.hset(
-                            meta_key, mapping={"source_fingerprint": source_fingerprint}
+                            f"{generation}:meta",
+                            mapping={"source_fingerprint": source_fingerprint},
                         )
                     pipeline.execute()
-                    source_after = self._store.get_runtime_revision()
-                    if source_after != source_revision:
-                        raise _RetryQueryRead("source advanced during JSON read")
-                    if self._prefix_fingerprint(source_after) != source_fingerprint:
-                        raise _RetryQueryRead("source history changed during JSON read")
+                    self._check_source(source_revision, source_fingerprint)
                     return value
                 finally:
                     pipeline.reset()
@@ -1212,65 +1119,35 @@ class RedisQueryProjection:
 
     def status(self) -> dict[str, object]:
         """Return observable cache state without triggering rebuild."""
-        authoritative_revision = self._store.get_runtime_revision()
-        try:
-            active = self._active_metadata()
-        except self._redis_errors:
-            return {
-                "authoritative_revision": authoritative_revision,
-                "available": False,
-                "backend": "redis",
-                "configured": True,
-                "current": False,
-                "reason": "redis_unavailable" if self._strict else "unavailable",
-            }
-        except QueryProjectionUnavailable:
-            return {
-                "authoritative_revision": authoritative_revision,
-                "available": True,
-                "backend": "redis",
-                "configured": True,
-                "current": False,
-                "reason": "projection_invalid",
-            }
-        if active is None:
-            return {
-                "authoritative_revision": authoritative_revision,
-                "available": True,
-                "backend": "redis",
-                "configured": True,
-                "current": False,
-                "reason": "projection_missing_or_invalid",
-            }
-        generation, meta = active
-        projection_revision = int(meta["revision"])
-        try:
-            if self._prefix_fingerprint(projection_revision) != meta.get(
-                "source_fingerprint"
-            ):
-                raise QueryProjectionUnavailable(
-                    "Redis query projection source history diverged"
-                )
-        except QueryProjectionUnavailable:
-            return {
-                "active_generation": generation.rsplit(":", 1)[-1],
-                "authoritative_revision": authoritative_revision,
-                "available": True,
-                "backend": "redis",
-                "configured": True,
-                "current": False,
-                "projection_revision": projection_revision,
-                "reason": "source_diverged",
-                "schema": QUERY_PROJECTION_SCHEMA,
-            }
-        return {
-            "active_generation": generation.rsplit(":", 1)[-1],
-            "authoritative_revision": authoritative_revision,
+        revision = self._store.get_runtime_revision()
+        status = {
+            "authoritative_revision": revision,
             "available": True,
             "backend": "redis",
             "configured": True,
-            "current": projection_revision == authoritative_revision,
-            "projection_revision": projection_revision,
-            "reason": "",
-            "schema": QUERY_PROJECTION_SCHEMA,
+            "current": False,
         }
+        try:
+            active = self._active_metadata()
+        except self._redis_errors:
+            reason = "redis_unavailable" if self._strict else "unavailable"
+            return dict(status, available=False, reason=reason)
+        except QueryProjectionUnavailable:
+            return dict(status, reason="projection_invalid")
+        if active is None:
+            return dict(status, reason="projection_missing_or_invalid")
+
+        generation, meta = active
+        projected = int(meta["revision"])
+        status.update(
+            active_generation=generation.rsplit(":", 1)[-1],
+            projection_revision=projected,
+            schema=QUERY_PROJECTION_SCHEMA,
+        )
+        try:
+            matches = self._prefix_fingerprint(projected) == meta["source_fingerprint"]
+        except QueryProjectionUnavailable:
+            matches = False
+        if not matches:
+            return dict(status, reason="source_diverged")
+        return dict(status, current=projected == revision, reason="")
