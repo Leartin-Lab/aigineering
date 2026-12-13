@@ -965,7 +965,7 @@ def test_query_groups_proposal_checks_and_uses_indexed_graph_names(temp_sqlite_s
     finally:
         store._conn.set_trace_callback(None)
     queries = [sql for sql in statements if sql.startswith("SELECT")]
-    assert len(queries) <= 3
+    assert len(queries) <= 4
     plans = [
         row[3]
         for sql in queries
@@ -974,6 +974,65 @@ def test_query_groups_proposal_checks_and_uses_indexed_graph_names(temp_sqlite_s
     for index in (
         "idx_assets_name",
         "idx_graph_definition_name",
+        "idx_graph_endpoints",
+        "idx_graph_content_id",
         "idx_runtime_records_committed_asset",
     ):
         assert any(index in plan for plan in plans)
+
+
+def test_query_joins_by_asserted_endpoints_even_if_lookup_columns_drift(
+    temp_sqlite_store,
+):
+    store = temp_sqlite_store
+    runtime = candidate_runtime(store)
+    alpha, beta = (
+        runtime.publisher.publish(
+            _graph_batch(runtime, name, name.upper()), idempotency_key=name
+        ).assets[0]
+        for name in ("alpha", "beta")
+    )
+    query = StoreQueryProjection(store)
+    with store._conn:
+        store._conn.execute(
+            "UPDATE asset_definition_content_assertions SET content_id=? WHERE definition_id=?",
+            (beta.content_hash, alpha.definition_hash),
+        )
+    assert query.get_assets_by_name(alpha.name) == [alpha]
+    assert query.get_assets_by_definition(alpha.definition_hash) == [alpha]
+    with store._conn:
+        store._conn.execute("DELETE FROM assets WHERE id=?", (alpha.id,))
+        store._conn.execute(
+            "UPDATE asset_definition_content_assertions SET definition_id=?",
+            (beta.definition_hash,),
+        )
+        store._conn.execute(
+            "UPDATE asset_contents SET content_id='stale' WHERE content_id=?",
+            (alpha.content_hash,),
+        )
+        store._conn.execute(
+            "UPDATE asset_definitions SET definition_id='stale' WHERE definition_id=?",
+            (alpha.definition_hash,),
+        )
+    assert query.get_assets_by_name(alpha.name) == [alpha]
+    assert query.get_assets_by_definition(alpha.definition_hash) == [alpha]
+    assert query.get_assets_by_name(beta.name) == [beta]
+    assert query.get_asset(alpha.id) == alpha
+    assert query.get_all_assets() == sorted((alpha, beta), key=lambda a: a.id)
+
+
+def test_read_only_pre_index_database_keeps_linear_overlay(tmp_path):
+    path = str(tmp_path / "old.db")
+    with SQLiteStore(path) as store:
+        runtime = candidate_runtime(store)
+        asset = runtime.publisher.publish(
+            _graph_batch(runtime), idempotency_key="graph"
+        ).assets[0]
+        store._conn.execute("DROP INDEX idx_graph_endpoints")
+    with SQLiteStore(path, read_only=True) as reader:
+        statements = []
+        reader._conn.set_trace_callback(statements.append)
+        assert StoreQueryProjection(reader).get_assets_by_name(asset.name) == [asset]
+        assert not any(
+            "JOIN asset_definition_content_assertions" in sql for sql in statements
+        )

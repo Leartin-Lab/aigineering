@@ -2,9 +2,12 @@
 
 SQLite queries for an Asset name, definition or existing ID read matching
 materializations and graph endpoints under one connection lock and read
-snapshot. A definition-name expression index complements the existing Asset
-and assertion indexes. Compatible indexes are installed on writable open.
-Read-only opens can still operate without the new index.
+snapshot. The join uses IDs from the graph payloads so stale
+lookup columns cannot substitute another row's content. Expression indexes on
+the definition name, endpoint IDs and assertion references support that join.
+Compatible indexes are installed on writable open.
+Read-only opens without those indexes retain the full view to avoid
+joining unindexed tables.
 
 The [graph projection](004-signed-definition-content-graph.md) retains
 precedence by Asset ID before filtering. Multiple signed assertions over the

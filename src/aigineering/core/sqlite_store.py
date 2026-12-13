@@ -966,17 +966,32 @@ class SQLiteStore:
             self._conn.mutex,
             nullcontext() if self._conn.in_transaction else self.read_transaction(),
         ):
+            # A read-only pre-index database would otherwise join three scans.
+            if (
+                not field
+                or self._conn.execute(
+                    "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN "
+                    "('idx_graph_definition_name','idx_graph_definition_id',"
+                    "'idx_graph_endpoints','idx_graph_content_id')"
+                ).fetchone()[0]
+                != 4
+            ):
+                yield None
+                return
             if field == "name" and "\0" not in value:
                 direct = self.get_assets_by_name(value)
                 where = "json_extract(d.payload_json, '$.name') = ?"
                 params = (value,)
             elif field == "definition_hash":
                 direct = self.get_assets_by_definition(value)
-                where = "d.definition_id = ?"
+                where = "json_extract(d.payload_json, '$.id') = ?"
                 params = (value,)
             elif field == "id" and (asset := self.get_asset(value)) is not None:
                 direct = [asset]
-                where = "d.definition_id = ? AND a.content_id = ?"
+                where = (
+                    "json_extract(d.payload_json, '$.id') = ? AND "
+                    "json_extract(a.payload_json, '$.content_id') = ?"
+                )
                 params = (asset.definition_hash, asset.content_hash)
             else:
                 # A historical assertion may have no compatibility row.
@@ -1005,10 +1020,13 @@ class SQLiteStore:
             rows = self._conn.execute(
                 "SELECT c.payload_json, d.payload_json, a.payload_json "
                 "FROM asset_definitions d "
-                "JOIN asset_definition_content_assertions a USING (definition_id) "
-                "JOIN asset_contents c USING (content_id) "
+                "JOIN asset_definition_content_assertions a ON "
+                "json_extract(d.payload_json, '$.id') = json_extract(a.payload_json, '$.definition_id') "
+                "JOIN asset_contents c ON "
+                "json_extract(c.payload_json, '$.id') = json_extract(a.payload_json, '$.content_id') "
                 "WHERE json_extract(d.payload_json, '$.schema_version') = 1 AND "
-                + where,
+                + where
+                + " ORDER BY a.assertion_id, d.definition_id, c.content_id",
                 params,
             ).fetchall()
             yield direct, [tuple(map(json.loads, row)) for row in rows]

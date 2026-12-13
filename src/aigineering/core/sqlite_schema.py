@@ -300,7 +300,10 @@ DDL_INDEXES = [
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_records_one_actor_revocation ON runtime_records(json_extract(payload_json, '$.actor_id'), json_extract(payload_json, '$.key_id')) WHERE record_type = 'actor.revoked'",
     "CREATE INDEX IF NOT EXISTS idx_published_definition ON runtime_records(json_extract(payload_json, '$.definition.id')) WHERE record_type = 'asset.definition.published'",
     "CREATE INDEX IF NOT EXISTS idx_published_content ON runtime_records(json_extract(payload_json, '$.content.id')) WHERE record_type = 'asset.content.published'",
-    "CREATE INDEX IF NOT EXISTS idx_graph_definition_name ON asset_definitions(json_extract(payload_json, '$.name'))",
+    "CREATE INDEX IF NOT EXISTS idx_graph_definition_id ON asset_definitions(json_extract(payload_json, '$.id')) WHERE json_extract(payload_json, '$.schema_version') = 1",
+    "CREATE INDEX IF NOT EXISTS idx_graph_content_id ON asset_contents(json_extract(payload_json, '$.id'))",
+    "CREATE INDEX IF NOT EXISTS idx_graph_endpoints ON asset_definition_content_assertions(json_extract(payload_json, '$.definition_id'), json_extract(payload_json, '$.content_id'))",
+    "CREATE INDEX IF NOT EXISTS idx_graph_definition_name ON asset_definitions(json_extract(payload_json, '$.name')) WHERE json_extract(payload_json, '$.schema_version') = 1",
     "CREATE INDEX IF NOT EXISTS idx_asset_assertions_definition ON asset_definition_content_assertions(definition_id)",
     "CREATE INDEX IF NOT EXISTS idx_asset_assertions_content ON asset_definition_content_assertions(content_id)",
 ]
