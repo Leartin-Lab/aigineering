@@ -1514,3 +1514,44 @@ def test_claim_transition_numeric_types_must_match_exactly(
         )
     finally:
         store.close()
+
+
+def test_release_requires_declared_second_parent_even_outside_event_page(
+    tmp_path, monkeypatch
+):
+    db, cid, claim_id = _workspace(tmp_path, monkeypatch)
+    with SQLiteStore(db) as store:
+        terminal = create_terminal_record(cid, "cancelled")
+        store.append_runtime_record(terminal)
+        scan = store.scan_runtime_records
+        release = scan(record_type="claim.released")[0][1]
+        assert release.causal_parents[1] == terminal.id
+        revision = store.get_runtime_revision()
+        assert task_diagnostics(store, cid, claim_id, limit=1)["ok"]
+        monkeypatch.setattr(
+            store,
+            "scan_runtime_records",
+            lambda **kw: [
+                (rev, row) for rev, row in scan(**kw) if row.id != terminal.id
+            ],
+        )
+        runs = task_runs(store, cid)
+        diagnostics = task_diagnostics(store, cid, claim_id, limit=1)
+        assert not runs["ok"] and not diagnostics["ok"]
+        row = runs["data"]["runs"][0]
+        assert row["status"] == "integrity_error"
+        assert any(
+            i["code"] == "claim_transition_parent_invalid"
+            for i in row["integrity"]["issues"]
+        )
+        assert store.get_runtime_revision() == revision
+
+
+def test_single_parent_release_remains_valid(tmp_path, monkeypatch):
+    db, cid, claim_id = _workspace(tmp_path, monkeypatch)
+    with SQLiteStore(db) as store:
+        store.mark_claim_released(claim_id)
+        release = store.scan_runtime_records(record_type="claim.released")[0][1]
+        assert len(release.causal_parents) == 1
+        assert task_runs(store, cid)["ok"]
+        assert task_diagnostics(store, cid, claim_id, limit=1)["ok"]

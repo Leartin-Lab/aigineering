@@ -978,7 +978,7 @@ def _build_runs(
                     continue
             elif transition.record_type == "claim.released":
                 parents = transition.causal_parents
-                parent_valid = True
+                parent_valid = len(parents) == 1
                 if len(parents) == 2 and parents[1] in by_id:
                     source = by_id[parents[1]][1]
                     if source.record_type == "worker.invocation_failed":
