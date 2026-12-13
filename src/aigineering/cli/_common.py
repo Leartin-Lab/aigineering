@@ -198,39 +198,6 @@ def _session_scope_for_run(
     )
 
 
-def _claim_next_root_tree_package(
-    store,
-    *,
-    worker_host,
-    root_contract_id: str,
-    candidate_publishers,
-):
-    """Claim only this quick-run root or one of its current descendants."""
-    from aigineering.runtime_services import (
-        claim_next_application_package,
-        order_application_contract_ids,
-    )
-
-    contract_ids = tuple(
-        sorted(c.id for c in read_contract_tree(store, root_contract_id))
-    )
-    for contract_id in order_application_contract_ids(store, contract_ids):
-        claimed = claim_next_application_package(
-            store,
-            worker_id=worker_host.worker_id,
-            contract_id=contract_id,
-            candidate_publishers=candidate_publishers,
-            claim_candidate=worker_host.claim_candidate(
-                request_id=f"quick-run-claim:{uuid.uuid4().hex}",
-                contract_id=contract_id,
-            ),
-            expected_registration_version=worker_host.registration_version,
-        )
-        if claimed is not None:
-            return claimed
-    return None
-
-
 def _get_trace_dir() -> Path:
     """Return the trace directory (created lazily on first write)."""
     return Path(".aig/traces")
@@ -470,8 +437,10 @@ def _run_demo(
     )
     from aigineering.task_views import project_task_status
     from aigineering.runtime_services import sync_runtime
+    from aigineering.local_fleet import FleetHost, claim_fleet_slot
 
     host = ensure_local_worker_host(store, worker)
+    slot = FleetHost(host)
     publishers = ensure_local_runtime_publishers(store)
     last_submission = "none"
     capture_warnings: list[str] = []
@@ -481,11 +450,12 @@ def _run_demo(
         status = project_task_status(contract, store)
         if status["terminal"]:
             break
-        claimed = _claim_next_root_tree_package(
+        claimed = claim_fleet_slot(
             store,
-            worker_host=host,
-            root_contract_id=contract.id,
-            candidate_publishers=publishers,
+            slot,
+            publishers,
+            target_contract_id=contract.id,
+            request_prefix="quick-run-claim",
         )
         if claimed is None:
             break

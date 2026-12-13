@@ -4,7 +4,7 @@ import json
 from click.testing import CliRunner
 
 from aigineering.agent.mock import MockWorker
-from aigineering.cli._common import _claim_next_root_tree_package
+from aigineering.local_fleet import FleetHost, claim_fleet_slot
 from aigineering.cli.main import cli
 from aigineering.cli.task_state import project_task_status
 from aigineering.core.control_plane import build_control_plane_contract
@@ -248,11 +248,12 @@ def test_quick_run_claim_selection_executes_expansion_and_recovery_descendants(
     publishers = CandidatePublisherRegistry((("recovery.publish.v1", setup.publisher),))
     worker.set_output(child.name, "wrong_output: rejected on purpose")
 
-    claimed = _claim_next_root_tree_package(
+    claimed = claim_fleet_slot(
         temp_sqlite_store,
-        worker_host=host,
-        root_contract_id=root.id,
-        candidate_publishers=publishers,
+        FleetHost(host),
+        publishers,
+        target_contract_id=root.id,
+        request_prefix="quick-run-claim",
     )
     assert claimed is not None
     assert claimed.contract.id == child.id
@@ -271,11 +272,12 @@ def test_quick_run_claim_selection_executes_expansion_and_recovery_descendants(
     recovery = recoveries[0]
     worker.set_output(recovery.name, "root_result: recovered")
 
-    recovered_claim = _claim_next_root_tree_package(
+    recovered_claim = claim_fleet_slot(
         temp_sqlite_store,
-        worker_host=host,
-        root_contract_id=root.id,
-        candidate_publishers=publishers,
+        FleetHost(host),
+        publishers,
+        target_contract_id=root.id,
+        request_prefix="quick-run-claim",
     )
     assert recovered_claim is not None
     assert recovered_claim.contract.id == recovery.id

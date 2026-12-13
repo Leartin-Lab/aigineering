@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import Future
 from threading import Barrier, Event
 from types import SimpleNamespace
 
@@ -38,22 +39,11 @@ from aigineering.agent.tool_worker import ToolWorker
 from aigineering.runtime_services import RedisSyncPending
 
 
-def test_fleet_result_includes_capture_warning_completed_during_executor_join(
-    monkeypatch,
-):
-    joined_slot = []
+def _delay_fleet_join(monkeypatch, terminal, *, early_failure=None):
+    """Complete queued slots during join, after the coordinator has stopped."""
+    joined = Event()
 
-    class FakeFuture:
-        def cancelled(self):
-            return False
-
-        def done(self):
-            return False
-
-        def exception(self):
-            return None
-
-    class DelayedExecutor:
+    class JoiningExecutor:
         def __init__(self, max_workers):
             self.pending = []
 
@@ -61,71 +51,68 @@ def test_fleet_result_includes_capture_warning_completed_during_executor_join(
             return self
 
         def submit(self, function, *args):
-            self.pending.append((function, args))
-            return FakeFuture()
+            future = Future()
+            if early_failure is not None and args[1].host.kind == "first":
+                future.set_exception(early_failure)
+            else:
+                self.pending.append((function, args, future))
+            return future
 
         def __exit__(self, *_exc):
-            # Model a slot that finishes while the real executor joins after stop.
-            for function, args in self.pending:
-                function(*args)
+            for function, args, future in self.pending:
+                try:
+                    future.set_result(function(*args))
+                except BaseException as error:
+                    future.set_exception(error)
+            joined.set()
 
-    class FakeStore:
-        def __init__(self, _path):
-            pass
+    def final_projection(*_args):
+        assert joined.is_set()
+        return {"status": "completed" if terminal == "complete" else "running"}
 
-        def get_contract(self, contract_id):
-            return type("Contract", (), {"id": contract_id})()
-
-        def close(self):
-            pass
-
-        def get_runtime_revision(self):
-            return 1
-
-    class FakeProjection:
-        def __init__(self, *_args):
-            pass
-
-        def contract_view(self, _contract):
-            return type("View", (), {"terminal": "complete"})()
-
-    monkeypatch.setattr(local_fleet_module, "ThreadPoolExecutor", DelayedExecutor)
-    monkeypatch.setattr(local_fleet_module, "SQLiteStore", FakeStore)
-    monkeypatch.setattr(local_fleet_module, "RuntimeProjection", FakeProjection)
-    monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
+    fleet = local_fleet_module
+    monkeypatch.setattr(fleet, "ThreadPoolExecutor", JoiningExecutor)
     monkeypatch.setattr(
-        local_fleet_module, "ensure_local_runtime_publishers", lambda _s: {}
+        fleet,
+        "SQLiteStore",
+        lambda _: SimpleNamespace(
+            get_contract=lambda cid: SimpleNamespace(id=cid),
+            close=lambda: None,
+        ),
     )
     monkeypatch.setattr(
-        local_fleet_module, "run_runtime_maintenance_step", lambda *_a, **_k: None
+        fleet,
+        "RuntimeProjection",
+        lambda *_: SimpleNamespace(
+            contract_view=lambda _: SimpleNamespace(terminal=terminal),
+        ),
     )
-    monkeypatch.setattr(local_fleet_module, "sync_runtime", lambda _s: None)
-    monkeypatch.setattr(
-        local_fleet_module,
-        "collaboration_service",
-        lambda _s: type("Collaboration", (), {"wait": lambda *_a, **_k: None})(),
-    )
+    monkeypatch.setattr(fleet, "_final_target_projection", final_projection)
+    monkeypatch.setattr(fleet, "require_collaboration", lambda: None)
+    monkeypatch.setattr(fleet, "ensure_local_runtime_publishers", lambda _: {})
+    monkeypatch.setattr(fleet, "run_runtime_maintenance_step", lambda *a, **k: None)
+    monkeypatch.setattr(fleet, "sync_runtime", lambda _: None)
 
-    def finish_slot(
-        _db, _host, _stop, _errors, _interval, _target, warnings, _failure_details
-    ):
+
+def test_fleet_result_includes_capture_warning_completed_during_executor_join(
+    monkeypatch,
+):
+    joined_slot = []
+
+    _delay_fleet_join(monkeypatch, "complete")
+
+    def finish_slot(_db, _host, _stop, _report, _interval, _target, warnings):
         warnings.append("capture_unavailable")
         joined_slot.append(True)
 
-    def final_projection(*_args):
-        assert joined_slot
-        return {"status": "completed"}
-
     monkeypatch.setattr(local_fleet_module, "_run_slot", finish_slot)
-    monkeypatch.setattr(
-        local_fleet_module, "_final_target_projection", final_projection
-    )
     result = run_local_fleet(
         "unused.sqlite",
         (FleetHost(object()),),
         target_contract_id="task:fleet-test",
     )
     assert result.completed is True
+    assert joined_slot and not result.worker_errors
     assert result.capture_warnings == ("capture_unavailable",)
     assert result.projection == {"status": "completed"}
 
@@ -141,90 +128,12 @@ def test_fleet_result_includes_capture_warning_completed_during_executor_join(
 def test_late_unexpected_future_is_reported_safely_after_executor_join(
     monkeypatch, mode, terminal, timeout, expected_status
 ):
-    joined = []
     late_secret = "PRIVATE_LATE_EXCEPTION_SENTINEL"
     first_secret = "PRIVATE_FIRST_EXCEPTION_SENTINEL"
-
-    class Future:
-        def __init__(self, *, done=False, error=None):
-            self._done = done
-            self._error = error
-
-        def done(self):
-            return self._done
-
-        def cancelled(self):
-            return False
-
-        def exception(self):
-            return self._error
-
-        def finish(self, error=None):
-            self._done = True
-            self._error = error
-
-    class JoiningExecutor:
-        def __init__(self, max_workers):
-            self.pending = []
-
-        def __enter__(self):
-            return self
-
-        def submit(self, function, *args):
-            host = args[1].host
-            if mode == "first_error" and host.kind == "first":
-                return Future(done=True, error=RuntimeError(first_secret))
-            future = Future()
-            self.pending.append((function, args, future))
-            return future
-
-        def __exit__(self, *_exc):
-            for function, args, future in self.pending:
-                try:
-                    function(*args)
-                except BaseException as error:
-                    future.finish(error)
-                else:
-                    future.finish()
-            joined.append(True)
-
-    class FakeStore:
-        def __init__(self, _path):
-            pass
-
-        def get_contract(self, contract_id):
-            return type("Contract", (), {"id": contract_id})()
-
-        def get_runtime_revision(self):
-            return 1
-
-        def close(self):
-            pass
-
-    class FakeProjection:
-        def __init__(self, *_args):
-            pass
-
-        def contract_view(self, _contract):
-            return type("View", (), {"terminal": terminal})()
-
-    class Waiter:
-        def wait(self, *_args, **_kwargs):
-            return None
-
-    monkeypatch.setattr(local_fleet_module, "ThreadPoolExecutor", JoiningExecutor)
-    monkeypatch.setattr(local_fleet_module, "SQLiteStore", FakeStore)
-    monkeypatch.setattr(local_fleet_module, "RuntimeProjection", FakeProjection)
-    monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
-    monkeypatch.setattr(
-        local_fleet_module, "ensure_local_runtime_publishers", lambda _store: {}
-    )
-    monkeypatch.setattr(
-        local_fleet_module, "run_runtime_maintenance_step", lambda *_a, **_k: None
-    )
-    monkeypatch.setattr(local_fleet_module, "sync_runtime", lambda _store: None)
-    monkeypatch.setattr(
-        local_fleet_module, "collaboration_service", lambda _store: Waiter()
+    _delay_fleet_join(
+        monkeypatch,
+        terminal,
+        early_failure=RuntimeError(first_secret) if mode == "first_error" else None,
     )
 
     def late_slot(*_args):
@@ -232,15 +141,8 @@ def test_late_unexpected_future_is_reported_safely_after_executor_join(
 
     monkeypatch.setattr(local_fleet_module, "_run_slot", late_slot)
 
-    def final_projection(*_args):
-        assert joined
-        return {"status": "completed" if terminal == "complete" else "running"}
-
-    monkeypatch.setattr(
-        local_fleet_module, "_final_target_projection", final_projection
-    )
     hosts = tuple(
-        FleetHost(type("Host", (), {"kind": kind})())
+        FleetHost(SimpleNamespace(kind=kind))
         for kind in (("first", "late") if mode == "first_error" else ("late",))
     )
     result = run_local_fleet(
@@ -417,7 +319,7 @@ def test_persistent_fleet_surfaces_failure_when_future_is_done_before_loop(
         def __enter__(self):
             return self
 
-        def submit(self, *_args):
+        def submit(self, *_args, **_kwargs):
             return AlreadyFailedFuture()
 
         def __exit__(self, *_args):
@@ -1095,8 +997,8 @@ def test_local_cycle_skips_ineligible_slot_then_stops_after_one_claim(monkeypatc
         def get_runtime_revision(self):
             return 4
 
-        def scan_runtime_records(self, *, after_revision, through_revision):
-            return ()
+        def scan_runtime_records(self, **kwargs):
+            pytest.fail("untargeted cycle must not load a global trace window")
 
         def get_by_contract(self, _contract_id):
             return ()
@@ -1933,3 +1835,123 @@ def test_fleet_routing_requires_slot_filter_and_registration(
         assert len(store.scan_runtime_records(record_type="claim.granted")) == int(
             eligible
         )
+
+
+@pytest.mark.parametrize("phase", ["require", "claim", "execute", "sync", "idle"])
+def test_persistent_slot_releases_permit_before_wait_or_propagation(monkeypatch, phase):
+    fleet = local_fleet_module
+    gate = fleet.PullAdmissionGate()
+    stop = Event()
+    calls = []
+
+    def step(name, value=None):
+        def run(*args, **kwargs):
+            calls.append(name)
+            assert gate.active == (0 if name == "wait" else 1)
+            if name == phase:
+                raise RuntimeError(name)
+            if name == "wait":
+                stop.set()
+            return value
+
+        return run
+
+    db = SimpleNamespace(close=lambda: None, get_runtime_revision=lambda: 1)
+    monkeypatch.setattr(fleet, "SQLiteStore", lambda _: db)
+    monkeypatch.setattr(fleet, "ensure_local_runtime_publishers", lambda _: {})
+    monkeypatch.setattr(fleet, "require_collaboration", step("require"))
+    monkeypatch.setattr(
+        fleet, "claim_fleet_slot", step("claim", None if phase == "idle" else object())
+    )
+    monkeypatch.setattr(fleet, "execute_captured_package", step("execute", {}))
+    monkeypatch.setattr(fleet, "sync_runtime", step("sync"))
+    monkeypatch.setattr(
+        fleet, "collaboration_service", lambda _: SimpleNamespace(wait=step("wait"))
+    )
+
+    def serve():
+        return fleet.run_persistent_local_fleet(
+            "unused",
+            (FleetHost(object()),),
+            gate=gate,
+            stop_event=stop,
+            stop_requested=stop.is_set,
+        )
+
+    if phase == "idle":
+        assert serve() == ()
+        assert calls == ["require", "claim", "wait"]
+    else:
+        with pytest.raises(RuntimeError, match=phase):
+            serve()
+        assert calls[-1] == phase
+    assert gate.closed and gate.drained
+
+
+def test_bounded_failure_messages_follow_details_under_interleaving(
+    tmp_path, monkeypatch
+):
+    from queue import Queue
+
+    fleet = local_fleet_module
+    task = build_control_plane_contract(name="pair", outputs=("report",))
+    path, store, _ = _prepare_local_cycle_case(
+        tmp_path, monkeypatch, _CycleWorker(), (task,)
+    )
+    store.close()
+    admitted = Barrier(3, timeout=5)
+    first, second, stop = Event(), Event(), Event()
+    monkeypatch.setattr(fleet, "Event", lambda: stop)
+
+    class Interleaved(Queue):
+        def put(self, value):
+            super().put(value)
+            if isinstance(value, dict) and value.get("contract_id") == "A":
+                first.set()
+                assert second.wait(5)
+
+    def invoke(claimed, *args, **kwargs):
+        admitted.wait()
+        stop.set()
+        if claimed == "B":
+            assert first.wait(5)
+        raise fleet.WorkerInvocationError("private")
+
+    def slot(*args):
+        try:
+            original(*args)
+        finally:
+            if args[1].host == "B":
+                second.set()
+
+    def terminal(*args):
+        admitted.wait()
+        return SimpleNamespace(terminal="complete")
+
+    original = fleet._run_slot
+    monkeypatch.setattr(fleet, "_run_slot", slot)
+    monkeypatch.setattr(fleet, "Queue", Interleaved)
+    monkeypatch.setattr(
+        fleet, "RuntimeProjection", lambda *_: SimpleNamespace(contract_view=terminal)
+    )
+    monkeypatch.setattr(fleet, "claim_fleet_slot", lambda _, slot, *a, **k: slot.host)
+    monkeypatch.setattr(fleet, "execute_captured_package", invoke)
+    monkeypatch.setattr(fleet, "ensure_local_runtime_publishers", lambda _: {})
+    monkeypatch.setattr(fleet, "run_runtime_maintenance_step", lambda *a, **k: None)
+    monkeypatch.setattr(
+        fleet,
+        "_invocation_failure_detail",
+        lambda _, name: {
+            "kind": "invocation_failure",
+            "status": "invocation_failed",
+            "contract_id": name,
+        },
+    )
+    result = run_local_fleet(
+        path, (FleetHost("A"), FleetHost("B")), target_contract_id=task.id
+    )
+    assert [row["contract_id"] for row in result.worker_failure_details] == ["A", "B"]
+    assert result.worker_errors == tuple(
+        fleet._format_worker_failure_detail(detail)
+        for detail in result.worker_failure_details
+    )

@@ -75,21 +75,25 @@ def test_run_and_fleet_reuse_shared_exact_claim_diagnostics_owner():
     assert run_imports == {
         "format_worker_failure_detail",
         "dispatch_skipped_detail",
-        "invocation_failure_detail",
         "add_output_limit_guidance",
         "safe_task_rejections",
         "safe_worker_error_messages",
     }
-    for function_name in ("_run_target_pool",):
-        function = next(
-            node
-            for node in run.body
-            if isinstance(node, ast.FunctionDef) and node.name == function_name
-        )
-        assert "invocation_failure_detail" in _calls(function)
-        assert "execute_captured_package" in _calls(function)
+    owners = {
+        node.name: node
+        for node in (*fleet.body, *run.body)
+        if isinstance(node, ast.FunctionDef)
+    }
+    for name in ("_run_target_pool", "_run_slot", "run_local_cycle"):
+        calls = _calls(owners[name])
+        assert "execute_fleet_claim" in calls
+        assert not calls & {"execute_captured_package", "invocation_failure_detail"}
+    assert {
+        "execute_captured_package",
+        "dispatch_skipped_detail",
+        "_invocation_failure_detail",
+    } <= _calls(owners["execute_fleet_claim"])
     run_calls = _calls(run)
-    assert "invocation_failure_detail" in run_calls
     assert "format_worker_failure_detail" in run_calls
     assert "safe_worker_error_messages" in run_calls
     assert "safe_task_rejections" in run_calls

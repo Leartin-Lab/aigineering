@@ -30,39 +30,20 @@ def test_operational_application_claims_use_shared_ordering_boundary():
             for node in ast.walk(tree)
         )
         assert not imported_runtime_claim, path
-        if path == "src/aigineering/cli/run.py":
+        if path.endswith(("/cli/run.py", "/cli/_common.py")):
             assert "claim_next_application_package" not in _source(path)
-            local_fleet = _source("src/aigineering/local_fleet.py")
-            owner = ast.parse(local_fleet)
-            calls = [
-                node
-                for node in ast.walk(owner)
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "order_application_contract_ids"
-            ]
-            assert calls, "local cycle claim owner must preserve shared ordering"
         else:
             assert "claim_next_application_package" in _source(path), path
-
-    run_tree = ast.parse(_source("src/aigineering/cli/run.py"))
-    local_cycle_calls = [
-        node
-        for node in ast.walk(run_tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "run_local_cycle"
-    ]
-    assert local_cycle_calls, "ordinary --once must delegate to the shared cycle owner"
 
 
 def test_fleet_pulls_keep_the_slot_until_shared_selection():
     for path, functions in (
         (
             "src/aigineering/local_fleet.py",
-            ("run_local_cycle", "_run_slot", "_run_persistent_slot"),
+            ("run_local_cycle", "_run_slot"),
         ),
         ("src/aigineering/cli/run.py", ("_run_target_pool",)),
+        ("src/aigineering/cli/_common.py", ("_run_demo",)),
     ):
         tree = ast.parse(_source(path))
         owners = {
@@ -81,3 +62,20 @@ def test_fleet_pulls_keep_the_slot_until_shared_selection():
             assert len(pulls) == 1
             # Passing only slot.host discards the operator's routing filter.
             assert isinstance(pulls[0].args[1], ast.Name)
+
+
+def test_bounded_and_persistent_workers_share_the_same_pull_loop():
+    module = ast.parse(_source("src/aigineering/local_fleet.py"))
+    functions = {
+        node.name: node for node in module.body if isinstance(node, ast.FunctionDef)
+    }
+    for owner in ("run_local_fleet", "run_persistent_local_fleet"):
+        launches = [
+            node
+            for node in ast.walk(functions[owner])
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "submit"
+        ]
+        assert len(launches) == 1
+        assert ast.unparse(launches[0].args[0]) == "_run_slot"

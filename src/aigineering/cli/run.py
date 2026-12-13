@@ -27,7 +27,8 @@ from aigineering.configured_run import (
 from aigineering.local_fleet import (
     FleetHost,
     claim_fleet_slot,
-    _cycle_trace_scope,
+    execute_fleet_claim,
+    target_cycle_summary,
     run_local_cycle,
 )
 from aigineering.run_config import prepare_configured_run
@@ -63,16 +64,13 @@ from aigineering.local_identity import (
 )
 from aigineering.application import build_worker, validate_worker_id
 from aigineering.runtime import (
-    WorkerClaimUnavailable,
     WorkerInvocationError,
     run_runtime_maintenance_step,
 )
-from aigineering.task_logs import execute_captured_package
 from aigineering.run_failure_diagnostics import (
     add_output_limit_guidance,
     format_worker_failure_detail,
     dispatch_skipped_detail,
-    invocation_failure_detail,
     safe_task_rejections,
     safe_worker_error_messages,
 )
@@ -773,7 +771,6 @@ def _run_task_pool(
         raise click.exceptions.Exit(1)
     cycles: list[dict] = []
     capture_warnings: list[str] = []
-    worker_failure_details: list[dict] = []
     try:
         if target_task_id is not None:
             _require_target(store, target_task_id, cycles, json_output)
@@ -825,7 +822,6 @@ def _run_task_pool(
                 )
             )
         deadline = time.monotonic() + wait_timeout
-        candidate_publishers = ensure_local_runtime_publishers(store)
         if target_task_id is None:
             result = run_local_cycle(
                 store,
@@ -880,71 +876,52 @@ def _run_task_pool(
                 raise click.exceptions.Exit(1)
             return
 
-        _run_target_pool(
+        detail = _run_target_pool(
             store,
             hosts,
-            candidate_publishers,
+            ensure_local_runtime_publishers(store),
             target_task_id=target_task_id,
             deadline=deadline,
             interval=interval,
             cycles=cycles,
             json_output=json_output,
             capture_warnings=capture_warnings,
-            worker_failure_details=worker_failure_details,
         )
-    except (WorkerInvocationError, WorkerClaimUnavailable) as exc:
+        if detail is None:
+            return
         sync_runtime(store)
-        worker_failure_details = add_output_limit_guidance(
-            worker_failure_details, max_output_tokens=max_output_tokens
+        details = add_output_limit_guidance(
+            [detail], max_output_tokens=max_output_tokens
         )
-        failure_message = (
-            "; ".join(
-                format_worker_failure_detail(detail)
-                for detail in worker_failure_details
+        target = store.get_contract(target_task_id)
+        failure = (
+            project_task_status(target, store)
+            if target is not None
+            else {"status": "failed"}
+        )
+        failure.update(
+            ok=False,
+            error=format_worker_failure_detail(details[0]),
+            cycles=cycles,
+            capture_warnings=capture_warnings,
+            worker_failure_details=details,
+        )
+        if target is not None:
+            failure["rejections"] = safe_task_rejections(
+                failure.get("rejections", ()), details
             )
-            if worker_failure_details
-            else "worker invocation failed; exact claim diagnostics are unavailable"
-        )
-        failure = {
-            "ok": False,
-            "status": "failed",
-            "error": failure_message,
-            "cycles": cycles,
-            "capture_warnings": capture_warnings,
-            "worker_failure_details": worker_failure_details,
-        }
-        if target_task_id is not None:
-            target = store.get_contract(target_task_id)
-            if target is not None:
-                failure.update(project_task_status(target, store))
-                failure["rejections"] = safe_task_rejections(
-                    failure.get("rejections", ()), worker_failure_details
-                )
-                failure["ok"] = False
-                failure["error"] = failure_message
-                all_contracts = store.get_all_contracts()
-                tree_ids = contract_tree_ids(all_contracts, target_task_id)
-                failure["failure_categories"] = _worker_failure_categories(
-                    store, tree_ids
-                )
-                recovery_map = recovery_successor_map(store, all_contracts)
-                recovery_ids = sorted(
-                    {
-                        recovery_id
-                        for failed_id in tree_ids
-                        for recovery_id in recovery_map.get(failed_id, ())
-                    }
-                )
-                failure["recoveries"] = sorted(
-                    set(failure.get("recoveries", ())) | set(recovery_ids)
-                )
-                failure["recovery_count"] = len(failure["recoveries"])
-                failure["stop_reason"] = "worker_failure"
-                failure["next_step"] = (
-                    "Inspect aig task audit for the recorded failure category and "
-                    "recovery; run a recovery successor explicitly if one was published."
-                )
-        if isinstance(exc, WorkerClaimUnavailable):
+            all_contracts = store.get_all_contracts()
+            tree_ids = contract_tree_ids(all_contracts, target_task_id)
+            failure["failure_categories"] = _worker_failure_categories(store, tree_ids)
+            recovery_map = recovery_successor_map(store, all_contracts)
+            recoveries = set(failure.get("recoveries", ()))
+            for failed_id in tree_ids:
+                recoveries.update(recovery_map.get(failed_id, ()))
+            failure["recoveries"] = sorted(recoveries)
+            failure["recovery_count"] = len(recoveries)
+            failure["stop_reason"] = "worker_failure"
+            failure["next_step"] = _target_next_step(failure, "worker_failure")
+        if detail["kind"] == "dispatch_skipped":
             failure["stop_reason"] = "claim_unavailable"
             failure["next_step"] = "Inspect the current task and claim before retrying."
         _emit_run_result(failure, json_output)
@@ -1024,11 +1001,8 @@ def _run_target_pool(
     cycles: list[dict],
     json_output: bool,
     capture_warnings: list[str],
-    worker_failure_details: list[dict] | None = None,
-) -> None:
-    worker_failure_details = (
-        worker_failure_details if worker_failure_details is not None else []
-    )
+) -> dict | None:
+    """Emit the final target projection or return one proven or skipped failure."""
     while True:
         target = _require_target(store, target_task_id, cycles, json_output)
         sync_runtime(store)
@@ -1047,9 +1021,8 @@ def _run_target_pool(
         maintenance = run_runtime_maintenance_step(
             store, candidate_publishers=candidate_publishers
         )
-        recovered = list(maintenance.rejected_submissions)
-        claimed_packages = []
-        submissions = []
+        claimed_any = False
+        submission_status = None
         for pool_host in hosts:
             claimed = claim_fleet_slot(
                 store,
@@ -1060,47 +1033,23 @@ def _run_target_pool(
             )
             if claimed is None:
                 continue
-            claimed_packages.append(claimed)
-            try:
-                submissions.append(
-                    execute_captured_package(
-                        claimed,
-                        pool_host.host,
-                        store,
-                        db_path=".aig/store.db",
-                        candidate_publishers=candidate_publishers,
-                        warnings=capture_warnings,
-                    )
-                )
-            except WorkerClaimUnavailable:
-                worker_failure_details.append(dispatch_skipped_detail())
-                raise
-            except WorkerInvocationError:
-                worker_failure_details.append(invocation_failure_detail(store, claimed))
-                raise
+            claimed_any = True
+            submission_status, detail = execute_fleet_claim(
+                store,
+                pool_host,
+                claimed,
+                candidate_publishers,
+                ".aig/store.db",
+                capture_warnings,
+            )
+            if detail is not None:
+                return detail
 
-        end_revision = store.get_runtime_revision()
-        window_records = list(
-            store.scan_runtime_records(
-                after_revision=before_revision,
-                through_revision=end_revision,
-            )
+        summary = target_cycle_summary(
+            store, before_revision, submission_status, maintenance.rejected_submissions
         )
-        touched_contracts, unassigned_trace_ids, trace_count = _cycle_trace_scope(
-            window_records
-        )
-        if trace_count:
-            cycles.append(
-                {
-                    "contracts": touched_contracts,
-                    "unassigned_trace_ids": unassigned_trace_ids,
-                    "trace_events": trace_count,
-                    "submission_status": (
-                        submissions[-1].get("status") if submissions else None
-                    ),
-                    "rejections_recovered": recovered,
-                }
-            )
+        if summary is not None:
+            cycles.append(summary)
 
         target = store.get_contract(target_task_id)
         assert target is not None
@@ -1117,14 +1066,13 @@ def _run_target_pool(
             return
 
         timed_out = time.monotonic() >= deadline
-        idle = not claimed_packages and not recovered
+        idle = not claimed_any and not maintenance.rejected_submissions
         if timed_out or (
             idle and not _has_active_unfinished_tree_claim(store, target_task_id)
         ):
             if status.get("silent_failure_risks"):
                 status["status"] = "stalled"
             status["timed_out"] = timed_out
-            status["capture_warnings"] = list(capture_warnings)
             _finish_target_run(
                 status,
                 cycles,
