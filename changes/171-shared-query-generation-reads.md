@@ -14,3 +14,10 @@ The secondary sets alone cannot show that all entries are present.
 
 See the [projection regressions](../tests/test_redis_query_projection.py)
 and [relay policy](../docs/adr/ADR-050-optional-relay-recovery.md).
+
+Status checks now report invalid active metadata, including a missing revision
+or mismatched digest, without repairing it. A missing active pointer still
+permits a cold start. Noncanonical collection counts and assertions without
+nonempty string endpoint IDs follow the existing corruption path. A strict
+list read can rebuild the disposable generation once. Persistent corruption
+is reported to the caller.

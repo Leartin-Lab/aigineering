@@ -607,21 +607,10 @@ class RedisQueryProjection:
             return None
         generation = self._generation_root(str(digest))
         meta = self._client.hgetall(f"{generation}:meta")
-        if (
-            meta.get("status") != "ready"
-            or meta.get("domain_id") != self._domain_id
-            or meta.get("schema") != QUERY_PROJECTION_SCHEMA
-            or not meta.get("source_fingerprint")
-        ):
+        if self._fence_revision(meta, expected_digest=str(digest)) is None:
             raise QueryProjectionUnavailable(
                 "Redis query projection metadata is invalid"
             )
-        try:
-            int(meta.get("revision", "-1"))
-        except (TypeError, ValueError) as exc:
-            raise QueryProjectionUnavailable(
-                "Redis query projection metadata is invalid"
-            ) from exc
         return generation, meta
 
     def _incremental_operations(self, generation: str, records) -> list[list[str]]:
@@ -947,6 +936,11 @@ class RedisQueryProjection:
             raise CorruptQueryProjection(f"invalid cached {kind}") from exc
         if not isinstance(value, dict):
             raise CorruptQueryProjection(f"cached {kind} must be an object")
+        if kind == "assertion" and not all(
+            isinstance(value.get(field), str) and value[field]
+            for field in ("definition_id", "content_id")
+        ):
+            raise CorruptQueryProjection("cached assertion has invalid endpoints")
         return value
 
     def _one(self, kind, object_id, fallback):
@@ -961,7 +955,7 @@ class RedisQueryProjection:
             suffix = index if index is not None else f"{kind}s"
             ids = sorted(client.smembers(f"{generation}:{suffix}"))
             if index is None:
-                if len(ids) != int(meta.get(f"{kind}_count", "-1")):
+                if meta.get(f"{kind}_count") != str(len(ids)):
                     raise CorruptQueryProjection(f"{kind} index count mismatch")
             elif not ids:
                 return fallback()

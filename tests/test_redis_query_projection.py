@@ -2213,3 +2213,78 @@ def test_filtered_graph_read_still_detects_unrelated_missing_payload(temp_sqlite
         definition_id=selected["definition_id"], content_id=selected["content_id"]
     ) == [selected]
     assert key in client.strings
+
+
+@pytest.mark.parametrize("damage", ["revision", "digest", "empty"])
+def test_invalid_active_metadata_is_observed_without_repair(temp_sqlite_store, damage):
+    runtime, asset, _ = _facts(temp_sqlite_store)
+    client = FakeRedis()
+    query = RedisQueryProjection(
+        temp_sqlite_store,
+        client,
+        domain_id=runtime.genesis.id,
+        redis_errors=(FakeRedisError,),
+        strict=True,
+    )
+    snapshot = query.rebuild()
+    meta = client.hashes[query._generation_root(snapshot.digest) + ":meta"]
+    if damage == "empty":
+        meta.clear()
+    else:
+        del meta[damage]
+    versions = client._versions.copy()
+    assert query.status()["reason"] == "projection_invalid"
+    with pytest.raises(QueryProjectionUnavailable):
+        query.get_asset(asset.id)
+    assert client._versions == versions
+
+
+@pytest.mark.parametrize("count", ["bad", "01", "-1"])
+def test_invalid_generation_count_rebuilds(temp_sqlite_store, count):
+    runtime, asset, _ = _facts(temp_sqlite_store)
+    client = FakeRedis()
+    query = _projection(temp_sqlite_store, runtime, client)
+    snapshot = query.rebuild()
+    key = query._generation_root(snapshot.digest) + ":meta"
+    client.hset(key, mapping={"asset_count": count})
+    assert query.get_all_assets() == [asset]
+    assert client.hgetall(key)["asset_count"] == "1"
+
+
+@pytest.mark.parametrize("filtered", [True, False])
+def test_broken_assertion_retries_once_then_reports_corruption(
+    temp_sqlite_store, monkeypatch, filtered
+):
+    from aigineering.adapters.redis_query import CorruptQueryProjection
+
+    runtime, _, _ = _facts(temp_sqlite_store)
+    client = FakeRedis()
+    query = RedisQueryProjection(
+        temp_sqlite_store,
+        client,
+        domain_id=runtime.genesis.id,
+        redis_errors=(FakeRedisError,),
+        strict=True,
+    )
+    snapshot = query.rebuild()
+    key = (
+        query._generation_root(snapshot.digest)
+        + ":assertion:"
+        + snapshot.assertions[0][0]
+    )
+    client.set(key, "{}")
+    attempts = []
+    rebuild = query._rebuild
+
+    def broken():
+        result = rebuild()
+        attempts.append(result.digest)
+        client.set(key, '{"definition_id":"other","content_id":42}')
+        return result
+
+    monkeypatch.setattr(query, "_rebuild", broken)
+    with pytest.raises(CorruptQueryProjection):
+        query.get_definition_content_assertions(
+            definition_id="unrelated" if filtered else ""
+        )
+    assert attempts == [snapshot.digest]
