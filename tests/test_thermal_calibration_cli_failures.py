@@ -9,6 +9,7 @@ import time
 from types import SimpleNamespace
 
 from click.testing import CliRunner
+import pytest
 
 from aigineering import fleet_config, local_fleet
 from aigineering.cli.main import cli
@@ -21,13 +22,10 @@ from aigineering.task_views import contract_tree_ids, project_task_status
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "thermal_calibration"
-EXPECTED_REDIS = "redis://127.0.0.1:32770/4"
+pytestmark = pytest.mark.usefixtures("cli_test_backend")
 
 
 def _configure(tmp_path, monkeypatch, scenario):
-    redis_url = os.environ.get("AIG_REDIS_TEST_URL", EXPECTED_REDIS)
-    monkeypatch.setenv("AIGINEERING_REDIS_URL", redis_url)
-    monkeypatch.setenv("AIG_REDIS_TEST_URL", redis_url)
     tests_path = str(ROOT / "tests")
     repo_path = str(ROOT)
     monkeypatch.syspath_prepend(tests_path)

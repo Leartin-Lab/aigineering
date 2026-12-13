@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 
 from click.testing import CliRunner
 
@@ -60,16 +59,13 @@ def test_task_help_exposes_readers_and_core_lifecycle_only() -> None:
     assert "add" not in attachment_help.output
 
 
-def test_normal_task_creation_asset_publication_and_signed_cancel(tmp_path) -> None:
-    redis_url = os.getenv("AIG_REDIS_TEST_URL", "redis://127.0.0.1:32773/4")
-    env = {
-        "AIGINEERING_REDIS_URL": redis_url,
-        "AIG_REDIS_TEST_URL": redis_url,
-    }
+def test_normal_task_creation_asset_publication_and_signed_cancel(
+    tmp_path, cli_test_backend
+) -> None:
     runner = CliRunner()
 
     def invoke(args: list[str]):
-        result = runner.invoke(cli, ["-C", str(tmp_path), *args], env=env)
+        result = runner.invoke(cli, ["-C", str(tmp_path), *args])
         assert result.exit_code == 0, result.output
         return result
 
@@ -90,7 +86,6 @@ def test_normal_task_creation_asset_publication_and_signed_cancel(tmp_path) -> N
         ]
     )
     created = json.loads(create_result.output)
-    assert created["ok"] is True
     assert created["ok"] is True
     contract_id = created["contract_id"]
 

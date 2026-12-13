@@ -243,3 +243,13 @@ def select_test_relay(monkeypatch):
         monkeypatch.setenv("AIGINEERING_REDIS_URL", url)
 
     return select
+
+
+@pytest.fixture
+def cli_test_backend(monkeypatch, select_test_relay):
+    """Run portable CLI cases locally unless a test relay was allocated."""
+    if os.getenv("AIG_REDIS_TEST_URL"):
+        select_test_relay()
+    else:
+        monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
+        monkeypatch.delenv("AIGINEERING_REDIS_URL", raising=False)
