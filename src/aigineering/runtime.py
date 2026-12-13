@@ -937,7 +937,9 @@ def process_rejected_submissions(store, *, candidate_publishers=None) -> list[st
     ]
     if not rejected:
         return []
-    candidate_ids = {row.payload.get("candidate_id") for row in rejected}
+    # Match the ordered lookup below. A malformed later ID must not fail
+    # hashing during preselection and preempt earlier recovery attempts.
+    candidate_ids = {str(row.payload.get("candidate_id")) for row in rejected}
     candidates = {
         record.payload["candidate_id"]: record
         for _, record in _recovery_records(

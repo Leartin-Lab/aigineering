@@ -145,6 +145,9 @@ def test_rejection_stage_takes_fresh_bound_and_revisits_late_records(
 
 def test_mixed_rejections_keep_log_order_across_reopen(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    import pytest
+
     from aigineering.core.sqlite_store import SQLiteStore
     from aigineering.protocol.runtime_record import create_runtime_record
     from aigineering.protocol.types import Contract
@@ -186,3 +189,19 @@ def test_mixed_rejections_keep_log_order_across_reopen(tmp_path, monkeypatch):
         assert runtime.process_rejected_submissions(reopened) == []
         assert observed == sources
         assert reopened.get_runtime_revision() == before
+
+        observed.clear()
+        reopened.append_runtime_record(
+            create_runtime_record(
+                "projection.decided",
+                {
+                    "candidate_id": {"malformed": True},
+                    "contract_id": task.id,
+                    "status": "rejected",
+                    "rejections": (),
+                },
+            )
+        )
+        with pytest.raises(RuntimeError, match="no replayable raw Candidate evidence"):
+            runtime.process_rejected_submissions(reopened)
+        assert observed == sources
