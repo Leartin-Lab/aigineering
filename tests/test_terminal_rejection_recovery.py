@@ -12,6 +12,7 @@ from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.protocol.candidate import ActorKey
 from aigineering.protocol.effect_builders import contract_cancellation_effect
 from aigineering.runtime import (
+    WorkerClaimUnavailable,
     claim_next_package,
     execute_claimed_package,
     process_rejected_submissions,
@@ -52,14 +53,34 @@ def test_late_signed_submit_is_audited_without_recovery_or_terminal_rewrite(
             ("contract.cancel",),
         )
         setup.authorize_actor(key)
-        decision = CandidatePublisher(store, store, setup.genesis, key, signer).publish(
-            (contract_cancellation_effect(task.id, "explicit operator cancellation"),),
-            idempotency_key="cancel",
-        )
-        assert decision.accepted
-        terminal = store.read_task_facts(task.id, ("lifecycle.terminal",))
+        invoke = worker.invoke
+        terminal = None
+
+        def cancel_during_invocation(*args, **kwargs):
+            nonlocal terminal
+            result = invoke(*args, **kwargs)
+            decision = CandidatePublisher(
+                store, store, setup.genesis, key, signer
+            ).publish(
+                (
+                    contract_cancellation_effect(
+                        task.id, "explicit operator cancellation"
+                    ),
+                ),
+                idempotency_key="cancel",
+            )
+            assert decision.accepted
+            terminal = store.read_task_facts(task.id, ("lifecycle.terminal",))
+            return result
+
+        monkeypatch.setattr(worker, "invoke", cancel_during_invocation)
         with pytest.raises(CandidateCommitRejected):
             execute_claimed_package(claim, host, store)
+        assert terminal
+        before = store.get_runtime_revision()
+        with pytest.raises(WorkerClaimUnavailable):
+            execute_claimed_package(claim, host, store)
+        assert store.get_runtime_revision() == before
         assert store.scan_runtime_records(record_type="candidate.rejected")
         assert store.read_task_facts(task.id, ("lifecycle.terminal",)) == terminal
         before = store.get_runtime_revision()

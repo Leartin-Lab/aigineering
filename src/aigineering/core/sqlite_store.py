@@ -2947,7 +2947,14 @@ class SQLiteStore:
                 "UPDATE worker_claims SET lease_until = ?, updated_at = ? "
                 "WHERE claim_id = ? AND epoch = ? AND worker_id = ? "
                 "AND status = 'active' AND lease_until >= ?",
-                (deadline, now.isoformat(), claim_id, epoch, worker_id, now.isoformat()),
+                (
+                    deadline,
+                    now.isoformat(),
+                    claim_id,
+                    epoch,
+                    worker_id,
+                    now.isoformat(),
+                ),
             )
             if cursor.rowcount != 1:
                 self._conn.rollback()

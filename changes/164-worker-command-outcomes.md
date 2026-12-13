@@ -15,8 +15,10 @@ Strict relay interruption preserves the grant and reports those identifiers.
 With optional relay deferral the package remains available and the notice
 carries the same identifiers. No signed payload is added to the package.
 
-A submission storage error reports a fixed message through the CLI and HTTP
-503 through the API. It creates no rejection or recovery on its own.
+An unclassified SQLite error escaping submission commitment reports a fixed
+message through the CLI and HTTP 503 through the API. It creates no rejection
+or recovery on its own. Explicit claim, allowance, record and qualification
+conflicts retain their domain-specific rejection handling.
 
 See [coordination tests](../tests/test_worker_coordination_auth.py),
 [CLI tests](../tests/test_worker_commands.py) and [HTTP tests](../tests/test_server.py).

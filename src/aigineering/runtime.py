@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from heapq import merge
 from collections.abc import Callable, Mapping
 import sqlite3
 import time
@@ -717,9 +718,6 @@ def submit_worker_proposal_with_decision(
         decision = CandidateCommitter(store, trace).commit(proposal)
     except (CandidateCommitRejected, CandidateHistoryError):
         raise
-    except sqlite3.IntegrityError as exc:
-        record_candidate_rejection(proposal, str(exc), store, trace)
-        raise ValueError(str(exc)) from exc
     except (TypeError, ValueError) as exc:
         record_candidate_rejection(proposal, str(exc), store, trace)
         raise
@@ -903,36 +901,61 @@ def _recovery_source_binding(store, contract: Contract, source_record) -> dict |
         raise TaskDiagnosticError("recovery_source_integrity_error") from exc
 
 
+def _recovery_records(store, revision: int, *kinds: str):
+    """Merge indexed reads in log order at one append-only phase boundary."""
+    return merge(
+        *(
+            store.scan_runtime_records(record_type=kind, through_revision=revision)
+            for kind in kinds
+        )
+    )
+
+
+def _new_recovery(store, recovery, baseline: int, emitted: set[str]) -> bool:
+    if recovery.contract is None or recovery.contract.id in emitted:
+        return False
+    revision = store.get_contract_declaration_revision(recovery.contract.id)
+    if revision is None or revision <= baseline:
+        return False
+    emitted.add(recovery.contract.id)
+    return True
+
+
 def process_rejected_submissions(store, *, candidate_publishers=None) -> list[str]:
     """Replay recovery from every durable claim-bound Candidate rejection."""
-    processed: list[str] = []
-    records = [record for _, record in store.scan_runtime_records()]
+    baseline = store.get_runtime_revision()
+    rejected = [
+        record
+        for _, record in _recovery_records(
+            store, baseline, "candidate.rejected", "projection.decided"
+        )
+        if (
+            record.payload.get("status") == "rejected"
+            if record.record_type == "projection.decided"
+            else record.payload.get("contract_id")
+        )
+    ]
+    if not rejected:
+        return []
+    candidate_ids = {row.payload.get("candidate_id") for row in rejected}
     candidates = {
         record.payload["candidate_id"]: record
-        for record in records
-        if record.record_type in {"candidate.received", "worker.output.received"}
-        and "raw_output" in record.payload
+        for _, record in _recovery_records(
+            store, baseline, "candidate.received", "worker.output.received"
+        )
+        if "raw_output" in record.payload
+        and record.payload["candidate_id"] in candidate_ids
     }
     terminal_contracts = {
         str(record.payload["contract_id"]): str(record.payload["terminal"])
-        for record in records
-        if record.record_type == "lifecycle.terminal"
-    }
-    known_contract_ids = {
-        record.payload["contract"]["id"]
-        for record in records
-        if record.record_type == "contract.declared"
-    }
-    for record in records:
-        is_projection_rejection = (
-            record.record_type == "projection.decided"
-            and record.payload.get("status") == "rejected"
+        for _, record in store.scan_runtime_records(
+            record_type="lifecycle.terminal", through_revision=baseline
         )
-        is_candidate_rejection = record.record_type == "candidate.rejected" and bool(
-            record.payload.get("contract_id")
-        )
-        if not is_projection_rejection and not is_candidate_rejection:
-            continue
+    }
+    processed: list[str] = []
+    emitted: set[str] = set()
+    for record in rejected:
+        is_projection_rejection = record.record_type == "projection.decided"
         payload = record.payload
         contract_id = str(payload["contract_id"])
         contract = store.get_contract(contract_id)
@@ -979,11 +1002,7 @@ def process_rejected_submissions(store, *, candidate_publishers=None) -> list[st
             candidate_publishers=candidate_publishers,
             source_binding=source_binding,
         )
-        if (
-            recovery.contract is not None
-            and recovery.contract.id not in known_contract_ids
-        ):
-            known_contract_ids.add(recovery.contract.id)
+        if _new_recovery(store, recovery, baseline, emitted):
             processed.append(contract_id)
     return processed
 
@@ -1095,18 +1114,9 @@ def process_expired_claims(store, *, candidate_publishers=None) -> list[str]:
             candidate_publishers=candidate_publishers,
             source_binding=source_binding,
         )
-        declaration_revision = (
-            operational.get_contract_declaration_revision(recovery.contract.id)
-            if recovery.contract is not None
-            else None
-        )
-        if (
-            recovery.contract is not None
-            and declaration_revision is not None
-            and declaration_revision > replay_baseline_revision
-            and recovery.contract.id not in emitted_recovery_ids
+        if _new_recovery(
+            operational, recovery, replay_baseline_revision, emitted_recovery_ids
         ):
-            emitted_recovery_ids.add(recovery.contract.id)
             processed.append(contract_id)
     return processed
 
@@ -1175,16 +1185,12 @@ def _record_worker_invocation_failure(
 
 def process_worker_failures(store, *, candidate_publishers=None) -> list[str]:
     """Replay recovery scheduling for durably failed provider invocations."""
-    records = [record for _, record in store.scan_runtime_records()]
-    known_contract_ids = {
-        record.payload["contract"]["id"]
-        for record in records
-        if record.record_type == "contract.declared"
-    }
+    baseline = store.get_runtime_revision()
+    emitted: set[str] = set()
     processed: list[str] = []
-    for failure in records:
-        if failure.record_type != "worker.invocation_failed":
-            continue
+    for _, failure in store.scan_runtime_records(
+        record_type="worker.invocation_failed", through_revision=baseline
+    ):
         contract_id = str(failure.payload["contract_id"])
         contract = store.get_contract(contract_id)
         if contract is None:
@@ -1226,10 +1232,6 @@ def process_worker_failures(store, *, candidate_publishers=None) -> list[str]:
             candidate_publishers=candidate_publishers,
             source_binding=_recovery_source_binding(store, contract, failure),
         )
-        if (
-            recovery.contract is not None
-            and recovery.contract.id not in known_contract_ids
-        ):
-            known_contract_ids.add(recovery.contract.id)
+        if _new_recovery(store, recovery, baseline, emitted):
             processed.append(contract_id)
     return processed

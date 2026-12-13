@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -1275,9 +1276,10 @@ def test_replacement_claim_rejects_invalid_claim_type(tmp_path, monkeypatch):
     assert "Invalid claim_type" in claim.json()["detail"]
 
 
-def test_worker_submission_storage_failure_returns_unavailable(tmp_path, monkeypatch):
-    import sqlite3
-
+@pytest.mark.parametrize("failure", [sqlite3.OperationalError, sqlite3.IntegrityError])
+def test_worker_submission_storage_failure_returns_unavailable(
+    tmp_path, monkeypatch, failure
+):
     monkeypatch.chdir(tmp_path)
     client, actor = _signed_client()
     cid = _post_contract(client, actor, name="storage", outputs=["out"]).json()["id"]
@@ -1292,7 +1294,7 @@ def test_worker_submission_storage_failure_returns_unavailable(tmp_path, monkeyp
     submission = _worker_submission(actor, key, package, "out: result")
 
     def unavailable(*args, **kwargs):
-        raise sqlite3.OperationalError("private storage diagnostic")
+        raise failure("private storage diagnostic")
 
     monkeypatch.setattr(CandidateCommitter, "commit", unavailable)
     response = client.post("/worker/submissions", json=submission)
@@ -1302,3 +1304,6 @@ def test_worker_submission_storage_failure_returns_unavailable(tmp_path, monkeyp
         assert store.get_claim(cid)["status"] == "active"
         assert not store.get_all_assets()
         assert not store.scan_runtime_records(record_type="candidate.rejected")
+        assert not store.scan_runtime_records(
+            record_type="candidate.authentication_rejected"
+        )

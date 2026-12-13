@@ -1,6 +1,7 @@
 """Tests for worker operational commands: package and submit."""
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -1594,11 +1595,10 @@ def test_worker_next_pending_reports_exact_grant(
         assert receipt.payload["signature"] not in result.output
 
 
+@pytest.mark.parametrize("failure", [sqlite3.OperationalError, sqlite3.IntegrityError])
 def test_worker_submit_storage_failure_preserves_claim_and_redacts(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, failure
 ):
-    import sqlite3
-
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     with SQLiteStore(".aig/store.db") as store:
@@ -1606,12 +1606,22 @@ def test_worker_submit_storage_failure_preserves_claim_and_redacts(
         submission = _candidate_json_from_package(_claimed_package(runner))
 
         def unavailable(*args, **kwargs):
-            raise sqlite3.OperationalError("private storage diagnostic")
+            raise failure("private storage diagnostic")
 
-        monkeypatch.setattr(
-            "aigineering.runtime.CandidateCommitter.commit", unavailable
-        )
+        if failure is sqlite3.IntegrityError:
+            with sqlite3.connect(".aig/store.db") as db:
+                db.execute("""CREATE TRIGGER fail_submission BEFORE UPDATE ON worker_claims
+                              WHEN NEW.status = 'submitted'
+                              BEGIN SELECT RAISE(ABORT, 'private storage diagnostic'); END""")
+            db.close()
+        else:
+            monkeypatch.setattr(
+                "aigineering.runtime.CandidateCommitter.commit", unavailable
+            )
+        before = store.get_runtime_revision()
         result = runner.invoke(cli, ["worker", "submit", "--json", submission])
+        assert store.get_runtime_revision() == before
+        assert not store.get_assets_by_name("final_report")
         assert result.exit_code == 1
         assert (
             json.loads(result.output)["error"]
@@ -1619,3 +1629,6 @@ def test_worker_submit_storage_failure_preserves_claim_and_redacts(
         )
         assert store.get_claim(contract.id)["status"] == "active"
         assert not store.scan_runtime_records(record_type="candidate.rejected")
+        assert not store.scan_runtime_records(
+            record_type="candidate.authentication_rejected"
+        )
