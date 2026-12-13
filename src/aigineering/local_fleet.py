@@ -30,6 +30,7 @@ from aigineering.core.runtime_projection import RuntimeProjection
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_runtime_publishers
 from aigineering.runtime import (
+    WorkerClaimUnavailable,
     WorkerInvocationError,
     run_runtime_maintenance_step,
 )
@@ -350,6 +351,8 @@ def run_local_cycle(
                     warnings=capture_warnings,
                 )
             )
+        except WorkerClaimUnavailable as exc:
+            errors.append(str(exc))
         except WorkerInvocationError:
             detail = _invocation_failure_detail(store, claimed)
             failure_details.append(detail)
@@ -478,6 +481,8 @@ def _run_slot(
                     candidate_publishers=publishers,
                     warnings=capture_warnings,
                 )
+            except WorkerClaimUnavailable as exc:
+                errors.put(str(exc))
             except WorkerInvocationError:
                 # The failure and recovery decision are durable; another task may
                 # now be claimable, so the stateless slot continues pulling.
@@ -591,6 +596,8 @@ def _run_persistent_slot(
                             candidate_publishers=publishers,
                             warnings=capture_warnings,
                         )
+                    except WorkerClaimUnavailable as exc:
+                        errors.put(str(exc))
                     except WorkerInvocationError:
                         # The runtime has durably recorded failure/recovery; this
                         # is an invocation outcome, not a service process error.

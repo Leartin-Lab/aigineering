@@ -85,3 +85,25 @@ def test_coordination_auth_core_does_not_import_plugin_implementations():
         node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
     ]
     assert not any(module.startswith("aigineering.plugins") for module in imports)
+
+
+def test_writer_times_lease_after_signed_command_revalidation():
+    tree = _tree("src/aigineering/core/sqlite_store.py")
+    for method, validator in (
+        ("claim_contract", "validate_worker_claim_candidate"),
+        ("renew_claim", "validate_worker_renewal_candidate"),
+    ):
+        function = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == method
+        )
+        calls = [n for n in ast.walk(function) if isinstance(n, ast.Call)]
+        (begin,) = [
+            n.lineno
+            for n in calls
+            if n.args and ast.unparse(n.args[0]) == "'BEGIN IMMEDIATE'"
+        ]
+        (auth,) = [n.lineno for n in calls if ast.unparse(n.func) == validator]
+        (clock,) = [n.lineno for n in calls if ast.unparse(n.func) == "datetime.now"]
+        assert begin < auth < clock

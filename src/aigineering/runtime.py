@@ -19,6 +19,7 @@ from aigineering.core.disclosure import (
     compute_disclosure,
     disclosure_blocker,
 )
+from aigineering.core.record_conflict import ClaimBindingConflict
 from aigineering.core.store import require_operational_store
 from aigineering.plugins.recovery import (
     RecoveryDisposition,
@@ -109,6 +110,34 @@ class WorkerSubmissionCommitError(RuntimeError):
     """A valid Candidate could not be transactionally committed."""
 
 
+class WorkerClaimUnavailable(ClaimBindingConflict):
+    """Local dispatch skipped the call because the claim is no longer usable."""
+
+
+def _current_lease_seconds(claimed, store, worker_host):
+    """Avoid stale dispatch. The writer still fences every new effect."""
+    package = claimed.package
+    claim = store.get_claim(claimed.contract.id)
+    if (
+        not claim
+        or claim["status"] != "active"
+        or claim["claim_id"] != package.claim_id
+        or claim["epoch"] != package.claim_epoch
+        or claim["package_id"] != package.package_id
+        or claim["worker_id"] != claimed.worker_id
+        or (worker_host is not None and worker_host.worker_id != claimed.worker_id)
+    ):
+        raise WorkerClaimUnavailable("Worker claim changed before invocation")
+    try:
+        deadline = datetime.fromisoformat(claim["lease_until"])
+        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+    except (TypeError, ValueError) as exc:
+        raise WorkerClaimUnavailable("Invalid Worker lease before invocation") from exc
+    if remaining < 0:
+        raise WorkerClaimUnavailable("Worker lease expired before invocation")
+    return max(1, int(remaining))
+
+
 class _ClaimLeaseKeeper:
     """Renew one claim while its synchronous provider invocation is running."""
 
@@ -119,17 +148,8 @@ class _ClaimLeaseKeeper:
         self._stop = Event()
         self._failed = Event()
         self._thread: Thread | None = None
-        try:
-            deadline = datetime.fromisoformat(claimed.package.lease_until)
-            if deadline.tzinfo is None:
-                deadline = deadline.replace(tzinfo=timezone.utc)
-            lease_seconds = max(
-                1, int((deadline - datetime.now(timezone.utc)).total_seconds())
-            )
-        except (TypeError, ValueError):
-            lease_seconds = 60
-        self._lease_seconds = lease_seconds
-        self._interval = max(0.1, min(10.0, lease_seconds / 3))
+        self._lease_seconds = _current_lease_seconds(claimed, store, worker_host)
+        self._interval = max(0.1, min(10.0, self._lease_seconds / 3))
 
     def start(self) -> None:
         if not self._claimed.package.claim_id or self._worker_host is None:

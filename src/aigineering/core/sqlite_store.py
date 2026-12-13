@@ -2720,9 +2720,6 @@ class SQLiteStore:
                 "profile": package.worker_profile_id,
                 "registration": package.worker_registration_version,
             }
-        now = datetime.now(timezone.utc)
-        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
-        claim_id = f"lease:{compute_content_hash(f'{contract_id}|{worker_id}|{now.isoformat()}')}"
         try:
             self._conn.execute("BEGIN IMMEDIATE")
             from aigineering.core.runtime_projection import project_claim_view
@@ -2807,7 +2804,6 @@ class SQLiteStore:
                     (contract_id,),
                 ).fetchone()[0]
             )
-            timestamp = now_iso()
             if any(
                 self.get_runtime_record(record.id) is not None
                 for record in candidate_records
@@ -2824,6 +2820,11 @@ class SQLiteStore:
                 ),
                 None,
             )
+            # Writer contention and command validation must not consume the lease.
+            now = datetime.now(timezone.utc)
+            lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
+            claim_id = f"lease:{compute_content_hash(f'{contract_id}|{worker_id}|{now.isoformat()}')}"
+            timestamp = now.isoformat()
             self._conn.execute(
                 """INSERT INTO worker_claims (
                     claim_id, contract_id, worker_id, lease_until, status,
@@ -2885,15 +2886,13 @@ class SQLiteStore:
 
         if epoch < 1 or lease_seconds < 1:
             return None
-        now = datetime.now(timezone.utc)
-        deadline = (now + timedelta(seconds=lease_seconds)).isoformat()
         try:
             self._conn.execute("BEGIN IMMEDIATE")
             row = self._conn.execute(
-                "SELECT contract_id, worker_id, epoch, package_id, lease_until "
+                "SELECT contract_id "
                 "FROM worker_claims WHERE claim_id = ? AND epoch = ? "
-                "AND worker_id = ? AND status = 'active' AND lease_until >= ?",
-                (claim_id, epoch, worker_id, now.isoformat()),
+                "AND worker_id = ? AND status = 'active'",
+                (claim_id, epoch, worker_id),
             ).fetchone()
             if row is None:
                 self._conn.rollback()
@@ -2941,11 +2940,14 @@ class SQLiteStore:
             ):
                 self._conn.rollback()
                 return None
+            # Check the old deadline and derive its successor at the same instant.
+            now = datetime.now(timezone.utc)
+            deadline = (now + timedelta(seconds=lease_seconds)).isoformat()
             cursor = self._conn.execute(
                 "UPDATE worker_claims SET lease_until = ?, updated_at = ? "
                 "WHERE claim_id = ? AND epoch = ? AND worker_id = ? "
                 "AND status = 'active' AND lease_until >= ?",
-                (deadline, now_iso(), claim_id, epoch, worker_id, now.isoformat()),
+                (deadline, now.isoformat(), claim_id, epoch, worker_id, now.isoformat()),
             )
             if cursor.rowcount != 1:
                 self._conn.rollback()
