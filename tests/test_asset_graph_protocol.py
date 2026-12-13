@@ -72,6 +72,32 @@ def _definition(signer, actor_id: str = "human:owner", **overrides):
     return create_signed_definition(**values)
 
 
+def _graph_batch(runtime, name="report", body="shared", *, evidence=None):
+    content = create_content_object(body)
+    definition = _definition(
+        runtime.signer,
+        name=name,
+        domain_id=runtime.genesis.id,
+        actor_id=runtime.actor_key.actor_id,
+        key_id=runtime.actor_key.key_id,
+    )
+    assertion = create_definition_content_assertion(
+        domain_id=runtime.genesis.id,
+        definition_id=definition.id,
+        content_id=content.id,
+        relation_type="satisfies",
+        actor_id=runtime.actor_key.actor_id,
+        key_id=runtime.actor_key.key_id,
+        signer=runtime.signer,
+        evidence=evidence,
+    )
+    return (
+        definition_content_assertion_effect(assertion),
+        definition_publication_effect(definition),
+        content_publication_effect(content),
+    )
+
+
 def test_content_identity_uses_normalized_content_only() -> None:
     first = create_content_object("café")
     second = create_content_object("café")
@@ -542,28 +568,8 @@ def test_graph_materialization_rebuilds_strictly_and_reopens(tmp_path):
     path = str(tmp_path / "graph-materialization-rebuild.db")
     store = SQLiteStore(path)
     runtime = candidate_runtime(store)
-    definition = _definition(
-        runtime.signer,
-        actor_id=runtime.actor_key.actor_id,
-        domain_id=runtime.genesis.id,
-        key_id=runtime.actor_key.key_id,
-        name="_sys_graph_materialized",
-    )
-    content = create_content_object("rebuild graph value")
-    assertion = create_definition_content_assertion(
-        domain_id=runtime.genesis.id,
-        definition_id=definition.id,
-        content_id=content.id,
-        relation_type="satisfies",
-        actor_id=runtime.actor_key.actor_id,
-        key_id=runtime.actor_key.key_id,
-        signer=runtime.signer,
-    )
-    effects = (
-        content_publication_effect(content),
-        definition_publication_effect(definition),
-        definition_content_assertion_effect(assertion),
-    )
+    body = "rebuild graph value"
+    effects = tuple(reversed(_graph_batch(runtime, "_sys_graph_materialized", body)))
     decision = runtime.publisher.publish(
         effects, idempotency_key="graph-materialization-rebuild-control"
     )
@@ -584,38 +590,15 @@ def test_graph_materialization_rebuilds_strictly_and_reopens(tmp_path):
     try:
         assert reopened.runtime_materialization_digest() == before
         assert reopened.rebuild_runtime_materializations(strict=True) == before
-        assert reopened.get_assets_by_name("_sys_graph_materialized")[0].content == (
-            content.content
-        )
+        assert reopened.get_assets_by_name("_sys_graph_materialized")[0].content == body
     finally:
         reopened.close()
 
 
 def test_graph_assertion_materializes_compatibility_asset_with_trace_export(store):
     runtime = candidate_runtime(store, MemoryTraceStore())
-    content = create_content_object("portable")
-    definition = _definition(
-        runtime.signer,
-        actor_id=runtime.actor_key.actor_id,
-        domain_id=runtime.genesis.id,
-        key_id=runtime.actor_key.key_id,
-    )
-    assertion = create_definition_content_assertion(
-        domain_id=runtime.genesis.id,
-        definition_id=definition.id,
-        content_id=content.id,
-        relation_type="satisfies",
-        actor_id=runtime.actor_key.actor_id,
-        key_id=runtime.actor_key.key_id,
-        signer=runtime.signer,
-    )
-
     decision = runtime.publisher.publish(
-        (
-            content_publication_effect(content),
-            definition_publication_effect(definition),
-            definition_content_assertion_effect(assertion),
-        ),
+        tuple(reversed(_graph_batch(runtime, body="portable"))),
         idempotency_key="memory-graph-materialization",
     )
 
@@ -686,33 +669,12 @@ def test_graph_endpoints_and_edge_commit_atomically_in_any_effect_order(
     temp_sqlite_store,
 ) -> None:
     runtime = candidate_runtime(temp_sqlite_store)
-    content = create_content_object("atomic")
-    definition = _definition(
-        runtime.signer,
-        actor_id=runtime.actor_key.actor_id,
-        domain_id=runtime.genesis.id,
-        key_id=runtime.actor_key.key_id,
-    )
-    assertion = create_definition_content_assertion(
-        domain_id=runtime.genesis.id,
-        definition_id=definition.id,
-        content_id=content.id,
-        relation_type="satisfies",
-        actor_id=runtime.actor_key.actor_id,
-        key_id=runtime.actor_key.key_id,
-        signer=runtime.signer,
-    )
-    decision = runtime.publisher.publish(
-        (
-            definition_content_assertion_effect(assertion),
-            definition_publication_effect(definition),
-            content_publication_effect(content),
-        ),
-        idempotency_key="atomic-graph",
-    )
+    effects = _graph_batch(runtime, body="atomic")
+    decision = runtime.publisher.publish(effects, idempotency_key="atomic-graph")
     assert decision.accepted
     assert (
-        temp_sqlite_store.get_definition_content_assertions()[0]["id"] == assertion.id
+        temp_sqlite_store.get_definition_content_assertions()[0]["id"]
+        == effects[0].payload["assertion"]["id"]
     )
 
 
@@ -781,5 +743,81 @@ def test_v13_legacy_assets_migrate_without_changing_asset_identity(tmp_path) -> 
         assert assertions[0]["legacy_asset_id"] == legacy.id
         before = reopened.runtime_materialization_digest()
         assert reopened.rebuild_runtime_materializations() == before
+
+        runtime = candidate_runtime(
+            reopened,
+            genesis=runtime.genesis,
+            actor_key=runtime.actor_key,
+            signer=runtime.signer,
+        )
+        edge, definition, content = _graph_batch(runtime, legacy.name, legacy.content)
+        assert runtime.publisher.publish(
+            (definition,), idempotency_key="define"
+        ).accepted
+        ids = (definitions[0]["id"], contents[0]["id"])
+        assert reopened.published_graph_endpoints(*ids) == (False, False)
+        assert runtime.publisher.publish(
+            (content, edge), idempotency_key="assert"
+        ).accepted
+        assert reopened.published_graph_endpoints(*ids) == (False, True)
+        assert len(reopened.get_content_objects()) == 1
+        assert StoreQueryProjection(reopened).get_assets_by_name(legacy.name) == sorted(
+            reopened.get_all_assets(), key=lambda asset: asset.id
+        )
     finally:
         reopened.close()
+
+
+def test_writer_checks_only_published_endpoints(temp_sqlite_store, monkeypatch):
+    store = temp_sqlite_store
+    runtime = candidate_runtime(store)
+    assertion, definition, content = _graph_batch(runtime)
+    runtime._publish(definition)
+    runtime._publish(content)
+    scan = store.scan_runtime_records
+
+    def bounded_scan(**kwargs):
+        assert kwargs.get("record_type") not in {
+            "asset.definition.published",
+            "asset.content.published",
+        }
+        return scan(**kwargs)
+
+    monkeypatch.setattr(store, "scan_runtime_records", bounded_scan)
+    statements = []
+    store._conn.set_trace_callback(statements.append)
+    try:
+        assert runtime._publish(assertion).accepted
+    finally:
+        store._conn.set_trace_callback(None)
+    for kind in ("content", "definition"):
+        sql = next(
+            statement
+            for statement in statements
+            if f"record_type = 'asset.{kind}.published'" in statement
+            and "json_extract" in statement
+        )
+        plan = store._conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+        assert any(f"idx_published_{kind}" in row[3] for row in plan)
+
+
+def test_graph_batch_missing_endpoints_reject_in_assertion_order(temp_sqlite_store):
+    runtime = candidate_runtime(temp_sqlite_store)
+    first, definition, _ = _graph_batch(runtime)
+    second, _, _ = _graph_batch(runtime, "other", "absent")
+    for index, (effects, expected) in enumerate(
+        (
+            ((second, first, definition), "unknown signed definition"),
+            ((first, second, definition), "unknown content object"),
+        )
+    ):
+        decision = runtime.publisher.publish(
+            effects, idempotency_key=f"missing-{index}"
+        )
+        assert not decision.accepted
+        assert any(
+            expected in str(row.payload.get("reason"))
+            for row in decision.runtime_records
+        )
+    assert temp_sqlite_store.get_asset_definitions() == []
+    assert temp_sqlite_store.get_all_assets() == []

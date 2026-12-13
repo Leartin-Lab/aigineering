@@ -150,7 +150,10 @@ def project_effect_batch(
             proposed_assets[effect_index] = projection.assets[0]
             assets_by_id[projection.assets[0].id] = projection.assets[0]
 
-    _validate_graph_batch(projections, effective_context)
+    projection_records = _ordered_projection_records(projections)
+    graph_assets = project_new_graph_assets(
+        effective_context.runtime_records, projection_records
+    )
 
     contracts = tuple(
         projection.contract
@@ -160,13 +163,8 @@ def project_effect_batch(
     assets = tuple(
         asset for _, projection in projections for asset in projection.assets
     )
-    projection_records = _ordered_projection_records(projections)
     validate_output_qualification_batch(
         effective_context.runtime_records, projection_records
-    )
-    graph_assets = project_new_graph_assets(
-        effective_context.runtime_records + projection_records,
-        projection_records,
     )
     delegated_names = claimed_parent.minting_authority if claimed_parent else ()
     for record in projection_records:
@@ -274,50 +272,19 @@ def _resolve_replacement_reference(
     )
 
 
-def _validate_graph_batch(
-    projections: list[tuple[CandidateEffect, EffectProjection]],
-    context: EffectProjectionContext,
-) -> None:
-    records = tuple(
-        record for _, projection in projections for record in projection.records
-    )
-    definition_ids = {
-        str(record.payload["definition"]["id"])
-        for record in (*context.runtime_records, *records)
-        if record.record_type == "asset.definition.published"
-    }
-    content_ids = {
-        str(record.payload["content"]["id"])
-        for record in (*context.runtime_records, *records)
-        if record.record_type == "asset.content.published"
-    }
-    for record in records:
-        if record.record_type != "asset.definition-content.asserted":
-            continue
-        assertion = record.payload["assertion"]
-        if assertion["definition_id"] not in definition_ids:
-            raise ValueError("assertion references an unknown signed definition")
-        if assertion["content_id"] not in content_ids:
-            raise ValueError("assertion references an unknown content object")
-
-
 def _ordered_projection_records(
     projections: list[tuple[CandidateEffect, EffectProjection]],
 ) -> tuple[RuntimeRecord, ...]:
-    records = tuple(
-        record for _, projection in projections for record in projection.records
-    )
     graph_order = {
-        "asset.content.published": 0,
-        "asset.definition.published": 1,
-        "asset.definition-content.asserted": 2,
+        "asset.content.published": 1,
+        "asset.definition.published": 2,
+        "asset.definition-content.asserted": 3,
     }
-    graph = tuple(record for record in records if record.record_type in graph_order)
-    non_graph = tuple(
-        record for record in records if record.record_type not in graph_order
-    )
-    return non_graph + tuple(
-        sorted(graph, key=lambda record: graph_order[record.record_type])
+    return tuple(
+        sorted(
+            (record for _, projection in projections for record in projection.records),
+            key=lambda record: graph_order.get(record.record_type, 0),
+        )
     )
 
 

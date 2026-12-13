@@ -974,6 +974,22 @@ class SQLiteStore:
         return [json.loads(row["payload_json"]) for row in rows]
 
     @_connection_scope
+    def published_graph_endpoints(
+        self, definition_id: str, content_id: str
+    ) -> tuple[bool, bool]:
+        """Migration rows alone do not establish explicit endpoint publication."""
+        row = self._conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM runtime_records "
+            "WHERE record_type = 'asset.definition.published' "
+            "AND json_extract(payload_json, '$.definition.id') = ?), "
+            "EXISTS (SELECT 1 FROM runtime_records "
+            "WHERE record_type = 'asset.content.published' "
+            "AND json_extract(payload_json, '$.content.id') = ?)",
+            (definition_id, content_id),
+        ).fetchone()
+        return bool(row[0]), bool(row[1])
+
+    @_connection_scope
     def read_asset_graph_sources(self, definition_id: str, content_id: str):
         """Indexed original facts, including Definitions reused across actions."""
         rows = self._conn.execute(

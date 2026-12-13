@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from itertools import chain
 
 from aigineering.core.actor_facts import load_effective_actor_keys
 from aigineering.core.domain import load_genesis
@@ -79,19 +80,27 @@ def validate_asset_graph_record(record: RuntimeRecord, store) -> None:
     if assertion.domain_id != genesis.id:
         raise ValueError("assertion fact domain does not match Store Genesis")
     verify_definition_content_assertion(assertion, key)
-    definitions = {
-        str(item.payload["definition"]["id"])
-        for _, item in store.scan_runtime_records(
-            record_type="asset.definition.published"
+    lookup = getattr(store, "published_graph_endpoints", None)
+    if callable(lookup):
+        definition_found, content_found = lookup(
+            assertion.definition_id, assertion.content_id
         )
-    }
-    contents = {
-        str(item.payload["content"]["id"])
-        for _, item in store.scan_runtime_records(record_type="asset.content.published")
-    }
-    if assertion.definition_id not in definitions:
+    else:
+        definition_found = any(
+            item.payload["definition"]["id"] == assertion.definition_id
+            for _, item in store.scan_runtime_records(
+                record_type="asset.definition.published"
+            )
+        )
+        content_found = any(
+            item.payload["content"]["id"] == assertion.content_id
+            for _, item in store.scan_runtime_records(
+                record_type="asset.content.published"
+            )
+        )
+    if not definition_found:
         raise ValueError("assertion fact references an unknown definition")
-    if assertion.content_id not in contents:
+    if not content_found:
         raise ValueError("assertion fact references unknown content")
 
 
@@ -201,35 +210,38 @@ def asset_from_graph_values(
 
 
 def project_new_graph_assets(
-    all_records: tuple[RuntimeRecord, ...],
+    history: tuple[RuntimeRecord, ...],
     projected_records: tuple[RuntimeRecord, ...],
 ) -> tuple[tuple[Asset, RuntimeRecord], ...]:
-    """Project compatibility Assets only for assertions in the current batch."""
-    definitions = {
-        str(record.payload["definition"]["id"]): record.payload["definition"]
-        for record in all_records
-        if record.record_type == "asset.definition.published"
-    }
-    contents = {
-        str(record.payload["content"]["id"]): record.payload["content"]
-        for record in all_records
-        if record.record_type == "asset.content.published"
-    }
-    projected: list[tuple[Asset, RuntimeRecord]] = []
-    for record in projected_records:
-        if record.record_type != "asset.definition-content.asserted":
-            continue
-        assertion = record.payload["assertion"]
-        projected.append(
-            (
-                asset_from_graph_values(
-                    contents[str(assertion["content_id"])],
-                    definitions[str(assertion["definition_id"])],
-                    assertion,
-                ),
-                record,
-            )
-        )
+    """Resolve the current assertions once against historical and same-batch facts."""
+    assertions = [
+        (record, record.payload["assertion"])
+        for record in projected_records
+        if record.record_type == "asset.definition-content.asserted"
+    ]
+    if not assertions:
+        return ()
+    definitions = {edge["definition_id"]: None for _, edge in assertions}
+    contents = {edge["content_id"]: None for _, edge in assertions}
+    for record in chain(history, projected_records):
+        if record.record_type == "asset.definition.published":
+            value = record.payload["definition"]
+            if value["id"] in definitions:
+                definitions[value["id"]] = value
+        elif record.record_type == "asset.content.published":
+            value = record.payload["content"]
+            if value["id"] in contents:
+                contents[value["id"]] = value
+
+    projected = []
+    for record, edge in assertions:
+        definition = definitions[edge["definition_id"]]
+        content = contents[edge["content_id"]]
+        if definition is None:
+            raise ValueError("assertion references an unknown signed definition")
+        if content is None:
+            raise ValueError("assertion references an unknown content object")
+        projected.append((asset_from_graph_values(content, definition, edge), record))
     return tuple(projected)
 
 
