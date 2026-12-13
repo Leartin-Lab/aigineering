@@ -8,7 +8,6 @@ import shlex
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -27,7 +26,7 @@ from aigineering.configured_run import (
 )
 from aigineering.local_fleet import (
     FleetHost,
-    _claim_cycle_slot,
+    claim_fleet_slot,
     _cycle_trace_scope,
     run_local_cycle,
 )
@@ -88,12 +87,6 @@ def _parse_capabilities(capabilities_str: Optional[str]) -> frozenset[str] | Non
         return None
     parts = [c.strip() for c in capabilities_str.split(",") if c.strip()]
     return frozenset(parts) if parts else None
-
-
-@dataclass(frozen=True)
-class _PoolHost:
-    host: object
-    required_contract_capability: str | None = None
 
 
 def _output_run_json(
@@ -823,12 +816,12 @@ def _run_task_pool(
             mock_output=mock_output,
             mock_presets=mock_presets,
         )
-        hosts = [_PoolHost(ensure_local_worker_host(store, worker))]
+        hosts = [FleetHost(ensure_local_worker_host(store, worker))]
         if tool_registry is not None:
             hosts.append(
-                _PoolHost(
+                FleetHost(
                     ensure_local_worker_host(store, ToolWorker(tool_registry)),
-                    "tool-execution",
+                    required_contract_capability="tool-execution",
                 )
             )
         deadline = time.monotonic() + wait_timeout
@@ -836,13 +829,7 @@ def _run_task_pool(
         if target_task_id is None:
             result = run_local_cycle(
                 store,
-                tuple(
-                    FleetHost(
-                        host=item.host,
-                        required_contract_capability=item.required_contract_capability,
-                    )
-                    for item in hosts
-                ),
+                tuple(hosts),
                 db_path=".aig/store.db",
                 timeout=wait_timeout,
             )
@@ -1064,11 +1051,12 @@ def _run_target_pool(
         claimed_packages = []
         submissions = []
         for pool_host in hosts:
-            claimed = _claim_for_target_pool_host(
+            claimed = claim_fleet_slot(
                 store,
                 pool_host,
                 candidate_publishers,
-                target_task_id=target_task_id,
+                target_contract_id=target_task_id,
+                request_prefix="run-target-claim",
             )
             if claimed is None:
                 continue
@@ -1174,20 +1162,6 @@ def _has_active_unfinished_tree_claim(store, target_task_id: str) -> bool:
             continue
         return True
     return False
-
-
-def _claim_for_target_pool_host(
-    store, pool_host, candidate_publishers, *, target_task_id: str
-):
-    """Claim only the selected task tree while preserving host routing."""
-    return _claim_cycle_slot(
-        store,
-        pool_host.host,
-        candidate_publishers,
-        target_contract_id=target_task_id,
-        required_contract_capability=pool_host.required_contract_capability,
-        request_prefix="run-target-claim",
-    )
 
 
 def _finish_target_run(

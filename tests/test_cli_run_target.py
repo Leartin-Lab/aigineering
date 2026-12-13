@@ -442,7 +442,7 @@ def test_recovery_status_does_not_cross_same_name_roots(monkeypatch, tmp_path):
 
 
 def test_target_pool_claims_child_recovery_and_tool_descendants(monkeypatch):
-    from aigineering.cli.run import _PoolHost, _claim_for_target_pool_host
+    from aigineering.local_fleet import FleetHost, claim_fleet_slot
 
     root = build_control_plane_contract(name="root", outputs=("root_output",))
     child = contract_from_fields(
@@ -528,15 +528,15 @@ def test_target_pool_claims_child_recovery_and_tool_descendants(monkeypatch):
         "aigineering.local_fleet.order_application_contract_ids",
         lambda _store, ids: ids,
     )
-    host = _PoolHost(
+    host = FleetHost(
         SimpleNamespace(
             worker_id="reasoner",
             registration_version="1",
             claim_candidate=lambda **_kwargs: object(),
         )
     )
-    first = _claim_for_target_pool_host(store, host, None, target_task_id=root.id)
-    second = _claim_for_target_pool_host(store, host, None, target_task_id=root.id)
+    first = claim_fleet_slot(store, host, None, target_contract_id=root.id)
+    second = claim_fleet_slot(store, host, None, target_contract_id=root.id)
     assert {first.contract.id, second.contract.id} == {child.id, recovery.id}
     assert unrelated.id not in attempts
 
@@ -562,17 +562,15 @@ def test_target_pool_claims_child_recovery_and_tool_descendants(monkeypatch):
         )
 
     monkeypatch.setattr("aigineering.runtime.claim_next_package", claim_tool)
-    tool_host = _PoolHost(
+    tool_host = FleetHost(
         SimpleNamespace(
             worker_id="tool-worker",
             registration_version="1",
             claim_candidate=lambda **_kwargs: object(),
         ),
-        "tool-execution",
+        required_contract_capability="tool-execution",
     )
-    claimed_tool = _claim_for_target_pool_host(
-        store, tool_host, None, target_task_id=root.id
-    )
+    claimed_tool = claim_fleet_slot(store, tool_host, None, target_contract_id=root.id)
     assert claimed_tool.contract.id == tool_child.id
     assert child.id not in tool_attempts
     assert recovery.id not in tool_attempts

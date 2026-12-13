@@ -169,7 +169,7 @@ def run_local_fleet(
             executor.submit(
                 _run_slot,
                 db_path,
-                item.host,
+                item,
                 stop,
                 errors,
                 poll_interval,
@@ -329,12 +329,11 @@ def run_local_cycle(
         if deadline is not None and time.monotonic() >= deadline:
             deadline_stopped = True
             break
-        claimed = _claim_cycle_slot(
+        claimed = claim_fleet_slot(
             store,
-            slot.host,
+            slot,
             publishers,
             target_contract_id=target_contract_id,
-            required_contract_capability=slot.required_contract_capability,
             request_prefix="local-cycle-claim",
         )
         if claimed is None:
@@ -456,7 +455,7 @@ def run_local_cycle(
 
 def _run_slot(
     db_path: str,
-    host: WorkerHost,
+    slot: FleetHost,
     stop: Event,
     errors: Queue[str],
     poll_interval: float,
@@ -469,8 +468,8 @@ def _run_slot(
         publishers = ensure_local_runtime_publishers(store)
         while not stop.is_set():
             require_collaboration()
-            claimed = _claim_one(
-                store, host, publishers, target_contract_id=target_contract_id
+            claimed = claim_fleet_slot(
+                store, slot, publishers, target_contract_id=target_contract_id
             )
             if claimed is None:
                 sync_runtime(store)
@@ -482,7 +481,7 @@ def _run_slot(
             try:
                 execute_captured_package(
                     claimed,
-                    host,
+                    slot.host,
                     store,
                     db_path=db_path,
                     candidate_publishers=publishers,
@@ -525,7 +524,7 @@ def run_persistent_local_fleet(
             executor.submit(
                 _run_persistent_slot,
                 db_path,
-                item.host,
+                item,
                 gate,
                 stop_event,
                 errors,
@@ -577,7 +576,7 @@ def run_persistent_local_fleet(
 
 def _run_persistent_slot(
     db_path: str,
-    host: WorkerHost,
+    slot: FleetHost,
     gate: PullAdmissionGate,
     stop_event: Event,
     errors: Queue[str],
@@ -594,12 +593,14 @@ def _run_persistent_slot(
             claimed = None
             try:
                 require_collaboration()
-                claimed = _claim_one(store, host, publishers, target_contract_id=None)
+                claimed = claim_fleet_slot(
+                    store, slot, publishers, target_contract_id=None
+                )
                 if claimed is not None:
                     try:
                         execute_captured_package(
                             claimed,
-                            host,
+                            slot.host,
                             store,
                             db_path=db_path,
                             candidate_publishers=publishers,
@@ -628,48 +629,33 @@ def _run_persistent_slot(
         store.close()
 
 
-def _claim_one(store, host, publishers, *, target_contract_id: str | None):
-    return _claim_cycle_slot(
-        store,
-        host,
-        publishers,
-        target_contract_id=target_contract_id,
-        required_contract_capability=None,
-        request_prefix="fleet-claim",
-    )
-
-
-def _claim_cycle_slot(
+def claim_fleet_slot(
     store,
-    host,
+    slot: FleetHost,
     publishers,
     *,
     target_contract_id: str | None,
-    required_contract_capability: str | None,
-    request_prefix: str,
+    request_prefix: str = "fleet-claim",
 ):
-    if target_contract_id is None and required_contract_capability is None:
-        return claim_next_application_package(
-            store,
-            worker_id=host.worker_id,
-            candidate_publishers=publishers,
-            claim_candidate=host.claim_candidate(
-                request_id=f"{request_prefix}:{uuid4().hex}"
-            ),
-            expected_registration_version=host.registration_version,
+    """Apply the slot filter before requesting an ordinary signed claim."""
+    host = slot.host
+    required = slot.required_contract_capability
+    if target_contract_id is None and required is None:
+        # One open pull lets the shared application path order the domain.
+        contract_ids = (None,)
+    else:
+        contracts = (
+            read_contract_tree(store, target_contract_id)
+            if target_contract_id is not None
+            else store.get_all_contracts()
         )
-    contracts = (
-        read_contract_tree(store, target_contract_id)
-        if target_contract_id is not None
-        else store.get_all_contracts()
-    )
-    allowed = {
-        item.id
-        for item in contracts
-        if required_contract_capability is None
-        or required_contract_capability in item.worker_capabilities
-    }
-    for contract_id in order_application_contract_ids(store, tuple(sorted(allowed))):
+        allowed = {
+            item.id
+            for item in contracts
+            if required is None or required in item.worker_capabilities
+        }
+        contract_ids = order_application_contract_ids(store, tuple(sorted(allowed)))
+    for contract_id in contract_ids:
         claimed = claim_next_application_package(
             store,
             worker_id=host.worker_id,

@@ -171,7 +171,7 @@ def test_late_unexpected_future_is_reported_safely_after_executor_join(
             return self
 
         def submit(self, function, *args):
-            host = args[1]
+            host = args[1].host
             if mode == "first_error" and host.kind == "first":
                 return Future(done=True, error=RuntimeError(first_secret))
             future = Future()
@@ -369,7 +369,7 @@ def test_persistent_fleet_keeps_tuple_and_uses_shared_safe_failure_formatter(
         local_fleet_module, "ensure_local_runtime_publishers", lambda _store: {}
     )
     monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
-    monkeypatch.setattr(local_fleet_module, "_claim_one", claim_one)
+    monkeypatch.setattr(local_fleet_module, "claim_fleet_slot", claim_one)
     monkeypatch.setattr(local_fleet_module, "execute_captured_package", fail_invocation)
     monkeypatch.setattr(
         local_fleet_module,
@@ -1147,7 +1147,7 @@ def test_local_cycle_skips_ineligible_slot_then_stops_after_one_claim(monkeypatc
         executed.append((package.contract.id, host.worker_id))
         return {"status": "submitted"}
 
-    monkeypatch.setattr(local_fleet_module, "_claim_cycle_slot", claim)
+    monkeypatch.setattr(local_fleet_module, "claim_fleet_slot", claim)
     monkeypatch.setattr(local_fleet_module, "execute_captured_package", execute)
     monkeypatch.setattr(
         local_fleet_module,
@@ -1848,3 +1848,78 @@ def test_full_fleet_failure_report_keeps_parent_obligation_after_child_drains(
         assert not reopened.get_assets_by_name("business_report")
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("mode", ["once", "pool", "persistent"])
+@pytest.mark.parametrize(
+    "required,worker_capability,eligible",
+    [
+        ("text.extract", "text.extract", True),
+        ("text.other", "text.extract", False),
+        ("text.extract", "text.other", False),
+    ],
+)
+def test_fleet_routing_requires_slot_filter_and_registration(
+    tmp_path, monkeypatch, mode, required, worker_capability, eligible
+):
+    import time
+
+    worker = _CycleWorker(capability=worker_capability)
+    task = build_control_plane_contract(
+        name="filtered",
+        outputs=("report",),
+        budget=1,
+        worker_capabilities=("text.extract",),
+    )
+    path, store, host = _prepare_local_cycle_case(
+        tmp_path, monkeypatch, worker, (task,)
+    )
+    slots = (FleetHost(host, required_contract_capability=required),)
+    attempted = Event()
+    select = local_fleet_module.claim_fleet_slot
+
+    def observe(*args, **kwargs):
+        result = select(*args, **kwargs)
+        attempted.set()
+        return result
+
+    monkeypatch.setattr(local_fleet_module, "claim_fleet_slot", observe)
+    with store:
+        if mode == "once":
+            run_local_cycle(store, slots, db_path=path, target_contract_id=task.id)
+        elif mode == "pool":
+            # Advance the deadline only after a real selection attempt.
+            def clock():
+                return time.monotonic() + (
+                    10 if attempted.is_set() and not eligible else 0
+                )
+
+            monkeypatch.setattr(
+                local_fleet_module, "time", SimpleNamespace(monotonic=clock)
+            )
+            result = run_local_fleet(
+                path,
+                slots,
+                target_contract_id=task.id,
+                timeout=5,
+                poll_interval=0.02,
+            )
+            assert not result.worker_errors
+        else:
+            deadline = time.monotonic() + 3
+            errors = local_fleet_module.run_persistent_local_fleet(
+                path,
+                slots,
+                gate=local_fleet_module.PullAdmissionGate(),
+                stop_event=Event(),
+                stop_requested=lambda: (
+                    attempted.is_set() or time.monotonic() >= deadline
+                ),
+                poll_interval=0.02,
+            )
+            assert not errors
+        assert attempted.is_set()
+        assert worker.invocations == ([task.id] if eligible else [])
+        assert len(store.scan_runtime_records(record_type="claim.granted")) == int(
+            eligible
+        )
