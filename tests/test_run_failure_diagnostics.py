@@ -635,3 +635,83 @@ def test_reported_failure_projection_guides_to_exact_read_only_evidence():
     assert "aig asset show asset:report --json" in payload["next_step"]
     assert "PRIVATE_DECLARED_REASON_MARKER" not in payload["next_step"]
     assert "available causal funding" in payload["next_step"]
+
+
+@pytest.mark.parametrize("target", [False, True])
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        ("tool_call_not_advertised", "advertised"),
+        ("tool_call_invalid_arguments", "JSON object"),
+        ("tool_call_invalid_entry", "function"),
+        ("tool_descriptor_ambiguous", "descriptor"),
+        ("single_response_native_tools", "single"),
+    ],
+)
+def test_tool_rejection_has_proven_actionable_attempt(
+    monkeypatch, tmp_path, target, code, expected
+):
+    from aigineering.agent.worker import WorkerExecutionError
+
+    def fail(*_):
+        raise WorkerExecutionError(code, "PRIVATE_REJECTED_ARGUMENTS")
+
+    monkeypatch.setattr(_FailingWorker, "invoke", fail)
+    monkeypatch.setattr(
+        "aigineering.cli.run.build_worker", lambda *a, **kw: _FailingWorker()
+    )
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    assert runner.invoke(cli, ["domain", "init"]).exit_code == 0
+    task_id = _create_task(runner, "tool-failure", "report")
+    mode = ["--task", task_id] if target else ["--once"]
+    result = runner.invoke(
+        cli, ["run", *mode, "--worker", "llm", "--model", "fixture", "--json"]
+    )
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    (detail,) = payload["worker_failure_details"]
+    assert detail["category"] == code
+    assert detail["contract_id"] == task_id
+    assert (
+        expected in detail["next_step"] and detail["next_step"] in payload["next_step"]
+    )
+    assert payload["status"] == "stalled" and payload["budget_remaining"] == 0
+    assert "PRIVATE_REJECTED_ARGUMENTS" not in result.output
+    assert not any(
+        b.endswith(":" + task_id)
+        for b in payload["blockers"]
+        if b.startswith("descendant_")
+    )
+    runs = runner.invoke(cli, ["task", "runs", task_id, "--json"])
+    assert runs.exit_code == 0, runs.output
+    (row,) = json.loads(runs.output)["data"]["runs"]
+    assert row["failure"]["record_id"] == detail["failure_record_id"]
+    assert row["failure"]["next_step"] == detail["next_step"]
+    assert "PRIVATE_REJECTED_ARGUMENTS" not in runs.output
+
+
+def test_configured_tool_failure_preserves_dispatch_boundary():
+    detail = {
+        "kind": "invocation_failure",
+        "status": "invocation_failed",
+        "contract_id": "task:child",
+        "claim_id": "lease:claimed",
+        "category": "tool_call_not_advertised",
+        "next_step": "Use an advertised function.",
+    }
+    result = SimpleNamespace(
+        contract_id="task:root",
+        status="stalled",
+        completed=False,
+        timed_out=False,
+        worker_errors=("PRIVATE_ERROR",),
+        worker_failure_details=(detail,),
+        capture_warnings=(),
+        stop_reason="worker_failure",
+    )
+    payload = configured_cycle_payload(result, resume_command="unused")
+    assert "task runs task:child" in payload["next_step"]
+    assert "advertised" in payload["next_step"]
+    assert "PRIVATE_ERROR" not in json.dumps(payload)
+    assert "resume_command" not in payload

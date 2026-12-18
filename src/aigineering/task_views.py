@@ -214,6 +214,7 @@ def project_task_status(
             f"descendant_{item['status']}:{item['contract_id']}"
             for item in failure_details
             if isinstance(item.get("status"), str)
+            and item.get("contract_id") != contract.id
         )
     risks = _silent_failure_risks(
         contract,

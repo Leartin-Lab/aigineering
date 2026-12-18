@@ -5,6 +5,7 @@ from __future__ import annotations
 from aigineering.run_failure_diagnostics import (
     safe_task_rejections,
     safe_worker_error_messages,
+    worker_next_step,
 )
 
 
@@ -70,6 +71,10 @@ def configured_cycle_payload(result, *, resume_command: str) -> dict:
             "The task completed while admitted work drained; inspect its outputs "
             f"with aig task result {result.contract_id} --json."
         )
+    elif task_status not in {"failed", "cancelled", "unreachable"} and (
+        hint := worker_next_step(result.worker_failure_details)
+    ):
+        payload["next_step"] = hint
     elif task_status in {"failed", "cancelled", "unreachable", "stalled"}:
         payload["next_step"] = (
             "Inspect task audit and diagnostics; publish new signed work if needed. Claims are never reset."

@@ -90,6 +90,9 @@ def _run_inspection(operation, as_json: bool) -> None:
                     f"{row.get('claim_id')} {row.get('status')} "
                     f"worker={row.get('worker_id')} revision={row.get('grant_revision')}"
                 )
+                failure = row.get("failure") or {}
+                if failure.get("next_step"):
+                    click.echo(f"  {failure['category']}  {failure['next_step']}")
             else:
                 click.echo(
                     f"{row.get('revision')} {row.get('record_type')} {row.get('record_id')}"

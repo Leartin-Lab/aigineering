@@ -39,6 +39,17 @@ def invocation_failure_detail(store, claimed) -> dict[str, Any]:
         }
 
 
+def worker_next_step(details) -> str | None:
+    """A closed attempt cannot be retried on its original claim."""
+    for detail in details:
+        if detail.get("status") == "invocation_failed" and detail.get("next_step"):
+            return (
+                f"{detail['next_step']} Inspect aig task runs {detail['contract_id']} --json. "
+                "Check for funded work before another attempt."
+            )
+    return None
+
+
 def format_worker_failure_detail(detail: dict[str, Any]) -> str:
     """Render fixed safe text and only identifiers admitted by the proof owner."""
     if detail.get("kind") == "dispatch_skipped":

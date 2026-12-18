@@ -70,6 +70,7 @@ from aigineering.runtime import (
 from aigineering.run_failure_diagnostics import (
     add_output_limit_guidance,
     format_worker_failure_detail,
+    worker_next_step,
     dispatch_skipped_detail,
     safe_task_rejections,
     safe_worker_error_messages,
@@ -624,10 +625,10 @@ def run(
     task_status["capture_warnings"] = capture_warnings
     task_status["dispatch_skipped"] = scope.dispatch_skipped
     if not task_status["ok"]:
-        categories = _worker_failure_categories(store, {contract.id})
         if any(
-            category in {"output_truncated", "worker_error:output_truncated"}
-            for category in categories
+            row.payload.get("category")
+            in ("output_truncated", "worker_error:output_truncated")
+            for row in store.read_task_facts(contract.id, ("worker.invocation_failed",))
         ):
             task_status["output_limit"] = max_output_tokens
             task_status["truncation_next_step"] = (
@@ -869,7 +870,9 @@ def _run_task_pool(
             )
             if safe_errors:
                 status["error"] = "; ".join(safe_errors)
-            if not safe_errors and (hint := acceptance_guidance(status)):
+            if not result.completed and (hint := worker_next_step(guided_failures)):
+                status["next_step"] = hint
+            elif not safe_errors and (hint := acceptance_guidance(status)):
                 status["next_step"] = hint
             _emit_run_result(status, json_output)
             if not result.completed:
@@ -912,7 +915,9 @@ def _run_task_pool(
             )
             all_contracts = store.get_all_contracts()
             tree_ids = contract_tree_ids(all_contracts, target_task_id)
-            failure["failure_categories"] = _worker_failure_categories(store, tree_ids)
+            failure["failure_categories"] = (
+                [detail["category"]] if detail["status"] == "invocation_failed" else []
+            )
             recovery_map = recovery_successor_map(store, all_contracts)
             recoveries = set(failure.get("recoveries", ()))
             for failed_id in tree_ids:
@@ -920,7 +925,9 @@ def _run_task_pool(
             failure["recoveries"] = sorted(recoveries)
             failure["recovery_count"] = len(recoveries)
             failure["stop_reason"] = "worker_failure"
-            failure["next_step"] = _target_next_step(failure, "worker_failure")
+            failure["next_step"] = worker_next_step(details) or _target_next_step(
+                failure, "worker_failure"
+            )
         if detail["kind"] == "dispatch_skipped":
             failure["stop_reason"] = "claim_unavailable"
             failure["next_step"] = "Inspect the current task and claim before retrying."
@@ -1187,18 +1194,6 @@ def _target_next_step(status: dict, stop_reason: str) -> str:
     return (
         "Inspect aig task status and aig task audit, then rerun when the task "
         "can make progress."
-    )
-
-
-def _worker_failure_categories(store, contract_ids: set[str]) -> list[str]:
-    return sorted(
-        {
-            str(record.payload.get("category", "unknown"))
-            for _, record in store.scan_runtime_records(
-                record_type="worker.invocation_failed"
-            )
-            if record.payload.get("contract_id") in contract_ids
-        }
     )
 
 

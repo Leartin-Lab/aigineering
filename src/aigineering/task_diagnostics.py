@@ -22,6 +22,18 @@ from aigineering.planning_diagnostics import (
 
 _CURSOR_VERSION = 1
 _MAX_LIMIT = 100
+_TOOL_GUIDANCE = {
+    "tool_call_not_advertised": (
+        "Check the task's tool scope and the functions advertised in this request. "
+        "Use only an advertised function or return the declared outputs."
+    ),
+    "tool_call_invalid_arguments": "Supply one JSON object matching the advertised function schema.",
+    "tool_call_invalid_entry": "Check the provider response for a valid function call object.",
+    "tool_descriptor_ambiguous": "Resolve the duplicate tool descriptor before dispatch.",
+    "tool_scope_denied": "Check the frozen tool scope before submitting new work.",
+    "mcp_scope_denied": "Check the frozen MCP scope before submitting new work.",
+    "single_response_native_tools": "Return a single /exec response without native tool calls.",
+}
 _FAILURE_CODES = frozenset(
     {
         "provider_error",
@@ -40,7 +52,6 @@ _FAILURE_CODES = frozenset(
         "tool_result_too_large",
         "tool_execution_failed",
         "tool_contract_invalid",
-        "tool_scope_denied",
         "tool_descriptor_invalid",
         "tool_descriptor_mismatch",
         "mcp_name_invalid",
@@ -49,7 +60,6 @@ _FAILURE_CODES = frozenset(
         "mcp_call_failed",
         "mcp_result_invalid",
         "mcp_contract_invalid",
-        "mcp_scope_denied",
         "mcp_descriptor_invalid",
         "invalid_action",
         "response_missing_content",
@@ -70,8 +80,11 @@ _FAILURE_CODES = frozenset(
         "json_object_with_tools_unsupported",
         "tool_call_missing_function",
         "tool_call_missing_name",
-        "tool_call_not_advertised",
-        "tool_call_invalid_arguments",
+        *_TOOL_GUIDANCE,
+        "single_response_requires_exec",
+        "single_response_choice_count",
+        "single_response_invalid_message",
+        "single_response_invalid",
         "planning_compile_rejected",
         "invocation_failure",
         "envelope_failure",
@@ -1182,6 +1195,10 @@ def _build_runs(
         if local_issues:
             status = "integrity_error"
             all_issues.extend(local_issues)
+        elif status == "invocation_failed" and failure_summary:
+            hint = _TOOL_GUIDANCE.get(failure_summary["category"])
+            if hint:
+                failure_summary["next_step"] = hint
         rows.append(
             {
                 "claim_id": claim_id,
@@ -1487,6 +1504,8 @@ def _task_invocation_failure_binding(
         "status_code": failure.get("status_code"),
         "usage": failure.get("usage"),
     }
+    if "next_step" in failure:
+        binding["next_step"] = failure["next_step"]
     if _include_witness_ids:
         binding["witness_record_ids"] = tuple(run.get("fact_ids", ()))
     return binding
