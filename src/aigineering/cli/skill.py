@@ -6,6 +6,7 @@ import json
 
 import click
 
+from aigineering.application import query_store
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
 from aigineering.cli._asset_views import descriptor_content
 from aigineering.cli._candidate import publish_cli_asset
@@ -49,12 +50,12 @@ def skill_load(directory: str, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def skill_list(as_json: bool) -> None:
     """List skill capability descriptors in the local store."""
-    store = _persistent_store()
-    skills = [
-        a
-        for a in _query_projection(store).get_all_assets()
-        if a.name.startswith("_skill_capability_")
-    ]
+    with query_store() as store:
+        skills = [
+            a
+            for a in _query_projection(store).get_all_assets()
+            if a.name.startswith("_skill_capability_")
+        ]
     result = []
     for asset in skills:
         try:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import click
 
+from aigineering.application import query_store
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
 from aigineering.cli._asset_views import (
     asset_summary,
@@ -106,12 +107,12 @@ def mcp_add(
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def mcp_list(as_json: bool) -> None:
     """List MCP descriptor assets."""
-    store = _persistent_store()
-    descriptors = [
-        a
-        for a in _query_projection(store).get_all_assets()
-        if a.name.startswith(MCP_PREFIX)
-    ]
+    with query_store() as store:
+        descriptors = [
+            a
+            for a in _query_projection(store).get_all_assets()
+            if a.name.startswith(MCP_PREFIX)
+        ]
 
     emit_asset_list(
         descriptors,
@@ -130,8 +131,8 @@ def mcp_show(name: str, as_json: bool) -> None:
     if not name.startswith(MCP_PREFIX):
         name = f"{MCP_PREFIX}{name}"
 
-    store = _persistent_store()
-    matches = _query_projection(store).get_assets_by_name(name)
+    with query_store() as store:
+        matches = _query_projection(store).get_assets_by_name(name)
     if not matches:
         raise click.ClickException(f"No MCP descriptor named '{name}'")
 

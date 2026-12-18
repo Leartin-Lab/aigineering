@@ -1,5 +1,6 @@
 """Citation CLI and mixed source roles preserve the ordinary Asset boundary."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
 import json
@@ -89,18 +90,17 @@ def test_cli_json_citation_export_uses_exact_indexed_closure(tmp_path, monkeypat
         def no_scan(*_args, **_kwargs):
             pytest.fail("artifact reads must not scan unrelated history or assets")
 
-        open_store = artifact_cli._persistent_store
+        open_store = artifact_cli.query_store
 
+        @contextmanager
         def bounded_reader():
-            # Store startup currently rebuilds the graph projection; this test
-            # isolates the artifact operation after opening that connection.
-            store = open_store()
-            monkeypatch.setattr(store, "scan_runtime_records", no_scan)
-            monkeypatch.setattr(store, "get_all_assets", no_scan)
-            monkeypatch.setattr(store, "get_latest_asset", no_scan)
-            return store
+            with open_store() as store:
+                monkeypatch.setattr(store, "scan_runtime_records", no_scan)
+                monkeypatch.setattr(store, "get_all_assets", no_scan)
+                monkeypatch.setattr(store, "get_latest_asset", no_scan)
+                yield store
 
-        monkeypatch.setattr(artifact_cli, "_persistent_store", bounded_reader)
+        monkeypatch.setattr(artifact_cli, "query_store", bounded_reader)
         graph = _json(runner.invoke(artifact_group, ["lineage", rep["id"]]))
         assert {x["asset_id"] for x in graph["publications"]} == {
             source["id"],

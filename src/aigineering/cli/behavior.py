@@ -11,6 +11,7 @@ from pathlib import Path
 
 import click
 
+from aigineering.application import query_store
 from aigineering.cli._asset_views import (
     emit_asset_details,
     emit_asset_list,
@@ -85,8 +86,8 @@ def behavior_add(
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def behavior_list(as_json: bool) -> None:
     """List all behaviour prompt assets in the store."""
-    store = _persistent_store()
-    all_assets = _query_projection(store).get_all_assets()
+    with query_store() as store:
+        all_assets = _query_projection(store).get_all_assets()
     behavior_assets = [a for a in all_assets if a.name.startswith(BEHAVIOR_PREFIX)]
 
     emit_asset_list(
@@ -105,8 +106,8 @@ def behavior_show(name: str, as_json: bool) -> None:
     if not name.startswith(BEHAVIOR_PREFIX):
         name = f"{BEHAVIOR_PREFIX}{name}"
 
-    store = _persistent_store()
-    matches = _query_projection(store).get_assets_by_name(name)
+    with query_store() as store:
+        matches = _query_projection(store).get_assets_by_name(name)
     if not matches:
         raise click.ClickException(f"No behaviour asset named '{name}'")
 

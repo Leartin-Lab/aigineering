@@ -54,26 +54,23 @@ def test_server_reports_package_version():
     assert app.version == __version__
 
 
-def test_request_store_dependency_closes_connection(monkeypatch):
-    class TrackingStore:
-        closed = False
+def test_http_reader_closes_connection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with SQLiteStore(".aig/store.db"):
+        pass
+    stores = []
 
-        def get_all_contracts(self):
-            return []
+    def track_store(*, read_only):
+        assert read_only
+        stores.append(SQLiteStore(".aig/store.db", read_only=True))
+        return stores[-1]
 
-        def close(self):
-            self.closed = True
-
-    store = TrackingStore()
-    monkeypatch.setattr("aigineering.server.app._persistent_store", lambda: store)
-    monkeypatch.setattr(
-        "aigineering.application.query_projection", lambda _store: _store
-    )
-
+    monkeypatch.setattr("aigineering.application.persistent_store", track_store)
     response = TestClient(app).get("/contracts")
-
     assert response.status_code == 200
-    assert store.closed is True
+    assert len(stores) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        stores[0].get_runtime_revision()
 
 
 def _signed_client():
@@ -265,7 +262,7 @@ def test_asset_read_and_candidate_responses_redact_non_original_bodies(
         lambda: SQLiteStore(".aig/store.db"),
     )
     monkeypatch.setattr(
-        "aigineering.application.query_projection",
+        "aigineering.server.app.query_projection",
         lambda store: StoreQueryProjection(store),
     )
     client, actor = _signed_client()
@@ -361,7 +358,7 @@ def test_http_slice_response_preserves_non_original_disclosure_view(
         lambda: SQLiteStore(".aig/store.db"),
     )
     monkeypatch.setattr(
-        "aigineering.application.query_projection",
+        "aigineering.server.app.query_projection",
         lambda store: StoreQueryProjection(store),
     )
     client, actor = _signed_client()

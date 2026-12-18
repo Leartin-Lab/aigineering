@@ -11,9 +11,8 @@ from aigineering.cli._common import (
     _cli_failure,
     _existing_store,
     _output_json,
-    _persistent_store,
 )
-from aigineering.application import persistent_store
+from aigineering.application import persistent_store, query_store
 from aigineering.cli.task_acceptance import acceptance_command
 from aigineering.core.commitment import CandidateCommitRejected
 from aigineering.core.sufficiency import check_sufficiency
@@ -185,8 +184,8 @@ def verify_attest(
 @json_output_option
 def verify_hash(def_hash: str, json_output: bool) -> None:
     """Batch-verify content hashes for all assets under a definition hash."""
-    store = _persistent_store()
-    result = batch_verify_definition(store, def_hash)
+    with query_store() as store:
+        result = batch_verify_definition(store, def_hash)
 
     if json_output:
         _output_json(result)
@@ -220,31 +219,30 @@ def verify_hash(def_hash: str, json_output: bool) -> None:
 @json_output_option
 def verify_replacements(def_hash: str | None, json_output: bool) -> None:
     """Verify all replacement claims in the store."""
-    store = _persistent_store()
-
-    if def_hash:
-        claims = store.get_claims_by_definition(def_hash)
-    else:
-        claims = []
-        seen: set[str] = set()
-        for asset in store.get_all_assets():
-            for c in store.get_claims_by_definition(asset.definition_hash):
-                if c.id not in seen:
-                    claims.append(c)
-                    seen.add(c.id)
-            for c in store.get_claims_for_asset(asset.id):
-                if c.id not in seen:
-                    claims.append(c)
-                    seen.add(c.id)
-
-    if not claims:
-        if json_output:
-            _output_json({"pass_count": 0, "fail_count": 0, "results": []})
+    with query_store() as store:
+        if def_hash:
+            claims = store.get_claims_by_definition(def_hash)
         else:
-            click.echo("No replacement claims found in store.")
-        return
+            claims = []
+            seen: set[str] = set()
+            for asset in store.get_all_assets():
+                for c in store.get_claims_by_definition(asset.definition_hash):
+                    if c.id not in seen:
+                        claims.append(c)
+                        seen.add(c.id)
+                for c in store.get_claims_for_asset(asset.id):
+                    if c.id not in seen:
+                        claims.append(c)
+                        seen.add(c.id)
 
-    result = verify_replacement_claims(store, claims)
+        if not claims:
+            if json_output:
+                _output_json({"pass_count": 0, "fail_count": 0, "results": []})
+            else:
+                click.echo("No replacement claims found in store.")
+            return
+
+        result = verify_replacement_claims(store, claims)
 
     if json_output:
         _output_json(result)

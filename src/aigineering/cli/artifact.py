@@ -10,6 +10,7 @@ from pathlib import Path
 
 import click
 
+from aigineering.application import query_store
 from aigineering.business import artifacts
 from aigineering.business.document_tools import extract_pdf, extract_text
 from aigineering.business.export import export_bundle
@@ -202,14 +203,11 @@ def report(markdown, bindings, name):
 @_errors
 def show(asset_id):
     """Show exact envelope data, excluding attachment bytes."""
-    store = _persistent_store()
-    try:
+    with query_store() as store:
         value = artifacts.envelope(_get(store, asset_id))
         if value["kind"] == "attachment":
             value["payload"].pop("data", None)
         _output_json({"id": asset_id, **value})
-    finally:
-        store.close()
 
 
 @artifact_group.command("lineage")
@@ -217,18 +215,14 @@ def show(asset_id):
 @_errors
 def lineage(asset_id):
     """Validate every ancestor and print the complete exact-ID graph."""
-    store = _persistent_store()
-    try:
-        with store.read_transaction():
-            graph = artifacts.lineage(asset_id, store.get_asset)
-            result = artifacts.lineage(
-                asset_id,
-                store.get_asset,
-                records=_lineage_records(store, graph),
-            )
-        _output_json(result)
-    finally:
-        store.close()
+    with query_store() as store:
+        graph = artifacts.lineage(asset_id, store.get_asset)
+        result = artifacts.lineage(
+            asset_id,
+            store.get_asset,
+            records=_lineage_records(store, graph),
+        )
+    _output_json(result)
 
 
 @artifact_group.command("export")
@@ -242,20 +236,16 @@ def lineage(asset_id):
 @_errors
 def export(report_id, output, include_sources):
     """Export a new offline Markdown/evidence/lineage directory."""
-    store = _persistent_store()
-    try:
-        with store.read_transaction():
-            graph = artifacts.lineage(report_id, store.get_asset)
-            export_bundle(
-                report_id,
-                store.get_asset,
-                output,
-                include_sources=include_sources,
-                records=_lineage_records(store, graph),
-            )
-        _output_json({"report_id": report_id, "output": str(output.absolute())})
-    finally:
-        store.close()
+    with query_store() as store:
+        graph = artifacts.lineage(report_id, store.get_asset)
+        export_bundle(
+            report_id,
+            store.get_asset,
+            output,
+            include_sources=include_sources,
+            records=_lineage_records(store, graph),
+        )
+    _output_json({"report_id": report_id, "output": str(output.absolute())})
 
 
 @artifact_group.command("locations")

@@ -57,7 +57,7 @@ class _MemoryCapabilityProjection:
 def memory_capability_cli(monkeypatch):
     projection = _MemoryCapabilityProjection()
     monkeypatch.setattr(cli_infrastructure, "require_collaboration", lambda: None)
-    monkeypatch.setattr(capability_cli, "_persistent_store", lambda: projection)
+    monkeypatch.setattr(capability_cli, "query_store", lambda: nullcontext(projection))
     monkeypatch.setattr(capability_cli, "_query_projection", lambda _store: projection)
     monkeypatch.setattr(
         capability_cli,

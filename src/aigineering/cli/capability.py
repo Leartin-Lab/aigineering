@@ -8,6 +8,7 @@ from typing import Any
 
 import click
 
+from aigineering.application import query_store
 from aigineering.cli._asset_views import descriptor_content, emit_asset_list
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
 from aigineering.cli._candidate import publish_cli_asset
@@ -200,15 +201,15 @@ def add_persona(
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def list_capabilities(as_json: bool) -> None:
     """List tool, memory, and persona capability descriptors."""
-    store = _persistent_store()
-    descriptors = sorted(
-        (
-            asset
-            for asset in _query_projection(store).get_all_assets()
-            if asset.name.startswith(_PREFIXES)
-        ),
-        key=lambda asset: (asset.name, asset.id),
-    )
+    with query_store() as store:
+        descriptors = sorted(
+            (
+                asset
+                for asset in _query_projection(store).get_all_assets()
+                if asset.name.startswith(_PREFIXES)
+            ),
+            key=lambda asset: (asset.name, asset.id),
+        )
 
     emit_asset_list(
         descriptors, as_json, noun="capability descriptors", row=_descriptor_json
@@ -228,8 +229,7 @@ def show_capability(name: str | None, descriptor_id: str | None, as_json: bool) 
     if descriptor_id is not None and not descriptor_id.strip():
         raise click.UsageError("--id must be a non-empty descriptor ID")
 
-    store = _persistent_store()
-    with store.read_transaction():
+    with query_store() as store:
         projection = _query_projection(store)
         if descriptor_id is not None:
             asset = projection.get_asset(descriptor_id)

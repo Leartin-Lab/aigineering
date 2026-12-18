@@ -8,7 +8,7 @@ from functools import wraps
 import click
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import require_collaboration
+from aigineering.application import IncompatibleStoreSchema, require_collaboration
 from aigineering.auto_collaboration import observe_relay
 from aigineering.cli._common import WORKSPACE_INIT_MESSAGE, _cli_failure, _output_json
 from aigineering.runtime_services import RedisSyncPending
@@ -90,6 +90,8 @@ def protect_commands(group: click.Group, path: tuple[str, ...] = ()) -> None:
                         if identifiers:
                             message = f"{message}\n{json.dumps(identifiers)}"
                     raise click.ClickException(message) from exc
+                except IncompatibleStoreSchema as exc:
+                    _cli_failure("incompatible_store_schema", str(exc), as_json)
                 except FileNotFoundError:
                     _cli_failure(
                         "workspace_uninitialized", WORKSPACE_INIT_MESSAGE, as_json

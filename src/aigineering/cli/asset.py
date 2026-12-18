@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from contextlib import contextmanager
 
 import click
 
 from aigineering.asset_publication import slice_publication_effects
-from aigineering.application import persistent_store
+from aigineering.application import query_store as _asset_reader
 from aigineering.cli._asset_views import (
     emit_asset_details,
     emit_asset_list,
@@ -122,12 +121,6 @@ def asset_add(
         raise click.ClickException(str(e)) from e
 
     emit_injected_asset(asset, as_json)
-
-
-@contextmanager
-def _asset_reader():
-    with persistent_store(read_only=True) as store, store.read_transaction():
-        yield store
 
 
 @asset_group.command("ls")

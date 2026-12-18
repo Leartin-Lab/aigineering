@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -19,6 +20,8 @@ from aigineering.application import (
     latest_session_file as _latest_session_file,
     persistent_store as _persistent_store,
     query_projection,
+    query_store,
+    IncompatibleStoreSchema,
     collaboration_backend,
     collaboration_status,
     require_redis,
@@ -72,14 +75,29 @@ async def relay_notice(request, call_next):
     return response
 
 
-@app.get("/contracts/{contract_id}/acceptance")
-def contract_acceptance(contract_id: str):
+@contextmanager
+def _request_reader():
+    """Keep the read transaction on the endpoint thread, including its exit."""
     require_collaboration()
     try:
-        with _persistent_store(read_only=True) as store, store.read_transaction():
-            return read_task_acceptance(store, contract_id)
+        with query_store() as store:
+            yield store
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="workspace_uninitialized") from exc
+
+
+@app.exception_handler(IncompatibleStoreSchema)
+async def incompatible_store(_request, _error):
+    return JSONResponse(
+        status_code=409, content={"detail": "incompatible_store_schema"}
+    )
+
+
+@app.get("/contracts/{contract_id}/acceptance")
+def contract_acceptance(contract_id: str):
+    try:
+        with _request_reader() as store:
+            return read_task_acceptance(store, contract_id)
     except (LookupError, ValueError, TypeError) as exc:
         if isinstance(exc, ContractNotFound):
             raise HTTPException(status_code=404, detail="contract_not_found") from exc
@@ -91,7 +109,7 @@ def contract_acceptance(contract_id: str):
 @app.get("/collaboration/status")
 def selected_collaboration_status():
     try:
-        with _persistent_store(read_only=True) as store, store.read_transaction():
+        with query_store() as store:
             return collaboration_status(store)
     except FileNotFoundError as exc:
         raise HTTPException(
@@ -413,33 +431,32 @@ def create_asset(body: CandidateProposalRequest, store=Depends(_request_store)):
 
 
 @app.get("/contracts", response_model=list[ContractResponse])
-def list_contracts(store=Depends(_request_store)):
+def list_contracts():
     """List contracts in the runtime store."""
-    from aigineering.application import query_projection
-
-    return [_contract_response(c) for c in query_projection(store).get_all_contracts()]
+    with _request_reader() as store:
+        return [
+            _contract_response(c) for c in query_projection(store).get_all_contracts()
+        ]
 
 
 @app.get("/assets", response_model=list[AssetResponse])
-def list_assets(store=Depends(_request_store)):
+def list_assets():
     """List assets in the runtime store."""
-    from aigineering.application import query_projection
-
-    return [_asset_response(a) for a in query_projection(store).get_all_assets()]
+    with _request_reader() as store:
+        return [_asset_response(a) for a in query_projection(store).get_all_assets()]
 
 
 @app.get("/assets/{name}/versions", response_model=list[AssetResponse])
-def get_asset_versions(name: str, store=Depends(_request_store)):
+def get_asset_versions(name: str):
     """List all versions of an asset by name."""
-    from aigineering.application import query_projection
-
-    versions = sorted(
-        query_projection(store).get_assets_by_name(name),
-        key=lambda asset: asset.content_hash,
-    )
-    if not versions:
-        raise HTTPException(status_code=404, detail=f"No asset named '{name}'")
-    return [_asset_response(a) for a in versions]
+    with _request_reader() as store:
+        versions = sorted(
+            query_projection(store).get_assets_by_name(name),
+            key=lambda asset: asset.content_hash,
+        )
+        if not versions:
+            raise HTTPException(status_code=404, detail=f"No asset named '{name}'")
+        return [_asset_response(a) for a in versions]
 
 
 @app.post("/assets/{name}/slice", response_model=AssetResponse, status_code=201)
@@ -585,68 +602,71 @@ def create_replacement_claim(
 def list_replacement_claims(
     definition_hash: Optional[str] = Query(None),
     source_asset_id: Optional[str] = Query(None),
-    store=Depends(_request_store),
 ):
     """List replacement claims by definition hash or source asset."""
-    claims = []
-    seen: set[str] = set()
+    with _request_reader() as store:
+        claims = []
+        seen: set[str] = set()
 
-    if definition_hash:
-        for claim in store.get_claims_by_definition(definition_hash):
-            claims.append(claim)
-            seen.add(claim.id)
-    if source_asset_id:
-        for claim in store.get_claims_for_asset(source_asset_id):
-            if claim.id not in seen:
+        if definition_hash:
+            for claim in store.get_claims_by_definition(definition_hash):
                 claims.append(claim)
                 seen.add(claim.id)
-    if not definition_hash and not source_asset_id:
-        for asset in store.get_all_assets():
-            for claim in store.get_claims_for_asset(asset.id):
+        if source_asset_id:
+            for claim in store.get_claims_for_asset(source_asset_id):
                 if claim.id not in seen:
                     claims.append(claim)
                     seen.add(claim.id)
-            if asset.definition_hash:
-                for claim in store.get_claims_by_definition(asset.definition_hash):
+        if not definition_hash and not source_asset_id:
+            for asset in store.get_all_assets():
+                for claim in store.get_claims_for_asset(asset.id):
                     if claim.id not in seen:
                         claims.append(claim)
                         seen.add(claim.id)
+                if asset.definition_hash:
+                    for claim in store.get_claims_by_definition(asset.definition_hash):
+                        if claim.id not in seen:
+                            claims.append(claim)
+                            seen.add(claim.id)
 
-    return [_replacement_claim_response(c) for c in claims]
+        return [_replacement_claim_response(c) for c in claims]
 
 
 @app.get("/contracts/{contract_id}", response_model=ContractResponse)
-def get_contract(contract_id: str, store=Depends(_request_store)):
+def get_contract(contract_id: str):
     """Get a contract by ID."""
-    contract = store.get_contract(contract_id)
-    if contract is None:
-        raise HTTPException(status_code=404, detail="Contract not found")
+    with _request_reader() as store:
+        contract = store.get_contract(contract_id)
+        if contract is None:
+            raise HTTPException(status_code=404, detail="Contract not found")
 
-    return _contract_response(contract)
+        return _contract_response(contract)
 
 
 @app.get("/graph/contents")
-def list_graph_contents(store=Depends(_request_store)):
+def list_graph_contents():
     """List normalized content objects from the disposable query projection."""
-    return query_projection(store).get_content_objects()
+    with _request_reader() as store:
+        return query_projection(store).get_content_objects()
 
 
 @app.get("/graph/definitions")
-def list_graph_definitions(store=Depends(_request_store)):
+def list_graph_definitions():
     """List signed and explicitly migrated Asset definitions."""
-    return query_projection(store).get_asset_definitions()
+    with _request_reader() as store:
+        return query_projection(store).get_asset_definitions()
 
 
 @app.get("/graph/assertions")
 def list_graph_assertions(
     definition_id: str = Query(""),
     content_id: str = Query(""),
-    store=Depends(_request_store),
 ):
     """List immutable definition-content assertions."""
-    return query_projection(store).get_definition_content_assertions(
-        definition_id=definition_id, content_id=content_id
-    )
+    with _request_reader() as store:
+        return query_projection(store).get_definition_content_assertions(
+            definition_id=definition_id, content_id=content_id
+        )
 
 
 @app.post("/worker/claims")
@@ -752,11 +772,9 @@ def run_contract(contract_id: str):
 
 
 @app.get("/trace", response_model=list[TraceEntryResponse])
-def get_trace(
-    session_id: Optional[str] = Query(None),
-    store=Depends(_request_store),
-):
+def get_trace(session_id: Optional[str] = Query(None)):
     """Get trace entries, optionally filtered by session ID."""
+    require_collaboration()
     if session_id:
         _, entries = _find_trace_for_session(session_id)
         if entries is None:
@@ -764,7 +782,12 @@ def get_trace(
     else:
         from aigineering.core.trace import JsonLTraceStore
 
-        entries = store.get_all()
+        try:
+            with query_store() as store:
+                entries = store.get_all()
+        except FileNotFoundError:
+            # Session-only workspaces can contain an audit export without a DB.
+            entries = []
         if entries:
             return [_trace_response(e) for e in entries]
 
@@ -799,12 +822,11 @@ def get_sessions():
 
 
 @app.get("/assets/{name}", response_model=list[AssetResponse])
-def get_assets(name: str, store=Depends(_request_store)):
+def get_assets(name: str):
     """Get assets by name."""
-    from aigineering.application import query_projection
+    with _request_reader() as store:
+        assets = query_projection(store).get_assets_by_name(name)
+        if not assets:
+            raise HTTPException(status_code=404, detail=f"No asset named '{name}'")
 
-    assets = query_projection(store).get_assets_by_name(name)
-    if not assets:
-        raise HTTPException(status_code=404, detail=f"No asset named '{name}'")
-
-    return [_asset_response(a) for a in assets]
+        return [_asset_response(a) for a in assets]

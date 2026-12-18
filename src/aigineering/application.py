@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -151,6 +152,23 @@ def persistent_store(
 ) -> SQLiteStore:
     """Open the default local operational StorePort."""
     return SQLiteStore(db_path=db_path, read_only=read_only)
+
+
+class IncompatibleStoreSchema(Exception):
+    """The workspace cannot be inspected by this version of the reader."""
+
+
+@contextmanager
+def query_store():
+    """Pin one read-only SQLite transaction for a complete local query."""
+    try:
+        store = persistent_store(read_only=True)
+    except ValueError as exc:
+        raise IncompatibleStoreSchema(
+            "Incompatible workspace schema. Back up the Store and use a compatible reader."
+        ) from exc
+    with store, store.read_transaction():
+        yield store
 
 
 def query_projection(store, *, redis_url: str | None = None, strict: bool = True):

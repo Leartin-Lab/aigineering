@@ -6,6 +6,7 @@ from pathlib import Path
 
 import click
 
+from aigineering.application import query_store
 from aigineering.cli._candidate import commit_local_effects, require_accepted
 from aigineering.cli._common import _output_json, _persistent_store
 from aigineering.local_identity import ensure_local_plugin_publisher
@@ -100,9 +101,9 @@ def method_cases(file: str, name: str, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True)
 def method_show(asset_id: str, as_json: bool) -> None:
     """Show one exact method Asset."""
-    store = _persistent_store()
     try:
-        asset = visible_asset(asset_id, store.get_asset)
+        with query_store() as store:
+            asset = visible_asset(asset_id, store.get_asset)
         _emit(
             {
                 "asset_id": asset.id,
@@ -116,8 +117,6 @@ def method_show(asset_id: str, as_json: bool) -> None:
         )
     except (LookupError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
-    finally:
-        store.close()
 
 
 @method_group.command("instantiate")
@@ -279,13 +278,11 @@ def method_attest(evaluation_id: str, verdict: str, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True)
 def method_inspect(method_id: str, as_json: bool) -> None:
     """Inspect the parsed method package and exact dependencies."""
-    store = _persistent_store()
     try:
-        value = _service(store).inspect(method_id)
+        with query_store() as store:
+            value = _service(store).inspect(method_id)
         if not isinstance(value, dict):
             raise ValueError("method inspection must return an object")
         _emit(value, as_json)
     except (LookupError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
-    finally:
-        store.close()
