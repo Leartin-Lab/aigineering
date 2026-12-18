@@ -80,6 +80,8 @@ def test_normal_task_creation_asset_publication_and_signed_cancel(
             "create",
             "--name",
             "primitive task",
+            "--output",
+            "report",
             "--input",
             "input-note",
             "--json",

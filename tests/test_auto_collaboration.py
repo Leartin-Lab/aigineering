@@ -100,7 +100,9 @@ def test_local_status_and_auto_http_failure_after_commit(automatic, monkeypatch)
     with SQLiteStore(".aig/store.db", read_only=True) as store:
         genesis = load_genesis(store)
     key = genesis.root_keys[0]
-    task = prepare_task_contract({"name": "example", "budget": 3})
+    task = prepare_task_contract(
+        {"outputs": ("result",), "name": "example", "budget": 3}
+    )
     candidate = create_candidate_proposal(
         domain_id=genesis.id,
         actor_id=key.actor_id,

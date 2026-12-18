@@ -11,7 +11,10 @@ from aigineering.core.actor_facts import actor_key_payload
 from aigineering.core.asset_versions import replacement_claim_payload
 from aigineering.core.asset_graph_facts import legacy_asset_graph_record
 from aigineering.core.authority import matched_reserved_prefix
-from aigineering.core.contract_admission import validate_contract_commitment
+from aigineering.core.contract_admission import (
+    declaration_outputs,
+    validate_task_declaration,
+)
 from aigineering.core.fact_materialization import asset_committed_record
 from aigineering.core.fact_reducer import METHOD_RESULT_PREFIXES
 from aigineering.core.lifecycle_facts import create_terminal_record
@@ -67,7 +70,7 @@ def _contract_from_payload(payload: Mapping[str, Any]) -> Contract:
         name=str(data.get("name", "")),
         description=str(data.get("description", "")),
         inputs=tuple(data.get("inputs", ())),
-        outputs=tuple(data.get("outputs", ())),
+        outputs=declaration_outputs(data.get("outputs", ())),
         activation=str(data.get("activation", "")),
         budget=int(data.get("budget", 0)),
         tool_scope=tuple(data.get("tool_scope", ())),
@@ -91,7 +94,7 @@ def project_contract_declaration(
     context: EffectProjectionContext,
 ) -> EffectProjection:
     contract = _contract_from_payload(effect.payload)
-    validate_contract_commitment(contract, assets=context.assets)
+    validate_task_declaration(contract, assets=context.assets)
     if contract.id.startswith(("task:v4:", "task:v5:", "task:v6:")):
         assets = {asset.id: asset for asset in context.assets}
         missing = set(contract.context_asset_ids) - assets.keys()

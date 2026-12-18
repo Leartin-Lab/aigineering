@@ -96,8 +96,11 @@ policy still requires its exact qualification.
 The board and status are read-only views of committed facts. They show
 unfinished outputs, missing inputs, capability or claim blockers, and
 independent acceptance separately. They do not schedule work or repair state.
-A task with no declared outputs can still be claimed. With no terminal fact,
-`task wait` keeps waiting and `task result` reports `no_outputs`.
+New tasks require at least one distinct, nonblank output name. Use
+`--output NAME` on `task create` or `contract add`. For an operation, declare
+the receipt Asset the Worker must return. A historical task with no outputs
+can still be claimed. Without a terminal fact, `task wait` keeps waiting and
+`task result` reports `no_outputs`.
 
 Use `aig readiness --contract <contract_id> --json` to inspect the inputs at
 the returned SQLite `revision`. `sufficiency_ok` describes the input checks.

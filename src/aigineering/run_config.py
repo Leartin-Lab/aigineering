@@ -11,7 +11,7 @@ import tomllib
 
 from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.control_plane import build_control_plane_asset
-from aigineering.core.contract_admission import validate_contract_commitment
+from aigineering.core.contract_admission import validate_task_declaration
 from aigineering.core.skill_loader import SkillLoader
 from aigineering.agent.tool_registry_loader import load_tool_registry
 from aigineering.fleet_config import (
@@ -567,7 +567,7 @@ def _prepare_contract(
         )
 
     try:
-        validate_contract_commitment(contract)
+        validate_task_declaration(contract)
     except ValueError as exc:
         raise ValueError(
             f"invalid Contract activation, acceptance policy, or identity: {exc}"

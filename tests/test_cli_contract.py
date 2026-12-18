@@ -14,7 +14,7 @@ def _add_contract(
     name: str,
     *,
     inputs: tuple[str, ...] = (),
-    outputs: tuple[str, ...] = (),
+    outputs: tuple[str, ...] = ("report",),
     activation: str = "",
     budget: int = 5,
     labels: tuple[str, ...] = (),
@@ -47,7 +47,7 @@ class TestContractAdd:
     """Tests for aig contract add."""
 
     def test_add_basic(self):
-        """aig contract add --name test_ct succeeds."""
+        """aig contract add --name test_ct --output report succeeds."""
         runner = CliRunner()
         with runner.isolated_filesystem():
             result = _add_contract(runner, "test_ct")

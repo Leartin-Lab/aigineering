@@ -75,7 +75,9 @@ def test_domain_cannot_be_initialized_twice():
 def test_contract_add_requires_initialized_domain():
     runner = CliRunner()
     with runner.isolated_filesystem():
-        result = runner.invoke(cli, ["contract", "add", "--name", "root"])
+        result = runner.invoke(
+            cli, ["contract", "add", "--name", "root", "--output", "report"]
+        )
 
         assert result.exit_code != 0
         assert "not been initialized" in result.output
@@ -112,7 +114,9 @@ def test_contract_add_rejects_private_key_not_in_genesis():
         Path(".aig/identity/root.ed25519").write_text(
             Ed25519Signer().private_key_hex + "\n", encoding="ascii"
         )
-        result = runner.invoke(cli, ["contract", "add", "--name", "forged"])
+        result = runner.invoke(
+            cli, ["contract", "add", "--name", "forged", "--output", "report"]
+        )
 
         assert result.exit_code != 0
         assert "not authorized" in result.output

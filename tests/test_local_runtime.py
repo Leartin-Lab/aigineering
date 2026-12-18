@@ -65,7 +65,9 @@ def test_local_cli_to_http_and_back_after_reopen(local_workspace):
         domain = load_genesis(store)
         before = store.get_runtime_revision()
     key = domain.root_keys[0]
-    contract = prepare_task_contract({"name": "second task", "budget": 2})
+    contract = prepare_task_contract(
+        {"outputs": ("result",), "name": "second task", "budget": 2}
+    )
     candidate = create_candidate_proposal(
         domain_id=domain.id,
         actor_id=key.actor_id,

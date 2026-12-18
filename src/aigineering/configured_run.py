@@ -10,7 +10,7 @@ from aigineering.core.capability_descriptors import create_tool_descriptor
 from aigineering.application import persistent_store, require_collaboration
 from aigineering.runtime_services import sync_runtime
 from aigineering.core.input_bindings import input_asset_bindings
-from aigineering.core.contract_admission import validate_contract_commitment
+from aigineering.core.contract_admission import validate_task_declaration
 from aigineering.core.control_plane import (
     bind_contract_label_assets,
 )
@@ -203,7 +203,7 @@ def _publish_root(store, prepared: PreparedConfiguredRun):
             return [asset for asset in local_resources if asset.name == name]
 
     template = bind_contract_label_assets(template, _PreparedResources())
-    validate_contract_commitment(template)
+    validate_task_declaration(template)
     effects = tuple(asset_proposal_effect(asset) for asset in resources) + (
         contract_declaration_effect(template, bind_local_assets=True),
     )

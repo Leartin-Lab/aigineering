@@ -34,7 +34,9 @@ def workspace(monkeypatch, tmp_path):
     )
     with SQLiteStore(".aig/store.db") as store:
         contract = candidate_runtime(store).accept_contract(
-            prepare_task_contract({"name": "history", "budget": 5})
+            prepare_task_contract(
+                {"outputs": ("result",), "name": "history", "budget": 5}
+            )
         )
         revision = store.get_runtime_revision()
     return contract.id, revision, syncs

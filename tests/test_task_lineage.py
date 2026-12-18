@@ -132,7 +132,10 @@ def _retry_world(tmp_path, monkeypatch):
     funder = publish_task_contract(
         store,
         build_control_plane_contract(
-            name="lineage funder", description="ordinary parent", outputs=(), budget=8
+            name="lineage funder",
+            description="ordinary parent",
+            outputs=("result",),
+            budget=8,
         ),
     )
     source = contract_from_fields(

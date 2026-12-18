@@ -49,7 +49,7 @@ def task_group() -> None:
     help="Read task description from a file.",
 )
 @click.option("--input", "inputs", multiple=True, help="Input asset names.")
-@click.option("--output", "outputs", multiple=True, help="Declared output names.")
+@click.option("--output", "outputs", multiple=True, help="Required output asset name (repeatable).")
 @click.option(
     "--activation",
     default="",

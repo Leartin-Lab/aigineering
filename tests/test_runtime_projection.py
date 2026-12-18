@@ -160,7 +160,7 @@ def test_trace_terminal_events_do_not_affect_projection(store):
 def test_projection_as_of_uses_lifecycle_terminal_facts_not_trace(store):
     trace = MemoryTraceStore()
     ingress = candidate_runtime(store, trace)
-    contract = ingress.accept_contract(Contract(id="c1", budget=1))
+    contract = ingress.accept_contract(Contract(outputs=("result",), id="c1", budget=1))
     first = create_entry(contract.id, "activation", sequence=0)
     trace.append(first)
     trace.append(create_entry(contract.id, "complete", sequence=1, parent_id=first.id))
@@ -203,7 +203,9 @@ def test_projection_as_of_revision_excludes_future_asset_fact(store):
 def test_historical_projection_fails_closed_for_unrecorded_assets(store):
     trace = MemoryTraceStore()
     ingress = candidate_runtime(store, trace)
-    contract = ingress.accept_contract(Contract(id="c-incomplete", budget=1))
+    contract = ingress.accept_contract(
+        Contract(outputs=("result",), id="c-incomplete", budget=1)
+    )
     store.add_asset(
         sign_asset(
             Asset(id="legacy", name="legacy", content="unlogged", origin="human"),

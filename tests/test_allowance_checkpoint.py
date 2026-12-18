@@ -1,4 +1,5 @@
 import sqlite3
+from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,7 +30,8 @@ def _checkpoint_row(store, contract_id):
 
 
 def _identified(contract):
-    return Contract(**{**contract.__dict__, "id": contract_identity_v3(contract)})
+    contract = replace(contract, outputs=(contract.name or "result",))
+    return replace(contract, id=contract_identity_v3(contract))
 
 
 def test_signed_publication_materializes_checkpoint_at_schema24_floor():

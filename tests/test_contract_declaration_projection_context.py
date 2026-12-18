@@ -50,6 +50,7 @@ def _candidate(*contracts, candidate_id="candidate:selection"):
 def test_request_selects_exact_existing_contract_asset_and_allowance_relations():
     parent = Contract(id="task:v6:parent", budget=10)
     child = Contract(
+        outputs=("child-result",),
         id="task:v6:child",
         parent_id=parent.id,
         inputs=("used",),
@@ -257,14 +258,18 @@ def _fixed_projection_candidate(store):
     )
     parent = runtime.accept_contract(
         build_control_plane_contract(
-            name="fixed-parent", inputs=(), outputs=(), activation="", budget=16
+            name="fixed-parent",
+            inputs=(),
+            outputs=("result",),
+            activation="",
+            budget=16,
         )
     )
     child = contract_from_fields(
         name="fixed-child",
         description="fixed projection measurement",
         inputs=("dataset",),
-        outputs=(),
+        outputs=("result",),
         activation="",
         budget=2,
         tool_scope=(),
@@ -391,7 +396,11 @@ def test_custom_store_without_optional_reader_uses_full_context_at_commit(
     store = SQLiteStore(str(tmp_path / "legacy-custom-store.sqlite"))
     runtime = candidate_runtime(store)
     contract = build_control_plane_contract(
-        name="legacy-custom-store", inputs=(), outputs=(), activation="", budget=1
+        name="legacy-custom-store",
+        inputs=(),
+        outputs=("result",),
+        activation="",
+        budget=1,
     )
     candidate = create_candidate_proposal(
         domain_id=runtime.genesis.id,
@@ -471,9 +480,14 @@ def test_same_batch_reverse_parent_child_projection_matches_full_context(tmp_pat
     store = SQLiteStore(str(tmp_path / "same-batch-differential.sqlite"))
     runtime = candidate_runtime(store)
     parent = build_control_plane_contract(
-        name="same-batch-parent", inputs=(), outputs=(), activation="", budget=5
+        name="same-batch-parent",
+        inputs=(),
+        outputs=("result",),
+        activation="",
+        budget=5,
     )
     child = Contract(
+        outputs=("child-result",),
         id="",
         parent_id=parent.id,
         name="same-batch-child",
@@ -541,14 +555,30 @@ def test_sibling_declarations_match_full_context_and_commit_through_reader(
     runtime = candidate_runtime(store)
     parent = runtime.accept_contract(
         build_control_plane_contract(
-            name="sibling-parent", inputs=(), outputs=(), activation="", budget=8
+            name="sibling-parent",
+            inputs=(),
+            outputs=("result",),
+            activation="",
+            budget=8,
         )
     )
     children = tuple(
         replace(
-            Contract(id="", parent_id=parent.id, name=f"sibling-{index}", budget=1),
+            Contract(
+                id="",
+                outputs=("child-result",),
+                parent_id=parent.id,
+                name=f"sibling-{index}",
+                budget=1,
+            ),
             id=contract_identity_v3(
-                Contract(id="", parent_id=parent.id, name=f"sibling-{index}", budget=1)
+                Contract(
+                    id="",
+                    outputs=("child-result",),
+                    parent_id=parent.id,
+                    name=f"sibling-{index}",
+                    budget=1,
+                )
             ),
         )
         for index in range(2)
@@ -626,7 +656,7 @@ def test_versioned_input_and_context_selection_matches_full_projection(
         build_control_plane_contract(
             name=f"versioned-parent-v{version}",
             inputs=(),
-            outputs=(),
+            outputs=("result",),
             activation="",
             budget=8,
         )
@@ -635,7 +665,7 @@ def test_versioned_input_and_context_selection_matches_full_projection(
         "name": f"versioned-child-v{version}",
         "description": "versioned projection differential",
         "inputs": ("dataset",),
-        "outputs": (),
+        "outputs": ("child-result",),
         "activation": "",
         "budget": 2,
         "tool_scope": (),
@@ -745,7 +775,7 @@ def test_bound_asset_and_parent_rejections_match_full_context(
         build_control_plane_contract(
             name=f"rejection-parent-{case}",
             inputs=(),
-            outputs=(),
+            outputs=("result",),
             activation="",
             budget=1 if case == "parent_bound" else 8,
         )
@@ -754,7 +784,7 @@ def test_bound_asset_and_parent_rejections_match_full_context(
         name=f"rejection-child-{case}",
         description="full-context rejection differential",
         inputs=("dataset",),
-        outputs=(),
+        outputs=("result",),
         activation="",
         budget=2 if case == "parent_bound" else 1,
         tool_scope=(),
@@ -825,7 +855,11 @@ def test_forged_malformed_candidate_keeps_authentication_rejection_and_claim_sta
     store = SQLiteStore(str(tmp_path / "forged-fallback.sqlite"))
     runtime = candidate_runtime(store)
     claimed_contract = build_control_plane_contract(
-        name="forged-claim-target", inputs=(), outputs=(), activation="", budget=1
+        name="forged-claim-target",
+        inputs=(),
+        outputs=("result",),
+        activation="",
+        budget=1,
     )
     runtime.accept_contract(claimed_contract)
     claim_binding = CandidateClaimBinding(
@@ -901,7 +935,7 @@ def test_signed_malformed_domain_candidate_keeps_reducer_rejection_and_claim_sta
         build_control_plane_contract(
             name="signed-malformed-claim-target",
             inputs=(),
-            outputs=(),
+            outputs=("result",),
             activation="",
             budget=1,
         )
@@ -1001,10 +1035,11 @@ def test_reader_returns_exact_source_allowance_facts_in_revision_order(tmp_path)
     )
     runtime = candidate_runtime(store)
     parent = build_control_plane_contract(
-        name="allowance-parent", inputs=(), outputs=(), activation="", budget=5
+        name="allowance-parent", inputs=(), outputs=("result",), activation="", budget=5
     )
     runtime.accept_contract(parent)
     child = Contract(
+        outputs=("child-result",),
         id="",
         parent_id=parent.id,
         name="allowance-child",
@@ -1113,7 +1148,7 @@ def test_actual_declaration_reader_selects_many_distinct_parent_relations(
             build_control_plane_contract(
                 name=f"multi-parent-{index}",
                 inputs=(),
-                outputs=(),
+                outputs=("result",),
                 activation="",
                 budget=4,
             )
@@ -1125,7 +1160,7 @@ def test_actual_declaration_reader_selects_many_distinct_parent_relations(
             name=f"multi-parent-child-{index}",
             description="distinct parent selection",
             inputs=(),
-            outputs=(),
+            outputs=("result",),
             activation="",
             budget=1,
             tool_scope=(),
@@ -1180,7 +1215,7 @@ def test_actual_declaration_reader_selects_many_distinct_parent_relations(
 def test_store_implements_optional_projection_reader(store):
     runtime = candidate_runtime(store)
     contract = build_control_plane_contract(
-        name="memory-narrow", inputs=(), outputs=(), activation="", budget=1
+        name="memory-narrow", inputs=(), outputs=("result",), activation="", budget=1
     )
     decision = runtime.publisher.publish(
         (contract_declaration_effect(contract),), idempotency_key="memory-narrow"
@@ -1208,7 +1243,7 @@ def test_reader_ignores_malformed_unrelated_allowance_shape(monkeypatch, store):
         build_control_plane_contract(
             name="memory-malformed-source",
             inputs=(),
-            outputs=(),
+            outputs=("result",),
             activation="",
             budget=4,
         )
@@ -1228,7 +1263,13 @@ def test_reader_ignores_malformed_unrelated_allowance_shape(monkeypatch, store):
         return records
 
     monkeypatch.setattr(store, "scan_runtime_records", with_unrelated_record)
-    child = Contract(id="", parent_id=parent.id, name="memory-child", budget=1)
+    child = Contract(
+        id="",
+        outputs=("child-result",),
+        parent_id=parent.id,
+        name="memory-child",
+        budget=1,
+    )
     child = replace(child, id=contract_identity_v3(child))
     candidate = create_candidate_proposal(
         domain_id=runtime.genesis.id,

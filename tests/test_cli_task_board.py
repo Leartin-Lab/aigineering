@@ -104,7 +104,9 @@ def _signed_fixture(
     setup = SQLiteStore(db_path=str(db_path))
     publisher = candidate_runtime(setup)
     parent = publisher.accept_contract(
-        build_control_plane_contract(name="research", description="Find evidence.")
+        build_control_plane_contract(
+            outputs=("result",), name="research", description="Find evidence."
+        )
     )
     child = publisher.accept_contract(
         build_control_plane_contract(

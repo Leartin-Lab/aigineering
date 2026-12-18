@@ -426,9 +426,13 @@ def test_combined_recovery_rejects_unfunded_replacement_without_cancel():
     with runner.isolated_filesystem():
         assert runner.invoke(cli, ["domain", "init"]).exit_code == 0
         with SQLiteStore(".aig/store.db") as store:
-            root = build_control_plane_contract(name="funded root", budget=1)
+            root = build_control_plane_contract(
+                outputs=("result",), name="funded root", budget=1
+            )
             child = replace(
-                build_control_plane_contract(name="allocated elsewhere", budget=1),
+                build_control_plane_contract(
+                    outputs=("result",), name="allocated elsewhere", budget=1
+                ),
                 parent_id=root.id,
             )
             child = replace(child, id=contract_identity_v3(child))

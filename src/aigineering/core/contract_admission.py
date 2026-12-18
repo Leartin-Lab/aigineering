@@ -90,3 +90,27 @@ def validate_contract_commitment(
                 f"Contract output {output_name!r} uses protected prefix {prefix!r} "
                 "without minting authority"
             )
+
+
+def declaration_outputs(outputs: object) -> tuple[str, ...]:
+    """Reject scalar strings before a sequence conversion can split them."""
+    if not isinstance(outputs, (list, tuple)) or not all(
+        isinstance(name, str) for name in outputs
+    ):
+        raise ValueError("Contract outputs must be an array of names")
+    return tuple(outputs)
+
+
+def validate_task_declaration(
+    contract: Contract, *, assets: tuple | list | None = None
+) -> None:
+    """Validate new work without applying today's output rules to historical evidence."""
+    validate_contract_commitment(contract, assets=assets)
+    if not contract.outputs or any(
+        not isinstance(name, str) or not name.strip() for name in contract.outputs
+    ):
+        raise ValueError(
+            "Declare at least one output and give each output a nonblank name"
+        )
+    if len(set(contract.outputs)) != len(contract.outputs):
+        raise ValueError("Each output name must be unique")

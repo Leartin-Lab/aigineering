@@ -30,7 +30,9 @@ def test_generic_signed_publication_cannot_mint_a_root_retry_grant(store):
     from aigineering.core.control_plane import build_control_plane_contract
 
     runtime = candidate_runtime(store)
-    root = runtime.accept_contract(build_control_plane_contract(name="root"))
+    root = runtime.accept_contract(
+        build_control_plane_contract(outputs=("result",), name="root")
+    )
     target = retry_contract(root)
     before = tuple(store.scan_runtime_records(record_type="allowance.granted"))
     decision = runtime.publisher.publish(

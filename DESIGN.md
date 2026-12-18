@@ -102,6 +102,10 @@ reuse a frozen required Definition. A published producer is evidenced by its
 signed assertion and publication; a Definition's source metadata does not
 establish who produced an Asset.
 
+[New task declarations](changes/172-executable-outputs.md) require at least one
+output and distinct, nonblank names. Historical replay retains the original
+declaration and never infers completion from an empty set.
+
 Ordinary output matching checks the declared name and frozen selectors such as
 Definition, content, producer actor and output shape. Any admitted Asset may
 meet those conditions, including one published by another Task or an operator.

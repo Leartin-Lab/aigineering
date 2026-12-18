@@ -145,7 +145,10 @@ class TestCLIRetryBypass:
         with runner.isolated_filesystem():
             ensure_local_domain(store)
             parent = publish_task_contract(
-                store, build_control_plane_contract(name="retry funder", budget=10)
+                store,
+                build_control_plane_contract(
+                    outputs=("result",), name="retry funder", budget=10
+                ),
             )
             original = publish_task_contract(
                 store,

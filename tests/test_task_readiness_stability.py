@@ -40,10 +40,25 @@ def _publish(store, *, name, inputs=(), outputs=(), policy=None):
     return publisher.accept_contract(task)
 
 
-def test_no_output_status_does_not_infer_completion_from_empty_outputs():
+def test_no_output_status_does_not_infer_completion_from_empty_outputs(monkeypatch):
     with SQLiteStore(":memory:") as store:
-        task = _publish(store, name="legacy no-output task")
+        from aigineering.core.contract_admission import validate_contract_commitment
+        from aigineering.protocol.effect_builders import contract_declaration_effect
+
+        publisher = candidate_runtime(store).publisher
+        task = build_control_plane_contract(name="legacy no-output task")
+        effects = (contract_declaration_effect(task),)
+        # Reproduce the earlier writer, then restore current admission before replay.
+        with monkeypatch.context() as old:
+            old.setattr(
+                "aigineering.core.effect_projectors.validate_task_declaration",
+                validate_contract_commitment,
+            )
+            original = publisher.publish(effects, idempotency_key="legacy")
+            assert original.accepted
         before_revision = store.get_runtime_revision()
+        replay = publisher.publish(effects, idempotency_key="legacy")
+        assert replay.accepted and replay.contract == original.contract
         query = load_task_view_query_context(store)
 
         direct = project_task_status(task, store)

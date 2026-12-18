@@ -66,7 +66,7 @@ def _workspace(tmp_path: Path, monkeypatch):
             build_control_plane_contract(
                 name="retry consistency funder",
                 description="Funded containment parent for retry conservation.",
-                outputs=(),
+                outputs=("result",),
                 # The child publication reserves child.budget; a retry of the
                 # child reserves the same amount again, so fund both.
                 budget=8,
@@ -141,7 +141,8 @@ def test_root_retry_rejection_pending_replays_exact_audit(
     monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_kw: None)
     with SQLiteStore(database) as store:
         publish_task_contract(
-            store, build_control_plane_contract(name="other publication")
+            store,
+            build_control_plane_contract(outputs=("result",), name="other publication"),
         )
     replay = _invoke(spelling, root_id)
     assert replay.exit_code == 1, replay.output

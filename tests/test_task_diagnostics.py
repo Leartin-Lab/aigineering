@@ -939,7 +939,7 @@ def test_signed_attempt_uses_exact_receipt_and_ignores_claimed_id_collision(
             **fields,
             "name": "signed cancellation releases active claim",
             "description": "A signed cancellation exercises terminal-backed release.",
-            "outputs": (),
+            "outputs": ("cancelled-output",),
         }
         cancel_contract = Contract(
             id=hash_contract_v3(**cancel_fields), **cancel_fields

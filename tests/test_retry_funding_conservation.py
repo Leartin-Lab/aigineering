@@ -52,7 +52,7 @@ def _publish_funded_pair(store, *, parent_budget: int, child_budget: int):
         build_control_plane_contract(
             name="conservation funder",
             description="Funded containment parent.",
-            outputs=(),
+            outputs=("result",),
             budget=parent_budget,
         ),
     )
@@ -62,7 +62,7 @@ def _publish_funded_pair(store, *, parent_budget: int, child_budget: int):
             name="conservation target",
             description="Contained retry target.",
             inputs=(),
-            outputs=(),
+            outputs=("child-result",),
             activation="",
             budget=child_budget,
             tool_scope=(),
@@ -90,7 +90,7 @@ def test_root_retry_is_rejected_without_any_allowance_fact(tmp_path, monkeypatch
         build_control_plane_contract(
             name="root retry target",
             description="Root Contract retry must not mint fresh allowance.",
-            outputs=(),
+            outputs=("result",),
             budget=3,
         ),
     )
@@ -230,7 +230,8 @@ def test_rejected_retry_replays_original_rejection_after_other_writes(
     with pytest.raises(RetryPublicationRejected) as first:
         retry_local_task_result(store, child.id)
     publish_task_contract(
-        store, build_control_plane_contract(name="unrelated", budget=1)
+        store,
+        build_control_plane_contract(outputs=("result",), name="unrelated", budget=1),
     )
     with pytest.raises(RetryPublicationRejected) as replay:
         retry_local_task_result(store, child.id)
@@ -253,7 +254,8 @@ def test_exact_retry_replay_at_zero_balance_after_terminal_reopen_and_rebuild(
     assert allowance_available(parent, _records(store)) == 0
     publish_task_cancel(store, parent.id, "Stop funding after accepted retry")
     publish_task_contract(
-        store, build_control_plane_contract(name="later write", budget=1)
+        store,
+        build_control_plane_contract(outputs=("result",), name="later write", budget=1),
     )
     database = tmp_path / ".aig" / "store.db"
     before = _records(store)
@@ -283,7 +285,7 @@ def test_sqlite_concurrent_retries_commit_only_funded_grants(
             name="competing target",
             description="Competes for the same remaining allowance.",
             inputs=(),
-            outputs=(),
+            outputs=("child-result",),
             activation="",
             tool_scope=(),
             labels=(),

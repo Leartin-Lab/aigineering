@@ -18,7 +18,9 @@ from tests.conftest import candidate_runtime
 def test_single_record_pages_match_full_relay_capture(monkeypatch, page_size):
     with SQLiteStore(":memory:") as store:
         task = candidate_runtime(store).accept_contract(
-            prepare_task_contract({"name": "private description", "budget": 5})
+            prepare_task_contract(
+                {"outputs": ("result",), "name": "private description", "budget": 5}
+            )
         )
         parent = create_runtime_record(
             "claim.granted", {"worker_id": "worker:one", "contract_id": task.id}

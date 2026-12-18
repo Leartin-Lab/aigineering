@@ -31,6 +31,7 @@ from conftest import candidate_runtime
 
 
 def _identified(contract):
+    contract = replace(contract, outputs=(contract.name or "result",))
     return replace(contract, id=contract_identity_v3(contract))
 
 

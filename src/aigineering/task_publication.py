@@ -7,7 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from aigineering.core.commitment import CandidateCommitRejected
-from aigineering.core.contract_admission import validate_contract_commitment
+from aigineering.core.contract_admission import (
+    declaration_outputs,
+    validate_contract_commitment,
+    validate_task_declaration,
+)
 from aigineering.core.control_plane import (
     bind_contract_label_assets,
     build_control_plane_contract,
@@ -52,8 +56,9 @@ def prepare_task_contract(fields: Mapping[str, object]) -> Contract:
         if value is not None and not isinstance(value, dict):
             raise ValueError(f"Contract {field} must be a JSON object")
 
+    values["outputs"] = declaration_outputs(values.get("outputs", ()))
     contract = build_control_plane_contract(**values)
-    validate_contract_commitment(contract)
+    validate_task_declaration(contract)
     return contract
 
 

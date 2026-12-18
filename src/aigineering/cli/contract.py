@@ -5,6 +5,7 @@ from __future__ import annotations
 import click
 
 from aigineering.cli._common import (
+    _cli_failure,
     _cli_json_object_option as _parse_json_object,
     _output_json,
     _persistent_snapshot,
@@ -27,7 +28,7 @@ def contract_group() -> None:
     "--input", "inputs", multiple=True, help="Input asset names (repeatable)."
 )
 @click.option(
-    "--output", "outputs", multiple=True, help="Output asset names (repeatable)."
+    "--output", "outputs", multiple=True, help="Required output asset name (repeatable)."
 )
 @click.option("--activation", default="", help="Activation expression.")
 @click.option("--budget", type=int, default=5, help="Budget (default 5).")
@@ -87,7 +88,7 @@ def contract_add(
             }
         )
     except (LookupError, TypeError, ValueError) as e:
-        raise click.ClickException(str(e)) from e
+        _cli_failure("invalid_task", str(e), as_json)
 
     store = _persistent_store()
     try:

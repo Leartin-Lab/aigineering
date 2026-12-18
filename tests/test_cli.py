@@ -579,7 +579,7 @@ def _publish_funded_retry_target(store, *, name: str, budget: int = 2):
         build_control_plane_contract(
             name=f"{name}-funder",
             description="Funded containment parent for retry conservation.",
-            outputs=(),
+            outputs=("result",),
             budget=5,
         ),
     )
@@ -589,7 +589,7 @@ def _publish_funded_retry_target(store, *, name: str, budget: int = 2):
             name=name,
             description="Funded retry target under a containment parent.",
             inputs=(),
-            outputs=(),
+            outputs=("child-result",),
             activation="",
             budget=budget,
             tool_scope=(),
@@ -614,7 +614,7 @@ def test_retry_root_contract_rejected_without_funding_expansion():
             build_control_plane_contract(
                 name="root retry target",
                 description="Root Contract retry must not mint fresh allowance.",
-                outputs=(),
+                outputs=("result",),
                 budget=3,
             ),
         )

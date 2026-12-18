@@ -22,8 +22,17 @@ def _records(store):
 def test_child_publication_reserves_actual_allowance_and_refuses_overspend():
     store = SQLiteStore(":memory:")
     runtime = candidate_runtime(store)
-    root = runtime.accept_contract(Contract(id="", name="root", budget=5))
-    child = Contract(id="", name="child", parent_id=root.id, origin="plan", budget=3)
+    root = runtime.accept_contract(
+        Contract(outputs=("result",), id="", name="root", budget=5)
+    )
+    child = Contract(
+        outputs=("child-result",),
+        id="",
+        name="child",
+        parent_id=root.id,
+        origin="plan",
+        budget=3,
+    )
     child = replace(child, id=contract_identity_v3(child))
 
     accepted = runtime.publisher.publish(
@@ -39,7 +48,12 @@ def test_child_publication_reserves_actual_allowance_and_refuses_overspend():
 
     existing_contract_ids = {item.id for item in store.get_all_contracts()}
     too_large = Contract(
-        id="", name="overspend", parent_id=root.id, origin="plan", budget=3
+        outputs=("child-result",),
+        id="",
+        name="overspend",
+        parent_id=root.id,
+        origin="plan",
+        budget=3,
     )
     too_large = replace(too_large, id=contract_identity_v3(too_large))
     rejected = runtime.publisher.publish(
@@ -54,7 +68,9 @@ def test_child_publication_reserves_actual_allowance_and_refuses_overspend():
 def test_raw_sqlite_append_cannot_mint_a_second_grant():
     store = SQLiteStore(":memory:")
     runtime = candidate_runtime(store)
-    root = runtime.accept_contract(Contract(id="", name="root", budget=5))
+    root = runtime.accept_contract(
+        Contract(outputs=("result",), id="", name="root", budget=5)
+    )
     before = _records(store)
     forged = create_runtime_record(
         "allowance.granted",

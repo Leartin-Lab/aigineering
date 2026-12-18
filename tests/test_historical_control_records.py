@@ -60,7 +60,7 @@ def _historical_attachment(tmp_path: Path, monkeypatch):
     )
 
     contract = prepare_task_contract(
-        {"name": "historical attachment reader", "budget": 2}
+        {"outputs": ("result",), "name": "historical attachment reader", "budget": 2}
     )
     marker = b"historical attachment bytes\x00\xff"
     proposal = artifacts.attachment(
