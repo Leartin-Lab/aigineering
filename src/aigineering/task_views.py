@@ -624,17 +624,23 @@ def _failure_details(contract, store, states, get_children):
 
     details = []
     branch_errors = {}
+    branches = {}
     for child, _, status in states.values():
+        # Breadth-first order puts each parent before its descendants.
+        if child.id != contract.id:
+            branches[child.id] = branches.get(child.parent_id, child)
         if status not in _FAILURE_STATES:
             continue
-        branch = child
-        ancestors = {child.id}
-        while branch.parent_id and branch.parent_id != contract.id:
-            parent = store.get_contract(branch.parent_id)
-            if parent is None or parent.id in ancestors:
-                break
-            ancestors.add(parent.id)
-            branch = parent
+        branch = branches.get(child.id, child)
+        if child.id == contract.id:
+            # A nested task's own failure also relates to its outer branch.
+            ancestors = {child.id}
+            while branch.parent_id and branch.parent_id != contract.id:
+                parent = store.get_contract(branch.parent_id)
+                if parent is None or parent.id in ancestors:
+                    break
+                ancestors.add(parent.id)
+                branch = parent
         if branch.id not in branch_errors:
             branch_errors[branch.id] = [
                 error

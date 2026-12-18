@@ -60,7 +60,9 @@ def test_branch_diagnostics_share_projection_and_keep_distinct_orders(
     with patch.object(
         store, "scan_runtime_records", wraps=store.scan_runtime_records
     ) as scans:
-        direct = project_task_status(root, store)
+        with patch.object(store, "get_contract", wraps=store.get_contract) as parents:
+            direct = project_task_status(root, store)
+            parents.assert_not_called()
         details = direct["failure_details"]
         assert [item["name"] for item in details] == ["left", "right", "a", "b", "c"]
         assert [e["error_type"] for e in details[0]["related_tool_failures"]] == [
@@ -83,3 +85,9 @@ def test_branch_diagnostics_share_projection_and_keep_distinct_orders(
     nested = project_task_status(children[0], store)
     assert [item["name"] for item in nested["failure_details"]] == ["left", "a", "b"]
     assert not nested["silent_failure_risks"]
+    assert [
+        error["error_type"]
+        for error in nested["failure_details"][0]["related_tool_failures"]
+    ] == ["right", "c", "b", "a"]
+    assert not nested["failure_details"][1]["related_tool_failures"]
+    assert not nested["failure_details"][2]["related_tool_failures"]
