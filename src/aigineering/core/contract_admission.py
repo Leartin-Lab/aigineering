@@ -107,10 +107,11 @@ def validate_task_declaration(
     """Validate new work without applying today's output rules to historical evidence."""
     validate_contract_commitment(contract, assets=assets)
     if not contract.outputs or any(
-        not isinstance(name, str) or not name.strip() for name in contract.outputs
+        not isinstance(name, str) or not name or name.strip() != name
+        for name in contract.outputs
     ):
         raise ValueError(
-            "Declare at least one output and give each output a nonblank name"
+            "Declare at least one output. Names must be nonempty with no leading or trailing whitespace."
         )
     if len(set(contract.outputs)) != len(contract.outputs):
         raise ValueError("Each output name must be unique")

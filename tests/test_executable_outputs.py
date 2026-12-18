@@ -13,7 +13,13 @@ from conftest import candidate_runtime
 
 @pytest.mark.parametrize("command", [("task", "create"), ("contract", "add")])
 @pytest.mark.parametrize(
-    "options", [(), ("--output", " "), ("--output", "x", "--output", "x")]
+    "options",
+    [
+        (),
+        ("--output", " "),
+        ("--output", " report "),
+        ("--output", "x", "--output", "x"),
+    ],
 )
 def test_invalid_outputs_before_opening_workspace(
     command, options, tmp_path, monkeypatch
@@ -29,7 +35,7 @@ def test_invalid_outputs_before_opening_workspace(
     assert not (tmp_path / ".aig").exists()
 
 
-@pytest.mark.parametrize("outputs", [(), ("",), ("x", "  "), ("x", "x")])
+@pytest.mark.parametrize("outputs", [(), ("",), ("x", "  "), ("report\t",), ("x", "x")])
 def test_invalid_signed_declaration_has_no_work_or_grant(temp_sqlite_store, outputs):
     store = temp_sqlite_store
     publisher = candidate_runtime(store).publisher
@@ -48,7 +54,7 @@ def test_invalid_signed_declaration_has_no_work_or_grant(temp_sqlite_store, outp
 
 
 @pytest.mark.parametrize("route", ["/contracts", "/candidates"])
-@pytest.mark.parametrize("outputs", [[], None, "report", [" "]])
+@pytest.mark.parametrize("outputs", [[], None, "report", [" "], [" report "]])
 def test_invalid_signed_http_outputs(route, outputs, tmp_path, monkeypatch):
     pytest.importorskip("fastapi")
     from test_server import _candidate_body, _signed_client

@@ -68,3 +68,17 @@ def test_action_from_dict_validates_exec_outputs():
 def test_action_from_dict_rejects_non_string_output_content():
     with pytest.raises(ActionParseError, match="content"):
         action_from_dict({"type": "exec", "outputs": {"report": 123}})
+
+
+def test_output_named_outputs_is_decoded_once_in_both_formats():
+    from aigineering.agent.llm import _normalize_json_action_wire
+
+    wire = '{"type":"exec","outputs":{"outputs":"ok","second":"done"}}'
+    parsed = parse_action(_normalize_json_action_wire(wire))
+    assert parsed.outputs == {"outputs": "ok", "second": "done"}
+    assert parsed == parse_action('/exec {"outputs":{"outputs":"ok","second":"done"}}')
+
+
+def test_exec_rejects_colliding_names_after_normalization():
+    with pytest.raises(ActionParseError, match="duplicate"):
+        parse_action('/exec {"outputs":{"report":"first"," report":"second"}}')

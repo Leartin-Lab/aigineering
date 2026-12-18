@@ -96,7 +96,8 @@ policy still requires its exact qualification.
 The board and status are read-only views of committed facts. They show
 unfinished outputs, missing inputs, capability or claim blockers, and
 independent acceptance separately. They do not schedule work or repair state.
-New tasks require at least one distinct, nonblank output name. Use
+New tasks require distinct, nonblank output names without leading or trailing
+whitespace. Declare at least one. Use
 `--output NAME` on `task create` or `contract add`. For an operation, declare
 the receipt Asset the Worker must return. A historical task with no outputs
 can still be claimed. Without a terminal fact, `task wait` keeps waiting and

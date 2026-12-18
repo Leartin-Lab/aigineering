@@ -55,7 +55,7 @@ def parse_action(raw_output: str) -> WorkerAction:
 
     payload = _parse_payload(body.strip())
     if action_type == "exec":
-        outputs = _parse_exec_outputs(payload)
+        outputs = _parse_exec_outputs(payload.get("outputs", payload))
         nested = _unwrap_single_method_output(outputs)
         if nested is not None:
             return nested
@@ -73,10 +73,9 @@ def action_from_dict(data: Mapping[str, Any]) -> WorkerAction:
         raise ActionParseError(f"unsupported worker action '/{action_type}'")
 
     if action_type == "exec":
-        raw_outputs = data.get("outputs", {})
-        if not isinstance(raw_outputs, Mapping):
-            raise ActionParseError("/exec outputs must be a JSON object")
-        return WorkerAction(type=action_type, outputs=_parse_exec_outputs(raw_outputs))
+        return WorkerAction(
+            type=action_type, outputs=_parse_exec_outputs(data.get("outputs", {}))
+        )
 
     payload = data.get("payload", {})
     if not isinstance(payload, Mapping):
@@ -124,8 +123,7 @@ def _parse_payload(body: str) -> Mapping[str, Any]:
     return parsed
 
 
-def _parse_exec_outputs(payload: Mapping[str, Any]) -> dict[str, str]:
-    raw_outputs = payload.get("outputs", payload)
+def _parse_exec_outputs(raw_outputs: object) -> dict[str, str]:
     if not isinstance(raw_outputs, Mapping):
         raise ActionParseError("/exec outputs must be a JSON object")
 
@@ -135,7 +133,10 @@ def _parse_exec_outputs(payload: Mapping[str, Any]) -> dict[str, str]:
             raise ActionParseError("/exec output names must be non-empty strings")
         if not isinstance(content, str) or not content.strip():
             raise ActionParseError("/exec output content must be non-empty strings")
-        outputs[name.strip()] = content.strip()
+        key = name.strip()
+        if key in outputs:
+            raise ActionParseError("/exec contains duplicate normalized output names")
+        outputs[key] = content.strip()
     return outputs
 
 
