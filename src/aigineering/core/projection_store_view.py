@@ -3,9 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import cached_property
+from types import MappingProxyType
 
 from aigineering.core.projection_context import EffectProjectionContext
 from aigineering.protocol.types import Asset, Contract
+
+
+def matching_task_facts(records, contract_id, record_types):
+    """Match direct and causal Task references in supplied record order."""
+    return tuple(
+        record
+        for record in records
+        if record.record_type in record_types
+        and (
+            record.payload.get("contract_id") == contract_id
+            or (
+                record.record_type in {"allowance.reserved", "allowance.returned"}
+                and record.payload.get("source_contract_id") == contract_id
+            )
+            or (
+                record.record_type == "allowance.returned"
+                and record.payload.get("from_contract_id") == contract_id
+            )
+            or (
+                record.record_type == "contract.declared"
+                and record.payload["contract"]["id"] == contract_id
+            )
+        )
+    )
 
 
 class ProjectionStoreView:
@@ -13,7 +39,7 @@ class ProjectionStoreView:
 
     def __init__(self, context: EffectProjectionContext) -> None:
         self._assets = context.assets
-        self._contracts = {contract.id: contract for contract in context.contracts}
+        self._contracts = context.contracts
         self._records = context.runtime_records
 
     def get_asset(self, asset_id: str) -> Asset | None:
@@ -21,35 +47,23 @@ class ProjectionStoreView:
 
     def get_assets_by_ids(self, asset_ids: tuple[str, ...]) -> list[Asset]:
         wanted = set(asset_ids)
+        if not wanted:
+            return []
         return [asset for asset in self._assets if asset.id in wanted]
 
     def get_assets_by_name(self, name: str) -> list[Asset]:
         return [asset for asset in self._assets if asset.name == name]
 
+    @cached_property
+    def _contracts_by_id(self):
+        # Asset-only views never need a second Contract index.
+        return MappingProxyType({contract.id: contract for contract in self._contracts})
+
     def get_contract(self, contract_id: str) -> Contract | None:
-        return self._contracts.get(contract_id)
+        return self._contracts_by_id.get(contract_id)
 
     def read_task_facts(self, contract_id, record_types):
-        return tuple(
-            record
-            for record in self._records
-            if record.record_type in record_types
-            and (
-                record.payload.get("contract_id") == contract_id
-                or (
-                    record.record_type in {"allowance.reserved", "allowance.returned"}
-                    and record.payload.get("source_contract_id") == contract_id
-                )
-                or (
-                    record.record_type == "allowance.returned"
-                    and record.payload.get("from_contract_id") == contract_id
-                )
-                or (
-                    record.record_type == "contract.declared"
-                    and record.payload["contract"]["id"] == contract_id
-                )
-            )
-        )
+        return matching_task_facts(self._records, contract_id, record_types)
 
     def scan_runtime_records(self, *, record_type: str | None = None):
         return [

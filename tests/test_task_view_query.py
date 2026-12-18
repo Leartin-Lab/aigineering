@@ -119,3 +119,59 @@ def test_snapshot_skips_absent_history_and_keeps_indexed_asset_facts(
             task_views.project_task_status(contract, store, query_context=context)
             == expected
         )
+
+
+def test_snapshot_and_projection_preserve_distinct_read_order_and_fact_edges():
+    from aigineering.protocol.types import Asset, Contract
+    from aigineering.task_view_query import TaskViewQueryContext
+
+    assets = (
+        Asset("a", "name", "first"),
+        Asset("b", "other", "second"),
+        Asset("a", "name", "last"),
+    )
+    contracts = (Contract("r"), Contract("a", "r"), Contract("b", "r"))
+    rows = (
+        (4, create_runtime_record("contract.declared", {"contract": {"id": "a"}})),
+        (
+            7,
+            create_runtime_record(
+                "allowance.returned",
+                {"from_contract_id": "a", "source_contract_id": "r"},
+            ),
+        ),
+        (8, create_runtime_record("allowance.reserved", {"source_contract_id": "a"})),
+        (12, create_runtime_record("attempt.closed", {"contract_id": "a"})),
+        (18, create_runtime_record("attempt.closed", {"contract_id": "b"})),
+    )
+    facts = tuple(record for _, record in rows)
+    query = TaskViewQueryContext(
+        _matches_store=lambda _: False,
+        domain_id=None,
+        revision=18,
+        runtime_records=rows,
+        contracts=contracts,
+        assets=assets,
+        registrations=(),
+        _traces={},
+        effect_projection=EffectProjectionContext(
+            assets=assets, contracts=contracts, runtime_records=facts
+        ),
+    )
+    view = query.disclosure_store
+    assert query.get_asset("a") == assets[-1]
+    assert view.get_asset("a") == assets[0]
+    assert view.get_assets_by_ids(("b", "a", "b")) == list(assets)
+    assert query.get_child_contracts("r") == list(contracts[1:])
+    assert query.get_child_contracts(None) == []
+    assert query.scan_runtime_records(after_revision=4, through_revision=8) == list(
+        rows[1:3]
+    )
+    assert view.scan_runtime_records() == list(enumerate(facts, start=1))
+    kinds = tuple(record.record_type for record in facts)
+    for reader in (query, view):
+        reader.get_assets_by_name("name").clear()
+        assert reader.get_assets_by_name("name") == [assets[0], assets[-1]]
+        assert reader.read_task_facts("a", kinds) == facts[:-1]
+        assert reader.read_task_facts("r", kinds) == (facts[1],)
+        assert reader.read_task_facts("a", ("attempt.closed",)) == (facts[3],)

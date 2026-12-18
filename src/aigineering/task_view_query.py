@@ -11,7 +11,10 @@ from types import MappingProxyType
 from aigineering.core.claim_assignments import ASSIGNMENT_FACT
 from aigineering.plugins.task_priority import PRIORITY_FACT
 from aigineering.core.projection_context import EffectProjectionContext
-from aigineering.core.projection_store_view import ProjectionStoreView
+from aigineering.core.projection_store_view import (
+    ProjectionStoreView,
+    matching_task_facts,
+)
 from aigineering.core.runtime_projection import RuntimeProjection
 
 _TASK_STATUS_FACT_TYPES = frozenset(
@@ -23,6 +26,10 @@ _TASK_STATUS_FACT_TYPES = frozenset(
         PRIORITY_FACT,
     }
 )
+
+
+def _freeze_groups(groups):
+    return MappingProxyType({key: tuple(values) for key, values in groups.items()})
 
 
 class TaskViewQueryMismatch(ValueError):
@@ -51,11 +58,15 @@ class TaskViewQueryContext:
     _commits_by_asset: Mapping = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        assets_by_id = {}
         assets_by_name = defaultdict(list)
         for asset in self.assets:
+            assets_by_id[asset.id] = asset
             assets_by_name[asset.name].append(asset)
+        contracts_by_id = {}
         contracts_by_parent = defaultdict(list)
         for contract in self.contracts:
+            contracts_by_id[contract.id] = contract
             if contract.parent_id is not None:
                 contracts_by_parent[contract.parent_id].append(contract)
         status_facts_by_contract = defaultdict(list)
@@ -67,33 +78,15 @@ class TaskViewQueryContext:
                 )
             elif record.record_type == "asset.committed":
                 commits_by_asset[record.payload["asset"]["id"]].append(record)
-        for name, values in (
-            (
-                "_assets_by_name",
-                {key: tuple(value) for key, value in assets_by_name.items()},
-            ),
-            ("_assets_by_id", {asset.id: asset for asset in self.assets}),
-            (
-                "_contracts_by_id",
-                {contract.id: contract for contract in self.contracts},
-            ),
-            (
-                "_contracts_by_parent",
-                {
-                    parent: tuple(children)
-                    for parent, children in contracts_by_parent.items()
-                },
-            ),
-            (
-                "_status_facts_by_contract",
-                {key: tuple(value) for key, value in status_facts_by_contract.items()},
-            ),
-            (
-                "_commits_by_asset",
-                {key: tuple(value) for key, value in commits_by_asset.items()},
-            ),
+        for name, index in (
+            ("_assets_by_id", MappingProxyType(assets_by_id)),
+            ("_contracts_by_id", MappingProxyType(contracts_by_id)),
+            ("_assets_by_name", _freeze_groups(assets_by_name)),
+            ("_contracts_by_parent", _freeze_groups(contracts_by_parent)),
+            ("_status_facts_by_contract", _freeze_groups(status_facts_by_contract)),
+            ("_commits_by_asset", _freeze_groups(commits_by_asset)),
         ):
-            object.__setattr__(self, name, MappingProxyType(values))
+            object.__setattr__(self, name, index)
         object.__setattr__(
             self,
             "runtime_projection",
@@ -101,7 +94,7 @@ class TaskViewQueryContext:
                 self,
                 self,
                 runtime_records=self.runtime_records,
-                available_names=frozenset(asset.name for asset in self.assets),
+                available_names=frozenset(self._assets_by_name),
             ),
         )
 
@@ -136,25 +129,8 @@ class TaskViewQueryContext:
                 for record in self._status_facts_by_contract.get(contract_id, ())
                 if record.record_type in record_types
             )
-        return tuple(
-            record
-            for _, record in self.runtime_records
-            if record.record_type in record_types
-            and (
-                record.payload.get("contract_id") == contract_id
-                or (
-                    record.record_type in {"allowance.reserved", "allowance.returned"}
-                    and record.payload.get("source_contract_id") == contract_id
-                )
-                or (
-                    record.record_type == "allowance.returned"
-                    and record.payload.get("from_contract_id") == contract_id
-                )
-                or (
-                    record.record_type == "contract.declared"
-                    and record.payload["contract"]["id"] == contract_id
-                )
-            )
+        return matching_task_facts(
+            (record for _, record in self.runtime_records), contract_id, record_types
         )
 
     def read_asset_commit_facts(self, asset_id):
@@ -248,7 +224,5 @@ def load_task_view_query_context(store) -> TaskViewQueryContext:
         assets=assets,
         registrations=registrations,
         effect_projection=effect_projection,
-        _traces=MappingProxyType(
-            {key: tuple(value) for key, value in trace_index.items()}
-        ),
+        _traces=_freeze_groups(trace_index),
     )
