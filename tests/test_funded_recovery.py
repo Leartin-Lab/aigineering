@@ -390,7 +390,8 @@ def test_real_failed_root_can_receive_fresh_signed_funding_and_exact_replay(
     store.close()
 
 
-def test_concurrent_distinct_requests_commit_at_most_one_successor(tmp_path):
+@pytest.mark.parametrize("same_request", [True, False], ids=["replay", "distinct"])
+def test_concurrent_requests_commit_one_successor(tmp_path, same_request):
     from aigineering.core.candidate_publisher import CandidatePublisher
 
     database = tmp_path / "funded-recovery-race.sqlite"
@@ -424,16 +425,25 @@ def test_concurrent_distinct_requests_commit_at_most_one_successor(tmp_path):
             future.result(timeout=15)
             for future in (
                 pool.submit(publish, "race_a", setup.publisher),
-                pool.submit(publish, "race_b", second_publisher),
+                pool.submit(
+                    publish, "race_a" if same_request else "race_b", second_publisher
+                ),
             )
         )
-    assert sorted(decision.accepted for decision in decisions) == [False, True]
+    assert sorted(decision.accepted for decision in decisions) == [same_request, True]
+    if same_request:
+        assert decisions[0].contract == decisions[1].contract
+        assert {row.id for row in decisions[0].runtime_records} == {
+            row.id for row in decisions[1].runtime_records
+        }
     successors = [
         contract
         for contract in store.get_all_contracts()
         if contract.origin == "operator-funded-recovery"
     ]
     assert len(successors) == 1
+    grants = second_store.read_task_facts(successors[0].id, ("allowance.granted",))
+    assert len(grants) == 1 and grants[0].payload["amount"] == 1
     second_store.close()
     store.close()
 

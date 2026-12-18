@@ -67,6 +67,33 @@ chain. Whole-domain audit and rebuild still read history. A small synthetic
 benchmark verifies its exercised path; it does not qualify long-running scale
 or establish a bound for every query.
 
+## Reproduce Worker races against a wheel
+
+Use the tests from the build revision and a fresh virtual environment
+with pytest and the exact wheel installed. Record the commit and the
+wheel SHA-256. A version string alone cannot identify a development build.
+From the checkout, with the environment active, run the following in Bash.
+
+```bash
+probe=$(mktemp -d)
+cp tests/{conftest,test_worker_coordination_auth,test_worker_lease_fences,test_terminal_rejection_recovery,test_funded_recovery}.py "$probe/"
+(
+  cd "$probe" || exit 1
+  unset PYTHONPATH AIGINEERING_REDIS_URL AIG_REDIS_TEST_URL
+  export AIGINEERING_COLLABORATION=local
+  python -I -c 'import aigineering; print(aigineering.__file__)' &&
+  python -I -m pytest -q
+)
+```
+
+Check that the import points inside the environment. The lease tests use
+two SQLite connections and advance a controlled clock across writer
+contention. They check expiry, renewal and skipped dispatch. Cancellation
+tests reject late signed results. Concurrent funding tests distinguish
+exact replay from competing requests and verify a single new grant.
+These are local fault injections with synthetic Workers. They do not
+establish external service idempotency or sustained throughput.
+
 ## Remaining release evidence
 
 Real provider scenarios, external security review, process-level tool isolation,
