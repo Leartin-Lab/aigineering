@@ -10,6 +10,7 @@ from aigineering.protocol.effect_builders import (
 )
 from aigineering.protocol.identity import contract_from_fields
 from aigineering.protocol.types import Asset
+from aigineering.task_acceptance import read_task_acceptance
 from aigineering.task_views import project_task_status
 
 from test_shared_definition_output import _graph_output_effects, _world
@@ -74,6 +75,14 @@ def test_system_and_recovery_export_exact_cross_source_asset_and_skip_name_twins
             == exported[0]["asset_id"]
         )
         assert wrong_definition.id != definition.id
+        with store.read_transaction():
+            (slot,) = read_task_acceptance(store, contract.id)["outputs"]
+        for item in slot["candidates"]:
+            assert item["source"] == "unclaimed"
+            assert item["publisher_actor_id"] == runtime.actor_key.actor_id
+            assert item["producer_actor_id"] != item["publisher_actor_id"]
+            assert item["cross_root"] is None
+        assert slot["asset_id"] == exported[0]["asset_id"]
         store.close()
 
 

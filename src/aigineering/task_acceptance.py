@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from aigineering.asset_provenance import asset_production
 from aigineering.core.acceptance import validate_output_shape
 from aigineering.core.ids import acceptance_policy_id
 from aigineering.core.output_satisfaction import (
@@ -12,6 +13,7 @@ from aigineering.core.output_satisfaction import (
     selected_output_assets,
 )
 from aigineering.core.publication_history import validate_published_member
+from aigineering.protocol.wire import contract_from_dict
 
 
 class ContractNotFound(LookupError):
@@ -69,7 +71,69 @@ def _reviews(store, contract, policy_id):
     return reviews, qualified
 
 
-def _candidate(contract, name, asset, reviews, qualification_id):
+def _scope(store, contract, scopes):
+    """Follow exact declarations once per snapshot, never a guessed partial root."""
+    path = set()
+    domain = None
+    try:
+        while contract.id not in scopes:
+            if contract.id in path:
+                raise ValueError("cyclic Contract ancestry")
+            path.add(contract.id)
+            (fact,) = store.read_task_facts(contract.id, ("contract.declared",))
+            if contract_from_dict(fact.payload["contract"]) != contract:
+                raise ValueError("inconsistent Contract declaration")
+            rows = store.read_candidate_publication(fact.payload["candidate_id"])
+            receipt, _ = validate_published_member(rows, fact, domain_id=domain)
+            domain = receipt.payload["domain_id"]
+            if contract.parent_id is None:
+                break
+            contract = store.get_contract(contract.parent_id)
+            if contract is None:
+                raise ValueError("missing ancestor")
+        scope = scopes.get(contract.id, (domain, contract.id))
+        if domain is not None and domain != scope[0]:
+            raise ValueError("inconsistent Contract domain")
+    except (LookupError, ValueError, TypeError):
+        scope = (None, None)
+    scopes.update(dict.fromkeys(path, scope))
+    return scope
+
+
+def _source(store, asset, target, scopes, traced):
+    """Missing producer evidence must neither qualify nor disqualify an Asset."""
+    if traced is not None:
+        if asset.id != traced[0].id:
+            return {}  # Exact trace discards others after checking selection.
+        if asset != traced[0]:
+            raise ValueError("traced Asset differs from acceptance candidate")
+    task_id = root = cross_root = None
+    try:
+        receipt, producer, _ = traced[1] if traced else asset_production(store, asset)
+        domain, publisher = receipt.payload["domain_id"], receipt.payload["actor_id"]
+        source = "unclaimed" if producer is None else "claim"
+        if producer is not None:
+            task_id = producer.id
+            producer_domain, root = _scope(store, producer, scopes)
+            if producer_domain != domain:
+                root = None
+            target_domain, target_root = target
+            if root and target_root and domain == target_domain:
+                cross_root = root != target_root
+    except (LookupError, ValueError, TypeError):
+        source = "unavailable"
+        domain = publisher = task_id = root = cross_root = None
+    return {
+        "source": source,
+        "publisher_actor_id": publisher,
+        "producer_domain_id": domain,
+        "producer_contract_id": task_id,
+        "producer_root_contract_id": root,
+        "cross_root": cross_root,
+    }
+
+
+def _candidate(contract, name, asset, reviews, qualification_id, source):
     policy = contract.acceptance_policy or {}
     shape = None
     if name in policy.get("output_shapes", {}):
@@ -102,6 +166,7 @@ def _candidate(contract, name, asset, reviews, qualification_id):
     return {
         "asset_id": asset.id,
         "producer_actor_id": asset.signed_by,
+        **source,
         "matches_requirements": matches,
         "eligible": eligible,
         "shape_matches": shape,
@@ -115,6 +180,10 @@ def _candidate(contract, name, asset, reviews, qualification_id):
 
 def read_task_acceptance(store, contract_id: str) -> dict:
     """Read the caller's pinned snapshot. Only canonical selection satisfies a slot."""
+    return _read_acceptance(store, contract_id)
+
+
+def _read_acceptance(store, contract_id, *, traced=None):
     contract = store.get_contract(contract_id)
     if contract is None:
         raise ContractNotFound(contract_id)
@@ -122,6 +191,8 @@ def read_task_acceptance(store, contract_id: str) -> dict:
     policy_id = acceptance_policy_id(policy) if policy else None
     selected = selected_output_assets(contract, store)
     reviews, qualified = _reviews(store, contract, policy_id)
+    scopes = {}
+    target = _scope(store, contract, scopes)
     outputs = []
     for name in contract.outputs:
         candidates = [
@@ -131,6 +202,7 @@ def read_task_acceptance(store, contract_id: str) -> dict:
                 asset,
                 reviews[name, asset.id],
                 qualified.get((name, asset.id)),
+                _source(store, asset, target, scopes, traced),
             )
             for asset in store.get_assets_by_name(name)
         ]
@@ -167,6 +239,8 @@ def read_task_acceptance(store, contract_id: str) -> dict:
         )
     return {
         "contract_id": contract.id,
+        "domain_id": target[0],
+        "root_contract_id": target[1],
         "revision": store.get_runtime_revision(),
         "mode": policy.get("mode", "mechanical"),
         "outputs": outputs,

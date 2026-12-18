@@ -4,47 +4,20 @@ from __future__ import annotations
 
 import json
 
-from aigineering.business import artifacts
-from aigineering.core.acceptance import (
-    validate_asset_publication,
-    validate_output_producer,
-    validate_claim_submission,
+from aigineering.asset_provenance import (
+    asset_production,
+    execution_claim,
+    publication_rows,
 )
+from aigineering.business import artifacts
 from aigineering.core.asset_reads import read_assets_by_ids
 from aigineering.core.disclosure import compute_disclosure, redact_for_disclosure
 from aigineering.core.input_bindings import input_asset_bindings
-from aigineering.core.projection_context import EffectProjectionContext
 from aigineering.core.publication_history import validate_published_member
 from aigineering.core.verification import verify_replacement_claims
 from aigineering.core.worker_routing import WorkerRegistration
 from aigineering.runtime import _build_worker_package
-from aigineering.task_acceptance import read_task_acceptance
-
-
-def _publication(store, member, asset=None):
-    """Read the exact action plus the external facts required by its proofs."""
-    parent = store.get_runtime_record(member.causal_parents[0])
-    graph = asset is not None and asset.definition_hash.startswith("definition:v1:")
-    receipt = store.get_runtime_record(parent.causal_parents[0]) if graph else parent
-    rows = {
-        r.id: r
-        for r in store.read_candidate_publication(receipt.payload["candidate_id"])
-    }
-    if graph:
-        for row in store.read_asset_graph_sources(
-            asset.definition_hash, asset.content_hash
-        ):
-            rows[row.id] = row
-    if "claim_id" in receipt.payload:
-        # grant → signed request → request receipt
-        key = store.get_claim_grant_record_id(receipt.payload["claim_id"])
-        for _ in range(3):
-            if not key:
-                break
-            row = store.get_runtime_record(key)
-            rows[key] = row
-            key = row.causal_parents[0] if row.causal_parents else None
-    return tuple(rows.values())
+from aigineering.task_acceptance import _read_acceptance
 
 
 def _disclosed(store, contract, grant):
@@ -91,7 +64,7 @@ def _disclosed(store, contract, grant):
     return result
 
 
-def _execution(store, rows, receipt, head, asset=None, member=None):
+def _execution(store, receipt, contract, grant):
     p = receipt.payload
     result = {
         "actor_id": p["actor_id"],
@@ -102,14 +75,8 @@ def _execution(store, rows, receipt, head, asset=None, member=None):
         "package_status": "unclaimed",
         "disclosed_assets": [],
     }
-    if "claim_id" not in p:
+    if grant is None:
         return result
-    contract = store.get_contract(p["contract_id"])
-    if contract is None:
-        raise ValueError("missing producer contract")
-    if asset is not None:
-        validate_output_producer(asset, contract, receipt, member)
-    grant = validate_claim_submission(rows, receipt, head)
     result["package_id"] = grant.payload["package_id"]
     try:
         result["disclosed_assets"] = _disclosed(store, contract, grant.payload)
@@ -120,8 +87,8 @@ def _execution(store, rows, receipt, head, asset=None, member=None):
     return result
 
 
-def _acceptance(store, contract_id, asset):
-    acceptance = read_task_acceptance(store, contract_id)
+def _acceptance(store, contract_id, asset, production):
+    acceptance = _read_acceptance(store, contract_id, traced=(asset, production))
     for output in acceptance["outputs"]:
         for candidate in output["candidates"]:
             if candidate["asset_id"] != asset.id:
@@ -129,7 +96,7 @@ def _acceptance(store, contract_id, asset):
             reviews = []
             for key in candidate["attestation_ids"]:
                 fact = store.get_runtime_record(key)
-                rows = _publication(store, fact)
+                rows = publication_rows(store, fact)
                 receipt, head = validate_published_member(
                     rows, fact, allow_additional_causal_parents=True
                 )
@@ -137,12 +104,16 @@ def _acceptance(store, contract_id, asset):
                     {
                         "attestation_id": key,
                         "verdict": fact.payload["verdict"],
-                        "reviewer": _execution(store, rows, receipt, head),
+                        "reviewer": _execution(
+                            store, receipt, *execution_claim(store, rows, receipt, head)
+                        ),
                     }
                 )
             return {
                 "contract_id": contract_id,
                 "mode": acceptance["mode"],
+                "domain_id": acceptance["domain_id"],
+                "root_contract_id": acceptance["root_contract_id"],
                 "policy_id": output["policy_id"],
                 "selected": output["asset_id"] == asset.id,
                 "evidence_asset_ids": output["evidence_asset_ids"],
@@ -180,11 +151,7 @@ def read_asset_trace(store, asset_id: str, *, contract_id: str | None = None) ->
     asset = store.get_asset(asset_id)
     if asset is None:
         raise LookupError("asset_not_found")
-    (member,) = store.read_asset_commit_facts(asset.id)
-    rows = _publication(store, member, asset)
-    receipt, head, assertion = validate_asset_publication(
-        EffectProjectionContext(runtime_records=rows), asset
-    )
+    production = asset_production(store, asset)
     claims = [
         c
         for c in store.get_claims_for_replacement_asset(asset.id)
@@ -198,10 +165,10 @@ def read_asset_trace(store, asset_id: str, *, contract_id: str | None = None) ->
         "revision": store.get_runtime_revision(),
         "asset_id": asset.id,
         "name": asset.name,
-        "producer": _execution(store, rows, receipt, head, asset, assertion),
+        "producer": _execution(store, *production),
         "artifact": _artifact(store, asset),
         "slices": slices,
-        "acceptance": _acceptance(store, contract_id, asset)
+        "acceptance": _acceptance(store, contract_id, asset, production)
         if contract_id is not None
         else None,
         "semantic_support": "not_evaluated",

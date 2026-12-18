@@ -200,5 +200,9 @@ def test_same_read_only_acceptance_in_http_and_cli(local):
         before = revision()
         data = invoke(local, "task", "acceptance", task)
         assert data["outputs"][0]["status"] == "satisfied"
+        (direct,) = data["outputs"][0]["candidates"]
+        assert direct["source"] == "unclaimed"
+        assert direct["cross_root"] is None
+        assert direct["producer_domain_id"] == data["domain_id"]
         assert client.get(f"/contracts/{task}/acceptance").json() == data
         assert before == revision()

@@ -61,6 +61,17 @@ def register_task_acceptance_command(group):
                     click.echo(
                         f"  {item['asset_id']} {item['status']} by {item['producer_actor_id']}"
                     )
+                    if item["source"] == "claim":
+                        relation = {
+                            True: "cross-root",
+                            False: "same root",
+                            None: "root unknown",
+                        }
+                        click.echo(
+                            f"    producer: {item['producer_contract_id']} ({relation[item['cross_root']]})"
+                        )
+                    else:
+                        click.echo(f"    source: {item['source']}")
                     for verdict in ("accepted", "rejected"):
                         for actor in item[f"{verdict}_verifier_actor_ids"]:
                             click.echo(f"    {verdict} by {actor}")

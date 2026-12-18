@@ -155,6 +155,8 @@ def test_research_cross_task_trace_and_operator_audit(tmp_path, monkeypatch):
         assert result.exit_code == 0, (result.output, result.exception)
         view = json.loads(result.stdout)
         assert view["producer"]["contract_id"] != root_id
+        assert view["acceptance"]["cross_root"] is False
+        assert view["acceptance"]["producer_root_contract_id"] == root_id
         reviewer = view["acceptance"]["reviews"][0]["reviewer"]
         assert reviewer["package_status"] == "verified"
         assert reviewer["actor_id"] != view["producer"]["actor_id"]
@@ -228,3 +230,130 @@ def test_audit_requires_unambiguous_typed_observation(original):
 
     with pytest.raises(ValueError):
         check_original(original, {"ok": True})
+
+
+def test_acceptance_distinguishes_source_from_target_and_missing_proofs(
+    run, monkeypatch
+):
+    from aigineering.task_acceptance import read_task_acceptance
+
+    def create(name, *extra):
+        return run("task", "create", "--name", name, "--output", "report", *extra)[
+            "contract_id"
+        ]
+
+    producer = create("write")
+    run(
+        "run",
+        "--once",
+        "--worker",
+        "mock",
+        "--mock-output",
+        '/exec {"outputs":{"report":"private-version"}}',
+    )
+    with SQLiteStore(".aig/store.db", read_only=True) as store:
+        (output,) = store.get_assets_by_name("report")
+
+    # A direct publisher can point its source URI at a real Task.
+    other = run(
+        "asset",
+        "add",
+        "--name",
+        "report",
+        "--content",
+        "other-version",
+        "--source-uri",
+        producer,
+    )["id"]
+    policy = {
+        "mode": "mechanical",
+        "output_requirements": {"report": {"content_id": output.content_hash}},
+    }
+    target = create("consume", "--acceptance-policy", json.dumps(policy))
+    view = run("task", "acceptance", target)
+    assert view["root_contract_id"] == target
+    assert view["domain_id"]
+    (slot,) = view["outputs"]
+    assert slot["asset_id"] == output.id
+    candidates = {item["asset_id"]: item for item in slot["candidates"]}
+    claimed, direct = candidates[output.id], candidates[other]
+    assert claimed["source"] == "claim"
+    assert (
+        claimed["producer_contract_id"]
+        == claimed["producer_root_contract_id"]
+        == producer
+    )
+    assert (
+        claimed["producer_domain_id"]
+        == direct["producer_domain_id"]
+        == view["domain_id"]
+    )
+    assert claimed["cross_root"] is True
+    assert direct["status"] == "ineligible"
+    assert direct["source"] == "unclaimed"
+    assert (
+        direct["producer_contract_id"]
+        is direct["producer_root_contract_id"]
+        is direct["cross_root"]
+        is None
+    )
+    assert "private-version" not in json.dumps(view)
+    assert "other-version" not in json.dumps(view)
+    trace = run("asset", "trace", output.id, "--contract-id", target)
+    assert trace["acceptance"]["cross_root"] is True
+    assert trace["acceptance"]["root_contract_id"] == target
+    assert trace["producer"]["contract_id"] == claimed["producer_contract_id"]
+    text = CliRunner().invoke(cli, ["task", "acceptance", target])
+    assert "cross-root" in text.output and producer in text.output
+
+    with (
+        SQLiteStore(".aig/store.db", read_only=True) as store,
+        store.read_transaction(),
+    ):
+
+        def no_scan(*args, **kwargs):
+            raise AssertionError("do not scan unrelated history for provenance")
+
+        for name in ("scan_runtime_records", "get_all_contracts", "get_all_assets"):
+            monkeypatch.setattr(store, name, no_scan)
+        assert read_task_acceptance(store, target) == view
+        with monkeypatch.context() as patch:
+            from aigineering.asset_trace import read_asset_trace
+
+            reads = []
+            committed = store.read_asset_commit_facts
+
+            def record_read(key):
+                reads.append(key)
+                return committed(key)
+
+            patch.setattr(store, "read_asset_commit_facts", record_read)
+            assert read_asset_trace(store, output.id, contract_id=target) == trace
+            assert reads == [output.id]
+        with monkeypatch.context() as patch:
+            read_facts = store.read_task_facts
+            patch.setattr(
+                store,
+                "read_task_facts",
+                lambda cid, kinds: (
+                    ()
+                    if cid == producer and "contract.declared" in kinds
+                    else read_facts(cid, kinds)
+                ),
+            )
+            item = next(
+                c
+                for c in read_task_acceptance(store, target)["outputs"][0]["candidates"]
+                if c["asset_id"] == output.id
+            )
+            assert item["producer_root_contract_id"] is item["cross_root"] is None
+
+        monkeypatch.setattr(store, "get_claim_grant_record_id", lambda _: None)
+        incomplete = read_task_acceptance(store, target)["outputs"][0]
+        assert incomplete["asset_id"] == output.id
+        unknown = next(
+            c for c in incomplete["candidates"] if c["asset_id"] == output.id
+        )
+        assert unknown["source"] == "unavailable"
+        assert unknown["producer_contract_id"] is unknown["cross_root"] is None
+        assert store.get_runtime_revision() == view["revision"]

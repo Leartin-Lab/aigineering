@@ -325,7 +325,10 @@ def test_worker_host_exec_reuses_declared_definition_with_exact_claim_evidence(
 
     assert assets[0].created_by != contract.id
     with store.read_transaction():
-        producer = read_asset_trace(store, assets[0].id)["producer"]
+        trace = read_asset_trace(store, assets[0].id, contract_id=contract.id)
+        producer = trace["producer"]
+    assert trace["acceptance"]["producer_contract_id"] == contract.id
+    assert trace["acceptance"]["cross_root"] is False
     assert producer["contract_id"] == contract.id
     assert producer["package_status"] == "verified"
     assert (
