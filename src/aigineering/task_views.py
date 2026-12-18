@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from functools import cache
 
 from aigineering.core.runtime_projection import (
     ContractView,
@@ -40,18 +42,22 @@ from aigineering.protocol.wire import contract_to_dict
 from aigineering.plugins.task_semantics import method_payload
 
 
-def contract_tree_ids(contracts: list[Contract], root_contract_id: str) -> set[str]:
-    """Select an immutable root and descendants from a captured collection."""
+_FAILURE_STATES = {"failed", "cancelled", "unreachable", "stalled"}
+_FINAL_STATES = {"completed", "failed", "cancelled", "unreachable"}
+
+
+def _children_index(contracts):
     children = defaultdict(list)
-    root = None
     for contract in contracts:
-        if contract.id == root_contract_id:
-            root = contract
         children[contract.parent_id].append(contract)
-    return {
-        contract.id
-        for contract in _walk_contract_tree(root, lambda parent: children[parent])
-    }
+    return children
+
+
+def contract_tree_ids(contracts: Sequence[Contract], root_contract_id: str) -> set[str]:
+    """Select an immutable root and descendants from a captured collection."""
+    children = _children_index(contracts)
+    root = next((item for item in contracts if item.id == root_contract_id), None)
+    return {item.id for item in _walk_contract_tree(root, children.__getitem__)}
 
 
 def read_contract_tree(store, root_contract_id: str) -> list[Contract]:
@@ -115,23 +121,39 @@ def project_task_status(
     """
     store = require_operational_store(store)
     original_store = store
+    proof_tree_ids = None
     if query_context is not None:
         query_context.require_match(store, projection_context=projection_context)
         if query_context.get_contract(contract.id) != contract:
             raise ValueError("task-view Contract does not belong to its query snapshot")
         store = query_context
     entries = _trace_entries(store, contract.id)
-    view = (
-        query_context.runtime_projection.contract_view(contract)
+    projection = (
+        query_context.runtime_projection
         if query_context is not None
-        else RuntimeProjection(store, store).contract_view(contract)
+        else RuntimeProjection(
+            store, store, runtime_records=tuple(store.scan_runtime_records())
+        )
     )
+    view = projection.contract_view(contract)
     attempt_outcome = _latest_attempt_outcome(store, contract.id)
-    projection_context = projection_context or (
-        query_context.effect_projection
-        if query_context is not None
-        else load_effect_projection_context(store)
-    )
+    if query_context is not None:
+        projection_context = query_context.effect_projection
+        contracts = query_context.contracts
+        get_children = query_context.get_child_contracts
+    else:
+        if projection_context is None:
+            projection_context = load_effect_projection_context(store)
+            contracts = projection_context.contracts
+        else:
+            # An explicitly supplied proof context need not include the live tree.
+            contracts = store.get_all_contracts()
+            proof_children = _children_index(projection_context.contracts)
+            proof_tree_ids = {
+                item.id
+                for item in _walk_contract_tree(contract, proof_children.__getitem__)
+            }
+        get_children = _children_index(contracts).__getitem__
     assignment_fact = None
     if query_context is None or query_context.read_task_facts(
         contract.id, (ASSIGNMENT_FACT,)
@@ -158,7 +180,6 @@ def project_task_status(
         for entry in entries
         for fragment in tuple(entry.rejected_fragments or ())
     ]
-    recoveries = recovery_successor_ids(contract, store)
     usage = [
         deep_thaw(entry.usage_metadata)
         for entry in entries
@@ -177,7 +198,7 @@ def project_task_status(
     )
     qualification_pending_outputs = (
         _submitted_independent_output_assets(contract, store, projection_context)
-        if status not in {"completed", "failed", "cancelled", "unreachable", "stalled"}
+        if status not in _FAILURE_STATES and status != "completed"
         else {}
     )
     qualification_pending = bool(qualification_pending_outputs)
@@ -193,13 +214,29 @@ def project_task_status(
         disclosure_reason = disclosure_blocker(contract, disclosure_store)
         if disclosure_reason is not None:
             status = "blocked"
-    failure_details = _descendant_failure_details(
-        contract,
+    # Preserve breadth-first detail order and reuse each view for risk reporting.
+    states = {contract.id: (contract, view, status)}
+    pending = [contract]
+    for parent in pending:
+        for child in get_children(parent.id):
+            if child.id in states:
+                continue
+            child_view = projection.contract_view(child)
+            child_status = _status_from_facts(
+                child, store, child_view, _latest_attempt_outcome(store, child.id)
+            )
+            states[child.id] = (child, child_view, child_status)
+            pending.append(child)
+
+    recovery_map = recovery_successor_map(
         store,
-        include_contract=status in {"failed", "cancelled", "unreachable", "stalled"},
+        contracts,
+        source_contract_ids={contract.id} if status in _FINAL_STATES else set(states),
     )
+    recoveries = recovery_map.get(contract.id, [])
+    failure_details = _failure_details(contract, store, states, get_children)
     reported_failures, reported_failures_truncated = _reported_method_failures(
-        contract,
+        states.keys() if proof_tree_ids is None else proof_tree_ids,
         projection_context,
         query_context=query_context,
     )
@@ -209,7 +246,7 @@ def project_task_status(
         blockers.append(disclosure_reason)
     if qualification_pending and "qualification:independent_acceptance" not in blockers:
         blockers.append("qualification:independent_acceptance")
-    if status not in {"completed", "failed", "cancelled", "unreachable"}:
+    if status not in _FINAL_STATES:
         blockers.extend(
             f"descendant_{item['status']}:{item['contract_id']}"
             for item in failure_details
@@ -217,17 +254,12 @@ def project_task_status(
             and item.get("contract_id") != contract.id
         )
     risks = _silent_failure_risks(
-        contract,
-        store,
-        entries,
-        status,
-        view=view,
-        qualification_pending=qualification_pending,
+        contract, store, status, view, bool(recoveries), qualification_pending
     )
-    if status not in {"completed", "failed", "cancelled", "unreachable"}:
+    if status not in _FINAL_STATES:
         risks.extend(
             _descendant_failure_risks(
-                contract, store, projection_context=projection_context
+                contract, store, states, get_children, recovery_map, projection_context
             )
         )
     result = {
@@ -283,7 +315,7 @@ def _trace_entries(store, contract_id: str) -> list[TraceEntry]:
 
 
 def recovery_successor_ids(
-    contract: Contract, store, *, contracts: list[Contract] | None = None
+    contract: Contract, store, *, contracts: Sequence[Contract] | None = None
 ) -> list[str]:
     """Resolve recovery successors through durable identity relations only."""
     return recovery_successor_map(
@@ -293,7 +325,7 @@ def recovery_successor_ids(
 
 def recovery_successor_map(
     store,
-    contracts: list[Contract] | None = None,
+    contracts: Sequence[Contract] | None = None,
     *,
     source_contract_ids: set[str] | None = None,
 ) -> dict[str, list[str]]:
@@ -351,7 +383,7 @@ def _latest_attempt_outcome(store, contract_id: str) -> str:
 def _output_assets(contract: Contract, store) -> dict[str, str]:
     qualified: dict[str, set[str]] = {}
     if (contract.acceptance_policy or {}).get("mode") == "independent":
-        for _, record in store.scan_runtime_records(record_type="output.qualified"):
+        for record in store.read_task_facts(contract.id, ("output.qualified",)):
             if record.payload.get("contract_id") == contract.id:
                 qualified.setdefault(
                     str(record.payload.get("output_name", "")), set()
@@ -401,18 +433,15 @@ def _status_from_facts(
 def _silent_failure_risks(
     contract: Contract,
     store,
-    entries: list[TraceEntry],
     status: str,
-    *,
-    has_active_recovery: bool | None = None,
-    view: ContractView | None = None,
-    qualification_pending: bool = False,
+    view: ContractView,
+    has_active_recovery: bool,
+    qualification_pending: bool,
 ) -> list[dict[str, str]]:
-    if status in {"completed", "failed", "cancelled", "unreachable", "stalled"}:
+    if status in _FAILURE_STATES or status == "completed":
         return []
     risks: list[dict[str, str]] = []
-    effective_view = view or RuntimeProjection(store, store).contract_view(contract)
-    if "invalid_activation" in effective_view.blockers:
+    if "invalid_activation" in view.blockers:
         risks.append(
             {
                 "code": "invalid_activation",
@@ -420,8 +449,9 @@ def _silent_failure_risks(
             }
         )
     if (
-        not all_outputs_satisfied(contract, store)
-        and effective_view.budget_remaining <= 0
+        contract.outputs
+        and not view.outputs_satisfied
+        and view.budget_remaining <= 0
         and not _has_unfinished_descendant(contract, store)
     ):
         risks.append(
@@ -430,12 +460,7 @@ def _silent_failure_risks(
                 "message": "budget is exhausted before declared outputs are satisfied",
             }
         )
-    active_recovery = (
-        _has_active_recovery(contract, store)
-        if has_active_recovery is None
-        else has_active_recovery
-    )
-    if status == "submitted" and not active_recovery and not qualification_pending:
+    if status == "submitted" and not has_active_recovery and not qualification_pending:
         risks.append(
             {
                 "code": "submitted_without_recovery",
@@ -533,225 +558,132 @@ def _has_unfinished_descendant(contract: Contract, store) -> bool:
     )
 
 
-def _has_active_recovery(contract: Contract, store) -> bool:
-    return bool(recovery_successor_ids(contract, store))
-
-
 def _descendant_failure_risks(
-    contract: Contract, store, *, projection_context=None
-) -> list[dict[str, str]]:
-    contracts = store.get_all_contracts()
-    children: dict[str, list[Contract]] = {}
-    recovery_map = recovery_successor_map(store, contracts)
-    for candidate in contracts:
-        if candidate.parent_id is not None:
-            children.setdefault(candidate.parent_id, []).append(candidate)
-    active_recovery_for = set(recovery_map)
-
-    risks: list[dict[str, str]] = []
-    visited: set[str] = {contract.id}
-    projection = RuntimeProjection(store, store)
+    contract, store, states, get_children, recovery_map, projection_context
+):
+    # Siblings in declaration order, then the last sibling's children first.
+    risks = []
     pending = [contract.id]
+    visited = {contract.id}
     while pending:
-        parent_id = pending.pop()
-        for child in children.get(parent_id, []):
+        for child in get_children(pending.pop()):
             if child.id in visited:
                 continue
             visited.add(child.id)
-            entries = _trace_entries(store, child.id)
-            view = projection.contract_view(child)
-            status = _status_from_facts(
-                child,
-                store,
-                view,
-                _latest_attempt_outcome(store, child.id),
-            )
-            if status in {"failed", "cancelled", "unreachable", "stalled"}:
+            pending.append(child.id)
+            _, view, status = states[child.id]
+            label = f"descendant task {child.id} ({child.name})"
+            if status in _FAILURE_STATES:
                 risks.append(
-                    {
-                        "code": f"descendant_{status}",
-                        "message": (
-                            f"descendant task {child.id} ({child.name}) is {status}"
-                        ),
-                    }
+                    {"code": f"descendant_{status}", "message": f"{label} is {status}"}
                 )
-            child_risks = _silent_failure_risks(
-                child,
-                store,
-                entries,
-                status,
-                has_active_recovery=child.id in active_recovery_for,
-                view=view,
-                qualification_pending=(
-                    bool(
-                        _submitted_independent_output_assets(
-                            child, store, projection_context
-                        )
+                continue
+            recovering = child.id in recovery_map
+            qualification_pending = (
+                status == "submitted"
+                and not recovering
+                and bool(
+                    _submitted_independent_output_assets(
+                        child, store, projection_context
                     )
-                ),
+                )
             )
-            for risk in child_risks:
+            for risk in _silent_failure_risks(
+                child, store, status, view, recovering, qualification_pending
+            ):
                 risks.append(
                     {
                         "code": f"descendant_{risk['code']}",
-                        "message": (
-                            f"descendant task {child.id} ({child.name}): "
-                            f"{risk['message']}"
-                        ),
+                        "message": f"{label}: {risk['message']}",
                     }
                 )
-            pending.append(child.id)
     return risks
 
 
-def _descendant_failure_details(
-    contract: Contract, store, *, include_contract: bool = False
-) -> list[dict[str, object]]:
-    """Expose bounded failure facts and separately labeled related tool errors."""
-    contracts = store.get_all_contracts()
-    contracts_by_id = {candidate.id: candidate for candidate in contracts}
-    children: dict[str, list[Contract]] = {}
-    for candidate in contracts:
-        if candidate.parent_id is not None:
-            children.setdefault(candidate.parent_id, []).append(candidate)
-    projection = RuntimeProjection(store, store)
-    details: list[dict[str, object]] = []
-    pending = ([contract] if include_contract else []) + list(
-        children.get(contract.id, ())
-    )
-    visited: set[str] = set()
-    while pending:
-        child = pending.pop(0)
-        if child.id in visited:
+def _failure_details(contract, store, states, get_children):
+    """Keep direct causes distinct from related errors on the same branch."""
+
+    @cache
+    def tool_errors(task_id):
+        errors = []
+        for entry in _trace_entries(store, task_id):
+            if not entry.usage_metadata or not entry.usage_metadata.get("error_type"):
+                continue
+            metadata = deep_thaw(entry.usage_metadata)
+            errors.append(
+                {
+                    "source_contract_id": task_id,
+                    "trace_id": entry.id,
+                    "tool": metadata.get("tool"),
+                    "error_type": metadata["error_type"],
+                    "retryable": metadata.get("retryable"),
+                    "observation_asset_ids": _observation_asset_ids(entry, store),
+                }
+            )
+        return errors
+
+    details = []
+    branch_errors = {}
+    for child, _, status in states.values():
+        if status not in _FAILURE_STATES:
             continue
-        visited.add(child.id)
-        view = projection.contract_view(child)
-        status = _status_from_facts(
-            child,
-            store,
-            view,
-            _latest_attempt_outcome(store, child.id),
-        )
-        if status in {"failed", "cancelled", "unreachable", "stalled"}:
-            branch_root = child
-            ancestor_ids = {branch_root.id}
-            while branch_root.parent_id != contract.id:
-                parent = contracts_by_id.get(branch_root.parent_id or "")
-                if parent is None or parent.id in ancestor_ids:
-                    break
-                ancestor_ids.add(parent.id)
-                branch_root = parent
-            branch_contracts: list[Contract] = []
-            branch_pending = [branch_root]
-            branch_visited: set[str] = set()
-            while branch_pending:
-                branch_item = branch_pending.pop()
-                if branch_item.id in branch_visited:
-                    continue
-                branch_visited.add(branch_item.id)
-                branch_contracts.append(branch_item)
-                branch_pending.extend(children.get(branch_item.id, ()))
-            detail: dict[str, object] = {
+        branch = child
+        ancestors = {child.id}
+        while branch.parent_id and branch.parent_id != contract.id:
+            parent = store.get_contract(branch.parent_id)
+            if parent is None or parent.id in ancestors:
+                break
+            ancestors.add(parent.id)
+            branch = parent
+        if branch.id not in branch_errors:
+            branch_errors[branch.id] = [
+                error
+                for related in _walk_contract_tree(branch, get_children)
+                for error in tool_errors(related.id)
+            ]
+        causes = tool_errors(child.id)
+        latest = causes[-1] if causes else {}
+        details.append(
+            {
                 "contract_id": child.id,
                 "name": child.name,
                 "status": status,
-                "tool": None,
-                "error_type": None,
-                "retryable": None,
-                "observation_asset_ids": [],
-                "cause_events": [],
-                "related_tool_failures": [],
+                "tool": latest.get("tool"),
+                "error_type": latest.get("error_type"),
+                "retryable": latest.get("retryable"),
+                "observation_asset_ids": list(
+                    dict.fromkeys(
+                        item
+                        for cause in causes
+                        for item in cause["observation_asset_ids"]
+                    )
+                ),
+                "cause_events": causes,
+                "related_tool_failures": [
+                    deepcopy(error)
+                    for error in branch_errors[branch.id]
+                    if error["source_contract_id"] != child.id
+                ],
             }
-            direct_entries = _trace_entries(store, child.id)
-            for entry in direct_entries:
-                metadata = (
-                    deep_thaw(entry.usage_metadata)
-                    if entry.usage_metadata is not None
-                    else {}
-                )
-                if not metadata.get("error_type"):
-                    continue
-                cause = {
-                    "source_contract_id": child.id,
-                    "trace_id": entry.id,
-                    "tool": metadata.get("tool"),
-                    "error_type": metadata.get("error_type"),
-                    "retryable": metadata.get("retryable"),
-                    "observation_asset_ids": [],
-                }
-                cause["observation_asset_ids"] = _observation_asset_ids(entry, store)
-                detail["cause_events"].append(cause)
-                for key in ("tool", "error_type", "retryable"):
-                    detail[key] = cause[key]
-                detail["observation_asset_ids"].extend(
-                    item
-                    for item in cause["observation_asset_ids"]
-                    if item not in detail["observation_asset_ids"]
-                )
-
-            for related_contract in branch_contracts:
-                if related_contract.id == child.id:
-                    continue
-                for entry in _trace_entries(store, related_contract.id):
-                    metadata = (
-                        deep_thaw(entry.usage_metadata)
-                        if entry.usage_metadata is not None
-                        else {}
-                    )
-                    if not metadata.get("error_type"):
-                        continue
-                    detail["related_tool_failures"].append(
-                        {
-                            "source_contract_id": related_contract.id,
-                            "trace_id": entry.id,
-                            "tool": metadata.get("tool"),
-                            "error_type": metadata.get("error_type"),
-                            "retryable": metadata.get("retryable"),
-                            "observation_asset_ids": _observation_asset_ids(
-                                entry, store
-                            ),
-                        }
-                    )
-            details.append(detail)
-        pending.extend(children.get(child.id, ()))
+        )
     return details
 
 
-def _reported_method_failures(contract, projection_context, *, query_context=None):
+def _reported_method_failures(tree_ids, projection_context, *, query_context=None):
     """Expose a published /fail assertion only while its source outputs remain unmet."""
-    from aigineering.core.output_satisfaction import all_outputs_satisfied
-
-    contracts = tuple(projection_context.contracts)
-    records = tuple(projection_context.runtime_records)
-    by_id = {item.id: item for item in contracts}
-    children: dict[str, list[Contract]] = {}
-    for item in contracts:
-        if item.parent_id is not None:
-            children.setdefault(item.parent_id, []).append(item)
-    tree_ids = {contract.id}
-    pending = [contract.id]
-    while pending:
-        current_id = pending.pop()
-        for child in children.get(current_id, ()):
-            if child.id not in tree_ids:
-                tree_ids.add(child.id)
-                pending.append(child.id)
-
+    records = projection_context.runtime_records
+    by_id = {
+        item.id: item for item in projection_context.contracts if item.id in tree_ids
+    }
     linked = []
-    for task in contracts:
-        if task.id not in tree_ids:
-            continue
+    for task in by_id.values():
         declared = method_payload(task)
         if declared.get("method") != "fail" or not isinstance(
             declared.get("payload"), Mapping
         ):
             continue
         source = by_id.get(task.parent_id or "")
-        if (
-            source is None
-            or source.id not in tree_ids
-            or declared.get("parent_contract_id") != source.id
-        ):
+        if source is None or declared.get("parent_contract_id") != source.id:
             continue
         linked.append((task, source, declared))
     if not linked or not records:

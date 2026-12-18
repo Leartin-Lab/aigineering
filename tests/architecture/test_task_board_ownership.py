@@ -103,10 +103,14 @@ def test_aggregate_task_views_reuse_one_explicit_read_snapshot():
         "query_context.require_match"
     )
     assert "check_store_integrity(original_store)" in status
+    assert "_failure_details(contract, store, states, get_children)" in status
     assert (
-        "_descendant_failure_risks(contract, store, projection_context=projection_context)"
+        "_descendant_failure_risks(contract, store, states, get_children, recovery_map, projection_context)"
         in status
     )
+    for helper in ("_failure_details", "_descendant_failure_risks"):
+        body = ast.unparse(_function(views_tree, helper))
+        assert ".contract_view(" not in body and ".get_all_contracts(" not in body
     descendant_risks = ast.unparse(_function(views_tree, "_descendant_failure_risks"))
     assert (
         "_submitted_independent_output_assets(child, store, projection_context)"
