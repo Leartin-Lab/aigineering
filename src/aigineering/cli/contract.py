@@ -28,7 +28,10 @@ def contract_group() -> None:
     "--input", "inputs", multiple=True, help="Input asset names (repeatable)."
 )
 @click.option(
-    "--output", "outputs", multiple=True, help="Required output asset name (repeatable)."
+    "--output",
+    "outputs",
+    multiple=True,
+    help="Required output asset name (repeatable).",
 )
 @click.option("--activation", default="", help="Activation expression.")
 @click.option("--budget", type=int, default=5, help="Budget (default 5).")

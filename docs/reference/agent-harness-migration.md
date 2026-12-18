@@ -175,6 +175,11 @@ aig asset add --name source --content-file source.md --json
 aig task create --name report --input source --activation source --output report --json
 ```
 
+Declare at least one output, with distinct names and no surrounding
+whitespace. A receipt Asset can be the deliverable for an operation.
+An invalid output list fails before CLI publication with `invalid_task`.
+A signed declaration uses the same [admission rule](../../changes/172-executable-outputs.md).
+
 For a local Worker with its matching signer, claim with:
 
 ```bash
@@ -221,6 +226,12 @@ schema:
 | `worker next --json` | A claimed package object | `null` for no work, `blocked_capability` for otherwise ready work outside this Worker's capabilities or pools, or `policy_blocked` for a disclosure refusal. With `--contract ID` the result concerns only that task. Errors exit nonzero. |
 | `worker submit --json` | Submission result from the shared committer | Rejection or synchronization errors exit nonzero. A synchronization error can follow commit, and current output may not retain accepted IDs; restore Redis and inspect task status/audit before deciding whether to replay the exact Candidate. |
 | `worker package --json` | `view: operator_package_preview`, `submittable: false`, metadata | Missing task exits nonzero. It never returns package identity or asset bodies. |
+
+For a rejected native tool request, read `aig task runs CONTRACT_ID --json`
+on the failing task for the exact attempt and [diagnostic guidance](../../changes/174-worker-tool-diagnostics.md).
+For an admitted output, `aig task acceptance CONTRACT_ID --json` distinguishes
+the [producer and publisher](../../changes/175-acceptance-provenance.md)
+from the task whose requirements the Asset satisfies.
 
 After a targeted pull returns `null`, use `aig task status ID --json` to
 inspect missing inputs, an existing claim, or other blockers for that ID.

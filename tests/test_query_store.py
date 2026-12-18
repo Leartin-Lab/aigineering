@@ -36,6 +36,7 @@ def workspace(request, tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "args",
     [
+        "task acceptance id",
         "graph contents",
         "graph definitions",
         "graph assertions",

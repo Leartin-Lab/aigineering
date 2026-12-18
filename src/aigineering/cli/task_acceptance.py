@@ -4,7 +4,7 @@ import shlex
 
 import click
 
-from aigineering.application import persistent_store
+from aigineering.application import query_store
 from aigineering.cli._common import _output_json
 from aigineering.task_acceptance import ContractNotFound, read_task_acceptance
 
@@ -35,7 +35,7 @@ def register_task_acceptance_command(group):
     def acceptance(contract_id, as_json):
         """Inspect exact output acceptance for CONTRACT_ID."""
         try:
-            with persistent_store(read_only=True) as store, store.read_transaction():
+            with query_store() as store:
                 view = read_task_acceptance(store, contract_id)
         except (LookupError, ValueError, TypeError) as exc:
             error = (

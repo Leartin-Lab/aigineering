@@ -37,6 +37,7 @@ def test_run_and_fleet_reuse_shared_exact_claim_diagnostics_owner():
         "safe_worker_error_messages",
         "safe_task_rejections",
         "add_output_limit_guidance",
+        "worker_next_step",
         "_is_output_limit",
     }
     assert not _calls(owner) & {
@@ -76,6 +77,7 @@ def test_run_and_fleet_reuse_shared_exact_claim_diagnostics_owner():
         "format_worker_failure_detail",
         "dispatch_skipped_detail",
         "add_output_limit_guidance",
+        "worker_next_step",
         "safe_task_rejections",
         "safe_worker_error_messages",
     }
@@ -97,5 +99,8 @@ def test_run_and_fleet_reuse_shared_exact_claim_diagnostics_owner():
     assert "format_worker_failure_detail" in run_calls
     assert "safe_worker_error_messages" in run_calls
     assert "safe_task_rejections" in run_calls
+    assert "worker_next_step" in run_calls
+    cycle = ast.parse((ROOT / "src/aigineering/cli/_cycle_result.py").read_text())
+    assert "worker_next_step" in _calls(cycle)
     assert "add_output_limit_guidance" in run_calls
     assert "task_invocation_failure_binding" not in run_calls
