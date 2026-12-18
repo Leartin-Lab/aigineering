@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import click
 
+from aigineering.cli._declaration import POLICY_OPTIONS, declaration_options
 from aigineering.cli._common import (
     _cli_failure,
     _cli_json_object_option as _parse_json_object,
@@ -24,72 +25,13 @@ def contract_group() -> None:
 
 @contract_group.command("add")
 @click.option("--name", required=True, help="Contract name.")
-@click.option(
-    "--input", "inputs", multiple=True, help="Input asset names (repeatable)."
-)
-@click.option(
-    "--output",
-    "outputs",
-    multiple=True,
-    help="Required output asset name (repeatable).",
-)
-@click.option("--activation", default="", help="Activation expression.")
-@click.option("--budget", type=int, default=5, help="Budget (default 5).")
-@click.option("--label", "labels", multiple=True, help="Labels (repeatable).")
-@click.option("--tool", "tool_scope", multiple=True, help="Tool scope (repeatable).")
-@click.option("--requires-capability", "worker_capabilities", multiple=True)
-@click.option("--worker-pool", "worker_pools", multiple=True)
-@click.option("--delegate-capability", "delegation_capabilities", multiple=True)
-@click.option("--delegate-pool", "delegation_pools", multiple=True)
-@click.option(
-    "--sensitive-input-policy",
-    "sensitive_input_policy",
-    default=None,
-    help='Sensitive input policy as JSON string (e.g. \'{"required_trust_tier":"verified"}\').',
-)
-@click.option(
-    "--acceptance-policy",
-    default=None,
-    help='Output acceptance policy as JSON, for example {"mode":"independent","policy_version":"review-v1","verifier_capabilities":["verify.human"]}.',
-)
-@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def contract_add(
-    name: str,
-    inputs: tuple[str, ...],
-    outputs: tuple[str, ...],
-    activation: str,
-    budget: int,
-    labels: tuple[str, ...],
-    tool_scope: tuple[str, ...],
-    worker_capabilities: tuple[str, ...],
-    worker_pools: tuple[str, ...],
-    delegation_capabilities: tuple[str, ...],
-    delegation_pools: tuple[str, ...],
-    sensitive_input_policy: str | None,
-    acceptance_policy: str | None,
-    as_json: bool,
-) -> None:
+@declaration_options(task=False)
+def contract_add(as_json: bool, **fields) -> None:
     """Inject a contract into the runtime store."""
-    policy = _parse_json_object(sensitive_input_policy, "--sensitive-input-policy")
-    output_policy = _parse_json_object(acceptance_policy, "--acceptance-policy")
+    for field, option in POLICY_OPTIONS:
+        fields[field] = _parse_json_object(fields[field], option)
     try:
-        contract = prepare_task_contract(
-            {
-                "name": name,
-                "inputs": inputs,
-                "outputs": outputs,
-                "activation": activation,
-                "budget": budget,
-                "labels": labels,
-                "tool_scope": tool_scope,
-                "worker_capabilities": worker_capabilities,
-                "worker_pools": worker_pools,
-                "delegation_capabilities": delegation_capabilities,
-                "delegation_pools": delegation_pools,
-                "sensitive_input_policy": policy,
-                "acceptance_policy": output_policy,
-            }
-        )
+        contract = prepare_task_contract(fields)
     except (LookupError, TypeError, ValueError) as e:
         _cli_failure("invalid_task", str(e), as_json)
 

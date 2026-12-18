@@ -10,6 +10,7 @@ from collections.abc import Mapping
 import click
 
 from aigineering.application import collaboration_service
+from aigineering.cli._declaration import POLICY_OPTIONS, declaration_options
 from aigineering.cli._common import (
     _cli_json_object_option as _parse_json_object,
     _output_json,
@@ -48,97 +49,25 @@ def task_group() -> None:
     default=None,
     help="Read task description from a file.",
 )
-@click.option("--input", "inputs", multiple=True, help="Input asset names.")
-@click.option(
-    "--output",
-    "outputs",
-    multiple=True,
-    help="Required output asset name (repeatable).",
-)
-@click.option(
-    "--activation",
-    default="",
-    help="Asset-name expression using uppercase AND/OR and parentheses; no NOT.",
-)
-@click.option(
-    "--budget",
-    type=int,
-    default=5,
-    show_default=True,
-    help="Causal task allowance for work; not a token or currency limit.",
-)
-@click.option(
-    "--label",
-    "labels",
-    multiple=True,
-    help="Select frozen label-to-Asset context; grants no capability or authority.",
-)
-@click.option("--tool", "tool_scope", multiple=True, help="Allowed tool scope.")
-@click.option(
-    "--requires-capability",
-    "worker_capabilities",
-    multiple=True,
-    help="Worker capability required to execute this task.",
-)
-@click.option(
-    "--worker-pool", "worker_pools", multiple=True, help="Eligible worker pool."
-)
-@click.option(
-    "--delegate-capability",
-    "delegation_capabilities",
-    multiple=True,
-    help="Capability descendants may require.",
-)
-@click.option(
-    "--delegate-pool",
-    "delegation_pools",
-    multiple=True,
-    help="Worker pool descendants may select.",
-)
-@click.option(
-    "--sensitive-input-policy",
-    default=None,
-    help="Sensitive input policy as a JSON object.",
-)
-@click.option(
-    "--acceptance-policy",
-    default=None,
-    help="Output acceptance policy as a JSON object.",
-)
-@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def task_create(
-    name: str,
-    description: str,
-    description_file: str | None,
-    inputs: tuple[str, ...],
-    outputs: tuple[str, ...],
-    activation: str,
-    budget: int,
-    labels: tuple[str, ...],
-    tool_scope: tuple[str, ...],
-    worker_capabilities: tuple[str, ...],
-    worker_pools: tuple[str, ...],
-    delegation_capabilities: tuple[str, ...],
-    delegation_pools: tuple[str, ...],
-    sensitive_input_policy: str | None,
-    acceptance_policy: str | None,
-    as_json: bool,
-) -> None:
+@declaration_options(task=True)
+def task_create(description_file: str | None, as_json: bool, **fields) -> None:
     """Create one ordinary task through authenticated Candidate commitment."""
     try:
-        if budget < 1:
+        if fields["budget"] < 1:
             raise click.BadParameter(
                 "must be a positive integer", param_hint="--budget"
             )
         if description_file is not None:
             try:
-                description = Path(description_file).read_bytes().decode("utf-8")
+                fields["description"] = (
+                    Path(description_file).read_bytes().decode("utf-8")
+                )
             except (OSError, UnicodeDecodeError) as error:
                 raise click.UsageError(
                     f"--description-file must be readable UTF-8 text: {description_file}"
                 ) from error
-        policy = _parse_json_object(sensitive_input_policy, "--sensitive-input-policy")
-        output_policy = _parse_json_object(acceptance_policy, "--acceptance-policy")
+        for field, option in POLICY_OPTIONS:
+            fields[field] = _parse_json_object(fields[field], option)
 
     except click.UsageError as error:
         if not as_json:
@@ -146,24 +75,7 @@ def task_create(
         _cli_failure("invalid_task", error.format_message(), True, exit_code=2)
 
     try:
-        contract = prepare_task_contract(
-            {
-                "name": name,
-                "description": description,
-                "inputs": inputs,
-                "outputs": outputs,
-                "activation": activation,
-                "budget": budget,
-                "labels": labels,
-                "tool_scope": tool_scope,
-                "worker_capabilities": worker_capabilities,
-                "worker_pools": worker_pools,
-                "delegation_capabilities": delegation_capabilities,
-                "delegation_pools": delegation_pools,
-                "sensitive_input_policy": policy,
-                "acceptance_policy": output_policy,
-            }
-        )
+        contract = prepare_task_contract(fields)
     except (LookupError, TypeError, ValueError) as e:
         _cli_failure("invalid_task", str(e), as_json)
 
