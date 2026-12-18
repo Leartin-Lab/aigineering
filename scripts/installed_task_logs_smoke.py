@@ -414,6 +414,41 @@ def _exclusive(path: Path, data: str | bytes) -> None:
         stream.write(raw)
 
 
+def _interrupt_follow(process, *, timeout=8):
+    """Wait for a flushed event, preserving all bytes consumed before SIGINT."""
+    prefix = bytearray()
+    deadline = time.monotonic() + timeout
+    while b"\n" not in prefix:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+            process.kill()
+            break
+        chunk = os.read(process.stdout.fileno(), 65536)
+        if not chunk:
+            break
+        prefix.extend(chunk)
+    line, newline, _ = prefix.partition(b"\n")
+    try:
+        first = json.loads(line) if newline else None
+    except (ValueError, UnicodeError):
+        first = None
+    ready = (
+        isinstance(first, dict)
+        and first.get("type") == "event"
+        and first.get("ok") is True
+    )
+    if ready:
+        process.send_signal(signal.SIGINT)
+    try:
+        tail, stderr = process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        tail, stderr = process.communicate(timeout=5)
+    return subprocess.CompletedProcess(
+        process.args, process.returncode, bytes(prefix) + tail, stderr
+    ), ready
+
+
 def installed_task_logs_smoke(
     aig: Path, python: Path, *, cwd: Path, env: dict[str, str]
 ) -> dict:
@@ -829,28 +864,11 @@ def installed_task_logs_smoke(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        time.sleep(0.3)
-        interrupted_process.send_signal(signal.SIGINT)
-        try:
-            interrupted_stdout, interrupted_stderr = interrupted_process.communicate(
-                timeout=5
-            )
-        except subprocess.TimeoutExpired as exc:
-            interrupted_process.kill()
-            try:
-                tail_out, tail_err = interrupted_process.communicate(timeout=5)
-            except subprocess.TimeoutExpired as cleanup_exc:
-                tail_out = cleanup_exc.stdout or b""
-                tail_err = cleanup_exc.stderr or b""
-            interrupted_stdout = tail_out or exc.stdout or b""
-            interrupted_stderr = tail_err or exc.stderr or b""
-        interrupted_completed = subprocess.CompletedProcess(
-            interrupted_argv,
-            interrupted_process.returncode,
-            interrupted_stdout,
-            interrupted_stderr,
-        )
+        interrupted_completed, ready = _interrupt_follow(interrupted_process)
         retain("follow-interrupted", interrupted_argv, interrupted_completed, 0)
+        if not ready:
+            raise RuntimeError("follow produced no complete event before interruption")
+        interrupted_stdout = interrupted_completed.stdout
         interrupt_after = db_fingerprint("interrupt-follow-db-after")
         interrupted_rows = [
             json.loads(line) for line in interrupted_stdout.splitlines() if line.strip()
