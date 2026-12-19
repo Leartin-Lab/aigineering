@@ -362,13 +362,6 @@ class SQLiteStore:
                 existing
             ) != runtime_record_effective_payload(record):
                 raise ImmutableRecordConflict("runtime record", record.id)
-            registration = (
-                registration_from_record(existing)
-                if existing.record_type == "worker.registered"
-                else None
-            )
-            if registration is not None:
-                self._upsert_worker_registration(registration, updated_at=now_iso())
             replacement_claim = replacement_claim_from_record(existing)
             if replacement_claim is not None:
                 self._insert_replacement_claim(replacement_claim)

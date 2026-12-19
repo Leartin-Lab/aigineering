@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from threading import Barrier, Thread
 
 import pytest
@@ -11,6 +12,7 @@ from aigineering.core.actor_facts import load_effective_actor_keys
 from aigineering.core.candidate_publisher import CandidatePublisher
 from aigineering.core.domain import initialize_genesis
 from aigineering.core.ids import hash_contract_v3
+from aigineering.core.record_conflict import ImmutableRecordConflict
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.worker_coordination import authenticate_worker_command
@@ -338,7 +340,8 @@ def test_claim_registration_version_is_rechecked_at_writer(tmp_path):
         store.close()
 
 
-def test_disabled_registration_after_preflight_rejects_claim(tmp_path):
+@pytest.mark.parametrize("replay_old_fact", [False, True])
+def test_disabled_registration_after_preflight_rejects_claim(tmp_path, replay_old_fact):
     db_path = str(tmp_path / "disabled-registration.db")
     store, admin, admin_signer, genesis, _publisher, worker_key, adapter, contract = (
         _world(db_path)
@@ -367,6 +370,19 @@ def test_disabled_registration_after_preflight_rejects_claim(tmp_path):
         )
         assert disabled.accepted
         before = tuple(record.id for _, record in store.scan_runtime_records())
+        current = store.get_worker_registration(worker_key.actor_id)
+        assert current.version == "2" and not current.enabled
+        if replay_old_fact:
+            (revision, old), (latest_revision, latest) = store.scan_runtime_records(
+                record_type="worker.registered"
+            )
+            writes = second._conn.total_changes
+            assert second.append_runtime_record(latest) == latest_revision
+            assert second.append_runtime_record(old) == revision
+            assert store.get_worker_registration(worker_key.actor_id) == current
+            with pytest.raises(ImmutableRecordConflict):
+                second.append_runtime_record(replace(old, payload=latest.payload))
+            assert second._conn.total_changes == writes
         with pytest.raises(ValueError, match="enabled actor-key registration"):
             store.claim_contract(
                 contract.id,
@@ -380,6 +396,14 @@ def test_disabled_registration_after_preflight_rejects_claim(tmp_path):
     finally:
         second.close()
         store.close()
+
+    with SQLiteStore(db_path) as reopened:
+        assert reopened.get_worker_registration(worker_key.actor_id) == current
+        reopened.rebuild_worker_registration_projection()
+        assert reopened.get_worker_registration(worker_key.actor_id) == current
+        assert (
+            tuple(record.id for _, record in reopened.scan_runtime_records()) == before
+        )
 
 
 def test_renewal_rechecks_registration_and_replay_does_not_extend_twice(tmp_path):
