@@ -33,7 +33,7 @@ local operations = cjson.decode(ARGV[1])
 if ARGV[6] == 'counts' then
     for i, kind in ipairs({'asset','contract','content','definition','assertion'}) do
         local n = redis.call('HGET', KEYS[1], kind .. '_count')
-        if tostring(redis.pcall('SCARD', KEYS[3+i])) ~= (n or '0') then return -1 end
+        if not n or tostring(redis.pcall('SCARD', KEYS[3+i])) ~= n then return -1 end
     end
     if redis.pcall('SCARD', KEYS[3] .. ':assertion-proofs') ~= redis.call('SCARD', KEYS[8]) then
         return -1

@@ -1741,7 +1741,13 @@ def test_native_explicit_ahead_repair_watches_nonactive_target_catchup(tmp_path)
     high_source = None
     routed_sources = []
     try:
-        base_revision = restored.get_runtime_revision()
+        restored_projection = _native_projection(restored, runtime, client)
+        restored_snapshot = restored_projection.rebuild()
+        target_revision = restored_snapshot.revision
+        target_generation = restored_projection._generation_root(
+            restored_snapshot.digest
+        )
+        target_meta_key = f"{target_generation}:meta"
         from aigineering.core.worker_routing import WorkerRegistration
 
         writer_runtime.register_worker(
@@ -1760,25 +1766,6 @@ def test_native_explicit_ahead_repair_watches_nonactive_target_catchup(tmp_path)
         )
         active_before = client.get(high_projection.active_key)
 
-        restored_projection = _native_projection(restored, runtime, client)
-        restored_snapshot = build_query_snapshot(restored, domain_id=runtime.genesis.id)
-        target_generation = restored_projection._generation_root(
-            restored_snapshot.digest
-        )
-        target_meta_key = f"{target_generation}:meta"
-        target_revision = base_revision - 1
-        target_prefix = restored_projection._prefix_fingerprint(target_revision)
-        client.hset(
-            target_meta_key,
-            mapping={
-                "digest": restored_snapshot.digest,
-                "domain_id": runtime.genesis.id,
-                "revision": str(target_revision),
-                "schema": QUERY_PROJECTION_SCHEMA,
-                "source_fingerprint": target_prefix,
-                "status": "ready",
-            },
-        )
         assert target_generation != active_generation
 
         hooks = _NativePipelineHooks(client)
@@ -2442,7 +2429,7 @@ def test_graph_endpoint_source_advance_retries_delta(temp_sqlite_store, monkeypa
     assert client.get(query.active_key) == initial.digest
 
 
-@pytest.mark.parametrize("damage", ["proofs", "members", "count"])
+@pytest.mark.parametrize("damage", ["proofs", "members", "count", "lost-index"])
 def test_native_delta_refuses_partial_predecessor(temp_sqlite_store, damage):
     client = _native_client()
     runtime, _, _ = _facts(temp_sqlite_store)
@@ -2451,6 +2438,9 @@ def test_native_delta_refuses_partial_predecessor(temp_sqlite_store, damage):
     generation = query._generation_root(snapshot.digest)
     if damage == "count":
         client.hset(f"{generation}:meta", "assertion_count", "0")
+    elif damage == "lost-index":
+        client.hdel(f"{generation}:meta", "assertion_count")
+        client.delete(f"{generation}:assertions", f"{generation}:assertion-proofs")
     else:
         suffix = "assertion-proofs" if damage == "proofs" else "assertions"
         client.delete(f"{generation}:{suffix}")

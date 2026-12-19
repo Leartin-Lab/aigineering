@@ -16,6 +16,7 @@ on the client in batches. This bounds script row count. Validation remains
 linear and the wider checks can increase latency and transferred bytes.
 
 Checksums detect cache damage. SQLite owns the facts and the exact source
-prefix remains required. Missing proofs in an older generation or a failed
-integrity check trigger a verified rebuild. Strict mode reports persistent
-failure. Existing Store schemas and signed records are unchanged.
+prefix remains required. A delta requires all five predecessor
+counts, including explicit zeros. Missing counts, missing proofs in an older
+generation or a failed integrity check trigger a verified rebuild.
+Strict mode reports persistent failure. Existing Store schemas and signed records are unchanged.
