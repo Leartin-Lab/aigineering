@@ -375,29 +375,30 @@ def test_http_slice_validates_fresh_pair_in_candidate_commitment():
     )
 
 
-def test_recovery_recreate_publishes_contract_candidate():
+def test_recovery_uses_signed_actions_and_combines_declaration_with_cancellation():
     source = (ROOT / "src/aigineering/cli/recover.py").read_text(encoding="utf-8")
-    recreate = source.split("def _recreate_contracts", 1)[1].split("@click.command", 1)[
-        0
-    ]
-
-    assert "commit_local_effect" in recreate
-    assert "contract_declaration_effect" in recreate
-    assert "accept_contract" not in recreate
-    assert "RuntimeIngress" not in recreate
-
-
-def test_recovery_cancel_uses_candidate_and_trace_is_not_task_state():
-    source = (ROOT / "src/aigineering/cli/recover.py").read_text(encoding="utf-8")
-    cancel = source.split("def _cancel_contracts", 1)[1].split(
-        "def _recreate_contracts", 1
-    )[0]
-
-    assert "contract_cancellation_effect" in cancel
-    assert "commit_local_effect" in cancel
-    assert "RecoveryMethodHandler" not in source
-    assert "MethodRuntime" not in source
+    methods = {
+        node.name: ast.unparse(node)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef)
+    }
+    for name in ("_single_actions", "_recreate_and_cancel"):
+        assert "contract_declaration_effect(" in methods[name]
+        assert "contract_cancellation_effect(" in methods[name]
+    assert "require_accepted(commit_local_effect(" in methods["_single_actions"]
+    combined = methods["_recreate_and_cancel"]
+    assert "effects = (declare, cancel)" in combined
+    assert "require_accepted(commit_local_effects(store, effects," in combined
+    assert "commit_local_effect(" not in combined
+    for bypass in (
+        "accept_contract",
+        "RuntimeIngress",
+        "RecoveryMethodHandler",
+        "MethodRuntime",
+    ):
+        assert bypass not in source
     assert 'read_task_facts(contract_id, ("lifecycle.terminal",))' in source
+    assert "query_store()" in methods["recover"]
 
 
 def test_retry_cli_publishes_an_ordinary_contract_candidate():

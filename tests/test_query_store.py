@@ -64,6 +64,20 @@ def test_cli_read_errors_are_structured_and_leave_workspace_alone(workspace, arg
     assert json.loads(result.stdout)["error"] == workspace
 
 
+def test_recovery_listing_preserves_workspace_and_empty_result(workspace):
+    result = CliRunner().invoke(cli, ["recover", "--json"])
+    if workspace == "workspace_uninitialized":
+        assert result.exit_code == 0
+        assert json.loads(result.stdout) == {
+            "recovery_required": [],
+            "cancelled": [],
+            "recreated": [],
+        }
+    else:
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["error"] == workspace
+
+
 @pytest.mark.parametrize("args", ["show id", "lineage id", "export id --output report"])
 def test_artifact_inspection_does_not_upgrade_store(workspace, args):
     result = CliRunner().invoke(cli, ["artifact", *args.split()])

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import click
 
+from aigineering.application import query_store
 from aigineering.cli._common import _output_json, _persistent_store, json_output_option
 from aigineering.cli._candidate import (
     commit_local_effect,
@@ -28,6 +29,7 @@ from aigineering.protocol.effect_builders import (
     contract_cancellation_effect,
     contract_declaration_effect,
 )
+from aigineering.protocol.wire import contract_to_dict
 from aigineering.runtime_services import sync_runtime
 
 
@@ -69,52 +71,17 @@ def _find_recovery_required_contract_ids(store) -> list[str]:
     ]
 
 
-def _cancel_contracts(store, contract_ids: list[str]) -> list[str]:
-    """Cancel recovery-required contracts through signed Candidate effects."""
-    cancelled: list[str] = []
-    for cid in contract_ids:
-        contract = store.get_contract(cid)
-        if contract is None:
-            continue
-        require_accepted(
-            commit_local_effect(
-                store,
-                contract_cancellation_effect(contract.id, _CANCELLATION_REASON),
-                idempotency_key=f"recover-cancel:{contract.id}",
-            )
-        )
-        cancelled.append(cid)
-    return cancelled
-
-
 _CANCELLATION_REASON = "operator cancelled recovery-required contract"
 
 
 def _replacement(original):
-    return contract_from_fields(
-        parent_id=original.id,
-        name=original.name,
-        description=original.description,
-        inputs=original.inputs,
-        outputs=original.outputs,
-        activation=original.activation,
-        budget=original.budget,
-        tool_scope=original.tool_scope,
-        labels=original.labels,
-        context_asset_ids=original.context_asset_ids,
-        worker_capabilities=original.worker_capabilities,
-        worker_pools=original.worker_pools,
-        delegation_capabilities=original.delegation_capabilities,
-        delegation_pools=original.delegation_pools,
-        origin="recovery",
-        minting_authority=tuple(
-            output
-            for output in original.outputs
-            if output in original.minting_authority
-        ),
-        sensitive_input_policy=original.sensitive_input_policy,
-        acceptance_policy=original.acceptance_policy,
+    fields = contract_to_dict(original)
+    fields["parent_id"] = fields.pop("id")
+    fields["origin"] = "recovery"
+    fields["minting_authority"] = tuple(
+        output for output in original.outputs if output in original.minting_authority
     )
+    return contract_from_fields(**fields)
 
 
 def _require_source_allowance(store, contract_id):
@@ -123,25 +90,27 @@ def _require_source_allowance(store, contract_id):
         raise ValueError(f"signed recovery source {contract_id!r} has no causal grant")
 
 
-def _recreate_contracts(store, contract_ids: list[str]) -> list[dict[str, str]]:
-    """Sign an ordinary replacement declaration for each pending source."""
-    recreated: list[dict[str, str]] = []
+def _single_actions(store, contract_ids, *, recreate):
+    """Publish one requested action per pending source."""
+    cancelled, recreated = [], []
     for cid in contract_ids:
         original = store.get_contract(cid)
         if original is None:
             continue
-
-        _require_source_allowance(store, original.id)
-        new_contract = _replacement(original)
-        require_accepted(
-            commit_local_effect(
-                store,
-                contract_declaration_effect(new_contract),
-                idempotency_key=f"recover:{original.id}:{new_contract.id}",
-            )
-        )
-        recreated.append({"original_id": cid, "new_id": new_contract.id})
-    return recreated
+        if recreate:
+            _require_source_allowance(store, cid)
+            replacement = _replacement(original)
+            effect = contract_declaration_effect(replacement)
+            key = f"recover:{cid}:{replacement.id}"
+        else:
+            effect = contract_cancellation_effect(cid, _CANCELLATION_REASON)
+            key = f"recover-cancel:{cid}"
+        require_accepted(commit_local_effect(store, effect, idempotency_key=key))
+        if recreate:
+            recreated.append({"original_id": cid, "new_id": replacement.id})
+        else:
+            cancelled.append(cid)
+    return cancelled, recreated
 
 
 def _prior_action(store, candidate_ids, expected, idempotency_key):
@@ -285,25 +254,31 @@ def recover(
     cancelled or ``--recreate`` to create new contracts with the same
     parameters.  The two flags may be combined.
     """
-    blocked = []
-    with _persistent_store() as store:
-        try:
+    writing = do_recreate or do_cancel
+    blocked, cancelled, recreated = [], [], []
+    try:
+        with _persistent_store() if writing else query_store() as store:
             if do_recreate and do_cancel:
                 recreated, blocked = _recreate_and_cancel(store)
                 cancelled = [row["original_id"] for row in recreated]
                 contract_ids = cancelled + [row["original_id"] for row in blocked]
             else:
                 contract_ids = _find_recovery_required_contract_ids(store)
-                recreated = (
-                    _recreate_contracts(store, contract_ids) if do_recreate else []
-                )
-                cancelled = _cancel_contracts(store, contract_ids) if do_cancel else []
-            names = {
-                cid: contract.name if (contract := store.get_contract(cid)) else "?"
-                for cid in contract_ids
-            }
-        except (LookupError, ValueError) as exc:
-            raise click.ClickException(str(exc)) from exc
+                if writing:
+                    cancelled, recreated = _single_actions(
+                        store, contract_ids, recreate=do_recreate
+                    )
+            if not json_output:
+                names = {
+                    cid: contract.name if (contract := store.get_contract(cid)) else "?"
+                    for cid in contract_ids
+                }
+    except FileNotFoundError:
+        if writing:
+            raise
+        contract_ids = []
+    except (LookupError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
     if json_output:
         result = {
