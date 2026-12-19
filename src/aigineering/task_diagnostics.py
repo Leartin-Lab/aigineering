@@ -328,31 +328,25 @@ def _snapshot(store, contract_id: str, *, query_context=None):
     store = require_operational_store(store)
     if query_context is not None:
         query_context.require_match(store)
-        contract = query_context.get_contract(contract_id)
-        if contract is None:
-            raise TaskDiagnosticError("task_not_found")
-        indexed = list(query_context.runtime_records)
-        by_id = {record.id: (revision, record) for revision, record in indexed}
-        if len(by_id) != len(indexed):
-            raise TaskDiagnosticError("duplicate_record_identity")
-        return (
-            contract,
-            query_context.domain_id,
-            query_context.revision,
-            indexed,
-            by_id,
-        )
-    contract = store.get_contract(contract_id)
+    reader = query_context if query_context is not None else store
+    contract = reader.get_contract(contract_id)
     if contract is None:
         raise TaskDiagnosticError("task_not_found")
-    genesis = load_genesis(store)
-    watermark = store.get_runtime_revision()
-    rows = store.scan_runtime_records(through_revision=watermark)
-    indexed = [(revision, record) for revision, record in rows if revision <= watermark]
+    if query_context is not None:
+        domain_id = query_context.domain_id
+        watermark = query_context.revision
+        indexed = list(query_context.runtime_records)
+    else:
+        domain_id = load_genesis(store).id
+        watermark = store.get_runtime_revision()
+        rows = store.scan_runtime_records(through_revision=watermark)
+        indexed = [
+            (revision, record) for revision, record in rows if revision <= watermark
+        ]
     by_id = {record.id: (revision, record) for revision, record in indexed}
     if len(by_id) != len(indexed):
         raise TaskDiagnosticError("duplicate_record_identity")
-    return contract, genesis.id, watermark, indexed, by_id
+    return contract, domain_id, watermark, indexed, by_id
 
 
 def _grant_fields(record: RuntimeRecord) -> dict[str, Any] | None:
@@ -1345,7 +1339,7 @@ def task_log_binding(store, contract_id: str, claim_id: str) -> dict[str, Any]:
     """
     if not isinstance(claim_id, str) or not claim_id.strip():
         raise TaskDiagnosticError("invalid_claim_id")
-    contract, domain_id, revision, run, _indexed, _by_id = _select_proven_claim_run(
+    contract, domain_id, revision, run, _by_id = _select_proven_claim_run(
         store, contract_id, claim_id
     )
     required = ("claim_id", "package_id", "worker_id", "grant_record_id")
@@ -1403,12 +1397,11 @@ def _select_proven_claim_run(
             revision,
             runs,
             issues,
-            indexed,
             by_id,
         )
         if cache_key is not None:
             _proof_cache[cache_key] = cached
-    _, contract, domain_id, revision, runs, issues, indexed, by_id = cached
+    _, contract, domain_id, revision, runs, issues, by_id = cached
     if issues:
         raise TaskDiagnosticError("claim_integrity_error")
     matches = [run for run in runs if run.get("claim_id") == claim_id]
@@ -1416,28 +1409,10 @@ def _select_proven_claim_run(
         raise TaskDiagnosticError("claim_not_found")
     if len(matches) != 1 or not matches[0].get("integrity", {}).get("consistent"):
         raise TaskDiagnosticError("claim_integrity_error")
-    return contract, domain_id, revision, matches[0], indexed, by_id
+    return contract, domain_id, revision, matches[0], by_id
 
 
-def _task_invocation_failure_binding(
-    store,
-    contract_id: str,
-    claim_id: str,
-    package_id: str,
-    worker_id: str,
-    epoch: int,
-    *,
-    query_context=None,
-    _proof_cache=None,
-    _observed_at=None,
-    _include_witness_ids=False,
-) -> dict[str, Any]:
-    """Return safe details for one exact, proven invocation-failed claim.
-
-    Selectors supplied by a caller are only a request. Every returned identity
-    and failure field must match the same fixed-revision claim proof used by
-    task runs and operational-log binding.
-    """
+def _validate_invocation_selectors(contract_id, claim_id, package_id, worker_id, epoch):
     if (
         not isinstance(contract_id, str)
         or not contract_id
@@ -1449,21 +1424,10 @@ def _task_invocation_failure_binding(
         or epoch < 1
     ):
         raise TaskDiagnosticError("invalid_claim_binding")
-    contract, domain_id, watermark, run, indexed, by_id = _select_proven_claim_run(
-        store,
-        contract_id,
-        claim_id,
-        query_context=query_context,
-        _proof_cache=_proof_cache,
-        _observed_at=_observed_at,
-    )
-    if (
-        run.get("package_id") != package_id
-        or run.get("worker_id") != worker_id
-        or type(run.get("epoch")) is not int
-        or run.get("epoch") != epoch
-    ):
-        raise TaskDiagnosticError("claim_binding_mismatch")
+
+
+def _invocation_evidence(run, by_id):
+    """Verify failure and release on the already selected claim snapshot."""
     failure = run.get("failure")
     failure_id = failure.get("record_id") if isinstance(failure, dict) else None
     if run.get("status") != "invocation_failed" or not isinstance(failure_id, str):
@@ -1486,6 +1450,45 @@ def _task_invocation_failure_binding(
     ]
     if len(releases) != 1:
         raise TaskDiagnosticError("claim_integrity_error")
+    return failure, releases[0].id
+
+
+def _task_invocation_failure_binding(
+    store,
+    contract_id: str,
+    claim_id: str,
+    package_id: str,
+    worker_id: str,
+    epoch: int,
+    *,
+    query_context=None,
+    _proof_cache=None,
+    _observed_at=None,
+    _include_witness_ids=False,
+) -> dict[str, Any]:
+    """Return safe details for one exact, proven invocation-failed claim.
+
+    Selectors supplied by a caller are only a request. Every returned identity
+    and failure field must match the same fixed-revision claim proof used by
+    task runs and operational-log binding.
+    """
+    _validate_invocation_selectors(contract_id, claim_id, package_id, worker_id, epoch)
+    contract, domain_id, watermark, run, by_id = _select_proven_claim_run(
+        store,
+        contract_id,
+        claim_id,
+        query_context=query_context,
+        _proof_cache=_proof_cache,
+        _observed_at=_observed_at,
+    )
+    if (
+        run.get("package_id") != package_id
+        or run.get("worker_id") != worker_id
+        or type(run.get("epoch")) is not int
+        or run.get("epoch") != epoch
+    ):
+        raise TaskDiagnosticError("claim_binding_mismatch")
+    failure, release_id = _invocation_evidence(run, by_id)
     binding = {
         "kind": "invocation_failure",
         "status": "invocation_failed",
@@ -1496,8 +1499,8 @@ def _task_invocation_failure_binding(
         "worker_id": worker_id,
         "epoch": epoch,
         "grant_record_id": run["grant_record_id"],
-        "failure_record_id": failure_id,
-        "release_record_id": releases[0].id,
+        "failure_record_id": failure["record_id"],
+        "release_record_id": release_id,
         "watermark": watermark,
         "category": failure.get("category", "unknown"),
         "retryable": failure.get("retryable"),
@@ -1561,7 +1564,7 @@ def task_recovery_source_binding(
         }
     ):
         raise TaskDiagnosticError("invalid_recovery_source")
-    contract, domain_id, watermark, run, _indexed, by_id = _select_proven_claim_run(
+    contract, domain_id, watermark, run, by_id = _select_proven_claim_run(
         store,
         contract_id,
         claim_id,
@@ -1582,29 +1585,25 @@ def task_recovery_source_binding(
             or source.payload.get("worker_id") != run.get("worker_id")
         ):
             raise TaskDiagnosticError("recovery_source_integrity_error")
-        invocation = _task_invocation_failure_binding(
-            store,
+        _validate_invocation_selectors(
             contract_id,
             claim_id,
             run.get("package_id"),
             run.get("worker_id"),
             run.get("epoch"),
-            query_context=query_context,
-            _proof_cache=_proof_cache,
-            _observed_at=_observed_at,
-            _include_witness_ids=True,
         )
-        if invocation.get("failure_record_id") != source_record_id:
+        failure, release_id = _invocation_evidence(run, by_id)
+        if failure["record_id"] != source_record_id:
             raise TaskDiagnosticError("recovery_source_not_in_claim_proof")
         return {
             "kind": source_kind,
-            "contract_id": invocation["contract_id"],
-            "domain_id": invocation["domain_id"],
-            "claim_id": invocation["claim_id"],
-            "grant_record_id": invocation["grant_record_id"],
+            "contract_id": contract.id,
+            "domain_id": domain_id,
+            "claim_id": claim_id,
+            "grant_record_id": run["grant_record_id"],
             "failure_record_id": source_record_id,
-            "release_record_id": invocation["release_record_id"],
-            "witness_record_ids": invocation["witness_record_ids"],
+            "release_record_id": release_id,
+            "witness_record_ids": tuple(run.get("fact_ids", ())),
             "source_record_id": source_record_id,
             "source_revision": source_revision,
             "watermark": watermark,

@@ -783,9 +783,8 @@ def _schedule_rejected_recovery(
     ancestor_source_bindings = None
     recovery_snapshot = None
     if source_binding is not None:
-        from aigineering.task_diagnostics import TaskDiagnosticError
-
         from aigineering.task_diagnostics import (
+            TaskDiagnosticError,
             task_recovery_ancestor_source_bindings,
             task_recovery_source_binding,
         )
@@ -797,8 +796,6 @@ def _schedule_rejected_recovery(
             isinstance(value, str) and value
             for value in (source_record_id, claim_id, source_kind)
         ):
-            from aigineering.task_diagnostics import TaskDiagnosticError
-
             raise TaskDiagnosticError("recovery_source_integrity_error")
         read_scope = getattr(store, "read_transaction", nullcontext)
         with read_scope():
@@ -859,6 +856,11 @@ def _recovery_source_binding(store, contract: Contract, source_record) -> dict |
     requires_proof = method.get("method") in {"tool", "parallel_tool_item"}
     if not requires_proof:
         return None
+    from aigineering.task_diagnostics import (
+        TaskDiagnosticError,
+        task_recovery_source_binding,
+    )
+
     source_kind = source_record.record_type
     claim_id = payload.get("claim_id")
     if source_kind == "projection.decided":
@@ -874,24 +876,13 @@ def _recovery_source_binding(store, contract: Contract, source_record) -> dict |
         claim_ids = {record.payload.get("claim_id") for record in rejected}
         claim_ids.discard(None)
         if not claim_ids:
-            from aigineering.task_diagnostics import TaskDiagnosticError
-
             raise TaskDiagnosticError("recovery_projection_claim_missing")
         if len(claim_ids) != 1:
-            from aigineering.task_diagnostics import TaskDiagnosticError
-
             raise TaskDiagnosticError("recovery_projection_claim_ambiguous")
         claim_id = next(iter(claim_ids))
     if not isinstance(claim_id, str) or not claim_id:
-        from aigineering.task_diagnostics import TaskDiagnosticError
-
         raise TaskDiagnosticError("recovery_source_claim_missing")
     try:
-        from aigineering.task_diagnostics import (
-            TaskDiagnosticError,
-            task_recovery_source_binding,
-        )
-
         return task_recovery_source_binding(
             store, contract.id, claim_id, source_record.id, source_kind
         )

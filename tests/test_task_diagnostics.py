@@ -705,6 +705,41 @@ def test_invocation_failure_exports_only_allowlisted_usage_and_category(
                 _proof_cache=proof_cache,
             )
         assert build_calls == 5
+        # Recovery must bind the source, release and watermark in one proof.
+        for context in (None, query):
+            before = build_calls
+            recovery = diagnostics_module.task_recovery_source_binding(
+                store,
+                contract_id,
+                claim_id,
+                failure.id,
+                failure.record_type,
+                query_context=context,
+            )
+            assert build_calls == before + 1
+            assert recovery == {
+                "kind": failure.record_type,
+                "contract_id": contract_id,
+                "domain_id": binding["domain_id"],
+                "claim_id": claim_id,
+                "grant_record_id": binding["grant_record_id"],
+                "failure_record_id": failure.id,
+                "release_record_id": binding["release_record_id"],
+                "witness_record_ids": tuple(row["fact_ids"]),
+                "source_record_id": failure.id,
+                "source_revision": row["failure"]["revision"],
+                "watermark": binding["watermark"],
+            }
+        with pytest.raises(
+            TaskDiagnosticError, match="recovery_source_integrity_error"
+        ):
+            diagnostics_module.task_recovery_source_binding(
+                store,
+                contract_id,
+                claim_id,
+                binding["release_record_id"],
+                failure.record_type,
+            )
         assert binding == {
             "kind": "invocation_failure",
             "status": "invocation_failed",
@@ -814,6 +849,14 @@ def test_invocation_failure_exports_only_allowlisted_usage_and_category(
         store.append_runtime_record(
             create_runtime_record("worker.invocation_failed", duplicate_failure)
         )
+        with pytest.raises(TaskDiagnosticError, match="claim_integrity_error"):
+            diagnostics_module.task_recovery_source_binding(
+                store,
+                contract_id,
+                claim_id,
+                failure.id,
+                failure.record_type,
+            )
         with pytest.raises(TaskDiagnosticError, match="claim_integrity_error"):
             task_invocation_failure_binding(
                 store,
