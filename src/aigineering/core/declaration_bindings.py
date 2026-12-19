@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from aigineering.core.contract_admission import validate_contract_commitment
-from aigineering.core.effect_projectors import (
-    _contract_from_payload,
-    proposed_asset_identity,
-    proposed_asset_creator,
-)
 from aigineering.core.input_bindings import input_asset_bindings
+from aigineering.core.proposal_fields import (
+    contract_from_payload as _contract_from_payload,
+    proposed_asset_creator,
+    proposed_asset_identity,
+)
 from aigineering.protocol.effect_builders import LOCAL_ASSET_REFERENCE_PREFIX
 from aigineering.protocol.identity import CONTRACT_SELF_REFERENCE, contract_from_fields
 from aigineering.protocol.immutability import deep_thaw

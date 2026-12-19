@@ -280,7 +280,9 @@ def test_unshaped_output_content_is_not_parsed_as_json():
 
 
 def test_output_shape_validator_does_not_import_tool_schema():
-    source = Path(__file__).resolve().parents[2] / "src/aigineering/core/acceptance.py"
+    source = (
+        Path(__file__).resolve().parents[2] / "src/aigineering/core/output_shape.py"
+    )
     tree = ast.parse(source.read_text())
     assert not any(
         isinstance(node, ast.ImportFrom)
@@ -369,6 +371,7 @@ def test_attestation_rejects_preexisting_non_finite_claim_output_without_rewriti
 ):
     import aigineering.core.effect_projection as effect_projection
     import aigineering.core.acceptance as acceptance
+    import aigineering.core.output_satisfaction as satisfaction
 
     store, genesis, committer, _, _, verifier, _, _, db_path = acceptance_domain
     original_guard = effect_projection.validate_output_shape
@@ -376,6 +379,7 @@ def test_attestation_rejects_preexisting_non_finite_claim_output_without_rewriti
     # Reproduce a pre-fix admitted fact, before both claim and condition readers
     # shared the shape guard. This is historical fixture setup only.
     monkeypatch.setattr(acceptance, "validate_output_shape", lambda *_: None)
+    monkeypatch.setattr(satisfaction, "validate_output_shape", lambda *_: None)
     contract, candidate, committer = _signed_claim_output_candidate(
         acceptance_domain,
         output_shapes={"report": {"score": "number"}},
@@ -385,6 +389,7 @@ def test_attestation_rejects_preexisting_non_finite_claim_output_without_rewriti
     prepared = committer.commit(candidate, genesis)
     monkeypatch.setattr(effect_projection, "validate_output_shape", original_guard)
     monkeypatch.setattr(acceptance, "validate_output_shape", original_guard)
+    monkeypatch.setattr(satisfaction, "validate_output_shape", original_guard)
     assert prepared.accepted, prepared
     asset = store.get_assets_by_name("report")[0]
     from aigineering.core.projection_context import load_effect_projection_context

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Mapping
+from typing import Callable, Mapping
 
 from aigineering.core.acceptance import project_asset_attestation_records
 from aigineering.core.actor_facts import actor_key_payload
@@ -12,20 +12,23 @@ from aigineering.core.asset_versions import replacement_claim_payload
 from aigineering.core.asset_graph_facts import legacy_asset_graph_record
 from aigineering.core.authority import matched_reserved_prefix
 from aigineering.core.contract_admission import (
-    declaration_outputs,
+    declaration_outputs as declaration_outputs,
     validate_task_declaration,
 )
 from aigineering.core.fact_materialization import asset_committed_record
 from aigineering.core.fact_reducer import METHOD_RESULT_PREFIXES
 from aigineering.core.lifecycle_facts import create_terminal_record
 from aigineering.core.ids import (
-    canonical_json,
-    compute_content_hash,
     hash_asset_content,
     hash_asset_definition,
     hash_claim,
 )
 from aigineering.core.projection_context import EffectProjectionContext
+from aigineering.core.proposal_fields import (
+    contract_from_payload as _contract_from_payload,
+    proposed_asset_creator,
+    proposed_asset_identity,
+)
 from aigineering.core.provenance import sign_asset
 from aigineering.core.worker_routing import (
     WorkerRegistration,
@@ -57,34 +60,6 @@ class EffectProjection:
     assets: tuple[Asset, ...] = ()
     accepted_asset_names: tuple[str, ...] = ()
     additional_capabilities: tuple[str, ...] = ()
-
-
-def _contract_from_payload(payload: Mapping[str, Any]) -> Contract:
-    value = payload.get("contract")
-    if not isinstance(value, Mapping):
-        raise ValueError("contract.declare requires an object payload.contract")
-    data = deep_thaw(value)
-    return Contract(
-        id=str(data.get("id", "")),
-        parent_id=data.get("parent_id"),
-        name=str(data.get("name", "")),
-        description=str(data.get("description", "")),
-        inputs=tuple(data.get("inputs", ())),
-        outputs=declaration_outputs(data.get("outputs", ())),
-        activation=str(data.get("activation", "")),
-        budget=int(data.get("budget", 0)),
-        tool_scope=tuple(data.get("tool_scope", ())),
-        labels=tuple(data.get("labels", ())),
-        context_asset_ids=tuple(data.get("context_asset_ids", ())),
-        worker_capabilities=tuple(data.get("worker_capabilities", ())),
-        worker_pools=tuple(data.get("worker_pools", ())),
-        delegation_capabilities=tuple(data.get("delegation_capabilities", ())),
-        delegation_pools=tuple(data.get("delegation_pools", ())),
-        origin=str(data.get("origin", "human")),
-        minting_authority=tuple(data.get("minting_authority", ())),
-        sensitive_input_policy=data.get("sensitive_input_policy"),
-        acceptance_policy=data.get("acceptance_policy"),
-    )
 
 
 def project_contract_declaration(
@@ -191,43 +166,6 @@ def project_asset_proposal(
         additional_capabilities=(
             ("asset.publish.protected",) if prefix is not None else ()
         ),
-    )
-
-
-def proposed_asset_creator(candidate: CandidateProposal, data: Mapping) -> str:
-    """Shared scalar identity input; this does not admit or project an Asset."""
-    if candidate.claim_binding is not None:
-        return candidate.claim_binding.contract_id
-    proposed = str(data.get("created_by", ""))
-    return (
-        proposed
-        if matched_reserved_prefix(str(data.get("name", ""))) is not None and proposed
-        else candidate.actor_id
-    )
-
-
-def proposed_asset_identity(
-    candidate: CandidateProposal,
-    data: Mapping,
-    creator: str,
-    *,
-    content_hash: str | None = None,
-) -> str:
-    """Calculate the existing proposal identity without creating any facts."""
-    return "asset:v1:" + compute_content_hash(
-        canonical_json(
-            {
-                "candidate_id": candidate.id,
-                "candidate_signature": candidate.signature,
-                "content_hash": content_hash
-                if content_hash is not None
-                else hash_asset_content(
-                    str(data.get("name", "")), str(data.get("content", ""))
-                ),
-                "created_by": creator,
-                "definition": data,
-            }
-        )
     )
 
 

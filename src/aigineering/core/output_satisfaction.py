@@ -12,6 +12,7 @@ import re
 from typing import TYPE_CHECKING
 
 from aigineering.core.authority import matched_reserved_prefix
+from aigineering.core.output_shape import validate_output_shape
 
 if TYPE_CHECKING:
     from aigineering.core.store import StoreProtocol
@@ -178,8 +179,6 @@ def output_asset_meets_conditions(
     if not isinstance(policy, Mapping):
         return True
     if "output_shapes" in policy:
-        from aigineering.core.acceptance import validate_output_shape
-
         try:
             validate_output_shape(policy, output_name, asset.content)
         except ValueError:

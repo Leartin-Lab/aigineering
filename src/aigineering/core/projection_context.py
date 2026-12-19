@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING
 
 from aigineering.protocol.runtime_record import RuntimeRecord
 from aigineering.core.allowance_publication_index import AllowanceBalanceInput
+from aigineering.core.declaration_bindings import bind_declaration_assets
+from aigineering.core.input_bindings import input_asset_bindings
+from aigineering.core.proposal_fields import contract_from_payload
 from aigineering.protocol.candidate import (
     ActorKey,
     CandidateClaimBinding,
@@ -93,10 +96,6 @@ def build_contract_declaration_projection_request(
     ):
         return None
 
-    from aigineering.core.effect_projectors import _contract_from_payload
-    from aigineering.core.declaration_bindings import bind_declaration_assets
-    from aigineering.core.input_bindings import input_asset_bindings
-
     incoming_contract_ids: list[str] = []
     parent_contract_ids: list[str] = []
     allowance_source_contract_ids: list[str] = []
@@ -109,7 +108,7 @@ def build_contract_declaration_projection_request(
             effect, candidate, effect_index, asset_id_cache=local_ids
         )
         if contract is None:
-            contract = _contract_from_payload(effect.payload)
+            contract = contract_from_payload(effect.payload)
         version = _VERSIONED_TASK_ID.match(contract.id)
         if version is not None and version.group(1) not in _KNOWN_TASK_ID_VERSIONS:
             return None
