@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sqlite3
 import threading
@@ -14,6 +16,7 @@ import pytest
 from aigineering.adapters.redis_query import (
     QueryProjectionUnavailable,
     RedisQueryProjection,
+    _READ_ASSERTIONS,
 )
 from aigineering.core.control_plane import (
     build_control_plane_asset,
@@ -108,6 +111,34 @@ class FakeRedis:
         self._check()
         keys = list(arguments[:numkeys])
         argv = list(arguments[numkeys:])
+        if script == _READ_ASSERTIONS:
+            root, *filters = keys
+            ids = self.smembers(f"{root}:assertions")
+            checks = self.smembers(f"{root}:assertion-proofs")
+            if str(len(ids)) != argv[0] or len(checks) != len(ids):
+                return None
+            expected = {}
+            for item in checks:
+                key, definition, content, checksum = json.loads(item)
+                payload = self.get(f"{root}:assertion:{key}")
+                if (
+                    key not in ids
+                    or payload is None
+                    or hashlib.sha1(
+                        f"{key}:{definition}:{content}:{payload}".encode(),
+                        usedforsecurity=False,
+                    ).hexdigest()
+                    != checksum
+                ):
+                    return None
+                for kind, token in (("definition", definition), ("content", content)):
+                    expected.setdefault(f"{root}:assertion-{kind}:{token}", set()).add(
+                        key
+                    )
+            if any(self.smembers(k) != v for k, v in expected.items()):
+                return None
+            selected = ids.intersection(*(self.smembers(k) for k in filters))
+            return self.mget([f"{root}:assertion:{key}" for key in sorted(selected)])
         meta_key, active_key, generation = keys[:3]
         operations_json, metadata_json, deletes_json, activate, digest, mode = argv
         if meta_key in self.strings or meta_key in self.sets:
@@ -162,8 +193,10 @@ class FakeRedis:
 
     def pipeline(self, *, transaction: bool):
         self._check()
-        assert transaction is True
-        return FakePipeline(self)
+        pipeline = FakePipeline(self)
+        if not transaction:
+            pipeline.multi()
+        return pipeline
 
     def flushall(self):
         keys = set(self.strings) | set(self.hashes) | set(self.sets)
@@ -1009,7 +1042,7 @@ def test_redis_projection_rebuilds_and_serves_entity_indexes(temp_sqlite_store):
     assert projection.get_all_contracts() == [contract]
 
 
-def test_current_read_detects_stale_revision_and_rebuilds(temp_sqlite_store):
+def test_current_read_applies_asset_and_legacy_graph_delta(temp_sqlite_store):
     runtime, first, _ = _facts(temp_sqlite_store)
     client = FakeRedis()
     projection = _projection(temp_sqlite_store, runtime, client)
@@ -1022,7 +1055,7 @@ def test_current_read_detects_stale_revision_and_rebuilds(temp_sqlite_store):
 
     assert {asset.id for asset in assets} == {first.id, second.id}
     active = client.get(projection.active_key)
-    assert active and active != old.digest
+    assert active == old.digest
     generation = projection._generation_root(active)
     assert int(client.hgetall(f"{generation}:meta")["revision"]) == (
         temp_sqlite_store.get_runtime_revision()
@@ -1254,7 +1287,7 @@ def test_redis_graph_rebuild_and_incremental_catchup(temp_sqlite_store):
     runtime, _, _ = _facts(temp_sqlite_store)
     client = FakeRedis()
     projection = _projection(temp_sqlite_store, runtime, client)
-    projection.rebuild()
+    initial = projection.rebuild()
 
     content = create_content_object("graph")
     definition = create_signed_definition(
@@ -1269,7 +1302,11 @@ def test_redis_graph_rebuild_and_incremental_catchup(temp_sqlite_store):
         signer=runtime.signer,
     )
     runtime._publish(content_publication_effect(content))
+    assert content.id in {value["id"] for value in projection.get_content_objects()}
     runtime._publish(definition_publication_effect(definition))
+    assert definition.id in {
+        value["id"] for value in projection.get_asset_definitions()
+    }
     assertion = create_definition_content_assertion(
         domain_id=runtime.genesis.id,
         definition_id=definition.id,
@@ -1291,6 +1328,19 @@ def test_redis_graph_rebuild_and_incremental_catchup(temp_sqlite_store):
         definition_id=definition.id
     )
 
+    assert client.get(projection.active_key) == initial.digest
+    assert projection.get_assets_by_name(
+        definition.name
+    ) == temp_sqlite_store.get_assets_by_name(definition.name)
+    assert projection.get_definition_content_assertions(
+        content_id=content.id, definition_id=definition.id
+    ) == [
+        next(
+            item
+            for item in temp_sqlite_store.get_definition_content_assertions()
+            if item["id"] == assertion.id
+        )
+    ]
     client.flushall()
     rebuilt = projection.rebuild()
     assert (
@@ -1380,7 +1430,7 @@ def test_real_redis_flush_rebuild_and_stale_catchup(temp_sqlite_store):
         second.id,
     }
     active = client.get(projection.active_key)
-    assert active and active != initial.digest
+    assert active == initial.digest
     generation = projection._generation_root(active)
     meta = client.hgetall(f"{generation}:meta")
     assert int(meta["revision"]) == temp_sqlite_store.get_runtime_revision()
@@ -2273,3 +2323,184 @@ def test_broken_assertion_retries_once_then_reports_corruption(
             definition_id="unrelated" if filtered else ""
         )
     assert attempts == [snapshot.digest]
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "swap", "unselected", "old", "primary", "wrongtype"]
+)
+@pytest.mark.parametrize("broad", [False, True])
+def test_native_filtered_assertion_query_repairs_corruption(
+    temp_sqlite_store, damage, broad, monkeypatch
+):
+    if broad:
+        monkeypatch.setattr(
+            "aigineering.adapters.redis_query._MAX_FILTER_SCRIPT_ROWS", 1
+        )
+    client = _native_client()
+    runtime, _, _ = _facts(temp_sqlite_store)
+    runtime.accept_asset(build_control_plane_asset(name="another", content="other"))
+    query = _native_projection(temp_sqlite_store, runtime, client)
+    snapshot = query.rebuild()
+    selected, other = temp_sqlite_store.get_definition_content_assertions()
+    generation = query._generation_root(snapshot.digest)
+    index = f"{generation}:assertion-definition:{query._index_token(selected['definition_id'])}"
+    unrelated = f"{generation}:assertion:{other['id']}"
+    original = client.get(unrelated)
+    if damage == "missing":
+        client.delete(index)
+    elif damage == "swap":
+        client.srem(index, selected["id"])
+        client.sadd(index, other["id"])
+    elif damage == "wrongtype":
+        client.set(index, "damaged")
+    elif damage == "primary":
+        client.srem(f"{generation}:assertions", other["id"])
+        client.sadd(f"{generation}:assertions", "substituted")
+        client.set(f"{generation}:assertion:substituted", original)
+    elif damage == "old":
+        client.delete(f"{generation}:assertion-proofs")
+    else:
+        client.set(unrelated, original.replace("legacy-materialization", "incorrect"))
+    assert query.get_definition_content_assertions(
+        definition_id=selected["definition_id"], content_id=selected["content_id"]
+    ) == [selected]
+    assert client.get(unrelated) == original
+    assert client.smembers(index) == {selected["id"]}
+    assert client.scard(f"{generation}:assertion-proofs") == 2
+    assert client.sismember(f"{generation}:assertions", other["id"])
+
+
+def test_graph_delta_revisits_older_endpoints_and_preserves_overlay(temp_sqlite_store):
+    from test_asset_graph_protocol import _graph_batch
+    from aigineering.protocol.runtime_record import create_runtime_record
+    from aigineering.protocol.wire import asset_to_dict
+
+    runtime = candidate_runtime(temp_sqlite_store)
+    decision = runtime.publisher.publish(_graph_batch(runtime), idempotency_key="graph")
+    assert decision.accepted
+    client = FakeRedis()
+    query = _projection(temp_sqlite_store, runtime, client)
+    (graph,) = temp_sqlite_store.get_assets_by_name("report")
+    payload = asset_to_dict(graph)
+    key = f"test:asset:{graph.id}"
+    records = []
+    for kind in (
+        "definition-content.asserted",
+        "definition.published",
+        "content.published",
+    ):
+        # Exercise each arrival as the sole new fact at a complete source prefix.
+        (row,) = temp_sqlite_store.scan_runtime_records(record_type=f"asset.{kind}")
+        records.append(row)
+        operations = query._incremental_operations("test", [row], client)
+        assert [json.loads(v) for op, k, v in operations if k == key] == [payload]
+
+    direct = (
+        100,
+        create_runtime_record(
+            "asset.committed", {"asset": {**payload, "name": "shadow"}}
+        ),
+    )
+    operations = query._incremental_operations("test", [*records, direct], client)
+    assert [json.loads(v) for op, k, v in operations if k == key] == [payload]
+    client.set(key, json.dumps(payload))
+    assert query._incremental_operations("test", [direct], client) is None
+    client.set(key, json.dumps({**payload, "name": "shadow"}))
+    assert query._incremental_operations("test", records, client) is None
+
+
+def test_graph_endpoint_source_advance_retries_delta(temp_sqlite_store, monkeypatch):
+    from test_asset_graph_protocol import _graph_batch
+
+    runtime = candidate_runtime(temp_sqlite_store)
+    client = FakeRedis()
+    query = RedisQueryProjection(
+        temp_sqlite_store,
+        client,
+        domain_id=runtime.genesis.id,
+        redis_errors=(FakeRedisError,),
+        strict=True,
+    )
+    initial = query.rebuild()
+    assert runtime.publisher.publish(
+        _graph_batch(runtime), idempotency_key="batch"
+    ).accepted
+    original = temp_sqlite_store.read_asset_graph_values
+    calls = []
+
+    def advance_once(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            runtime.accept_asset(build_control_plane_asset(name="late", content="late"))
+        return original(*args)
+
+    monkeypatch.setattr(temp_sqlite_store, "read_asset_graph_values", advance_once)
+    assert query.get_all_assets() == sorted(
+        temp_sqlite_store.get_all_assets(), key=lambda value: value.id
+    )
+    assert len(calls) >= 2
+    assert client.get(query.active_key) == initial.digest
+
+
+@pytest.mark.parametrize("damage", ["proofs", "members", "count"])
+def test_native_delta_refuses_partial_predecessor(temp_sqlite_store, damage):
+    client = _native_client()
+    runtime, _, _ = _facts(temp_sqlite_store)
+    query = _native_projection(temp_sqlite_store, runtime, client)
+    snapshot = query.rebuild()
+    generation = query._generation_root(snapshot.digest)
+    if damage == "count":
+        client.hset(f"{generation}:meta", "assertion_count", "0")
+    else:
+        suffix = "assertion-proofs" if damage == "proofs" else "assertions"
+        client.delete(f"{generation}:{suffix}")
+    runtime.accept_asset(build_control_plane_asset(name="second", content="second"))
+    assert (
+        query.get_definition_content_assertions()
+        == temp_sqlite_store.get_definition_content_assertions()
+    )
+    assert client.get(query.active_key) != snapshot.digest
+
+
+def test_filtered_script_bound_and_broad_read_integrity(temp_sqlite_store, monkeypatch):
+    import aigineering.adapters.redis_query as adapter
+
+    runtime, _, _ = _facts(temp_sqlite_store)
+    client = FakeRedis()
+    query = _projection(temp_sqlite_store, runtime, client)
+    (selected,) = temp_sqlite_store.get_definition_content_assertions()
+    query.rebuild()
+    calls = []
+    original = client.eval
+
+    def observe(script, *args):
+        if script == _READ_ASSERTIONS:
+            calls.append(args[0])
+        return original(script, *args)
+
+    monkeypatch.setattr(client, "eval", observe)
+    monkeypatch.setattr(adapter, "_MAX_FILTER_SCRIPT_ROWS", 1)
+    assert query.get_definition_content_assertions() == [selected]
+    assert calls == []
+    assert query.get_definition_content_assertions(
+        content_id=selected["content_id"]
+    ) == [selected]
+    assert calls == [2]
+    runtime.accept_asset(build_control_plane_asset(name="other", content="other"))
+    (other,) = [
+        a
+        for a in temp_sqlite_store.get_definition_content_assertions()
+        if a != selected
+    ]
+    assert query.get_definition_content_assertions(
+        content_id=selected["content_id"]
+    ) == [selected]
+    generation = query._generation_root(client.get(query.active_key))
+    key = f"{generation}:assertion-content:{query._index_token(other['content_id'])}"
+    client.sets[key] = {selected["id"]}
+    assert query.get_definition_content_assertions(
+        content_id=selected["content_id"]
+    ) == [selected]
+    active = query._generation_root(client.get(query.active_key))
+    assert client.smembers(key.replace(generation, active)) == {other["id"]}
+    assert calls == [2]

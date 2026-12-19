@@ -9,6 +9,10 @@ from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
+from aigineering.core.asset_graph_facts import (
+    asset_from_graph_values,
+    graph_rows_from_record,
+)
 from aigineering.core.ids import canonical_json, compute_content_hash
 from aigineering.core.query_projection import (
     QUERY_PROJECTION_SCHEMA,
@@ -19,9 +23,26 @@ from aigineering.core.query_projection import (
     contract_from_query_json,
 )
 from aigineering.protocol.immutability import deep_thaw
+from aigineering.protocol.wire import asset_to_dict
 from aigineering.protocol.runtime_record import runtime_record_effective_payload
 
 _PUBLISH_QUERY = """
+local operations = cjson.decode(ARGV[1])
+-- A delta must never recertify a partial generation by recounting it.
+if ARGV[6] == 'counts' then
+    for i, kind in ipairs({'asset','contract','content','definition','assertion'}) do
+        local n = redis.call('HGET', KEYS[1], kind .. '_count')
+        if tostring(redis.pcall('SCARD', KEYS[3+i])) ~= (n or '0') then return -1 end
+    end
+    if redis.pcall('SCARD', KEYS[3] .. ':assertion-proofs') ~= redis.call('SCARD', KEYS[8]) then
+        return -1
+    end
+    for _, operation in ipairs(operations) do
+        if operation[2] == KEYS[4] and redis.call('SISMEMBER', KEYS[4], operation[3]) == 1
+           and redis.call('TYPE', KEYS[3] .. ':asset:' .. operation[3]).ok ~= 'string'
+        then return -1 end
+    end
+end
 redis.call('HSET', KEYS[1], 'status', 'repairing')
 local deletes = cjson.decode(ARGV[3])
 local batch = {}
@@ -36,7 +57,6 @@ for i = 1, #deletes do
     end
 end
 if #batch > 0 then redis.call('DEL', unpack(batch)) end
-local operations = cjson.decode(ARGV[1])
 for i = 1, #operations do
     local operation = operations[i]
     if operation[1] == 'SET' then
@@ -63,8 +83,51 @@ if ARGV[4] == '1' then redis.call('SET', KEYS[2], ARGV[5]) end
 return 1
 """
 
+# Verify the whole generation server-side. Only selected bodies cross the wire.
+# Checksums detect damaged cache entries. Source authority stays with the Store.
+_READ_ASSERTIONS = """
+local function read()
+    local root = KEYS[1]
+    local master, checks = root .. ':assertions', root .. ':assertion-proofs'
+    if tostring(redis.call('SCARD', master)) ~= ARGV[1]
+        or tostring(redis.call('SCARD', checks)) ~= ARGV[1] then return nil end
+    local proofs = redis.call('SMEMBERS', checks)
+    local bodies, counts = {}, {}
+    for _, proof in ipairs(proofs) do
+        local row = cjson.decode(proof)
+        if #row ~= 4 then return nil end
+        local id = row[1]
+        local payload = redis.call('GET', root .. ':assertion:' .. id)
+        if bodies[id] or not payload or redis.call('SISMEMBER', master, id) ~= 1
+           or redis.sha1hex(id .. ':' .. row[2] .. ':' .. row[3] .. ':' .. payload) ~= row[4]
+        then return nil end
+        bodies[id] = payload
+        for _, index in ipairs({'assertion-definition:' .. row[2], 'assertion-content:' .. row[3]}) do
+            local key = root .. ':' .. index
+            if redis.call('SISMEMBER', key, id) ~= 1 then return nil end
+            counts[key] = (counts[key] or 0) + 1
+        end
+    end
+    for key, count in pairs(counts) do
+        if redis.call('SCARD', key) ~= count then return nil end
+    end
+    for i = 2, #KEYS do
+        if not counts[KEYS[i]] and redis.call('EXISTS', KEYS[i]) == 1 then return nil end
+    end
+    local ids = redis.call('SINTER', unpack(KEYS, 2))
+    table.sort(ids)
+    local result = {}
+    for i, id in ipairs(ids) do result[i] = bodies[id] end
+    return result
+end
+local ok, result = pcall(read)
+if ok then return result end
+return nil
+"""
+
 _logger = logging.getLogger(__name__)
 _MAX_QUERY_RETRIES = 3
+_MAX_FILTER_SCRIPT_ROWS = 128
 
 
 class _RetryQueryRead(RuntimeError):
@@ -308,17 +371,35 @@ class RedisQueryProjection:
                     self._index_entry(generation, index, key, item) for item in ids
                 )
         for assertion_id, payload in snapshot.assertions:
-            assertion = json.loads(payload)
-            for field in ("definition", "content"):
-                operations.append(
-                    self._index_entry(
-                        generation,
-                        f"assertion-{field}",
-                        str(assertion[f"{field}_id"]),
-                        assertion_id,
-                    )
+            operations.extend(
+                self._assertion_indexes(
+                    generation,
+                    assertion_id,
+                    payload,
+                    self._decode("assertion", payload),
                 )
+            )
         return operations
+
+    def _assertion_proof(self, generation, assertion_id, payload, row):
+        if row.get("id") != assertion_id:
+            raise CorruptQueryProjection("invalid assertion identity")
+        definition = self._index_token(row["definition_id"])
+        content = self._index_token(row["content_id"])
+        material = f"{assertion_id}:{definition}:{content}:{payload}"
+        checksum = hashlib.sha1(material.encode(), usedforsecurity=False).hexdigest()
+        proof = canonical_json([assertion_id, definition, content, checksum])
+        return (
+            f"{generation}:assertion-definition:{definition}",
+            f"{generation}:assertion-content:{content}",
+        ), proof
+
+    def _assertion_indexes(self, generation, assertion_id, payload, row):
+        keys, proof = self._assertion_proof(generation, assertion_id, payload, row)
+        return [
+            *[["SADD", key, assertion_id] for key in keys],
+            ["SADD", f"{generation}:assertion-proofs", proof],
+        ]
 
     @staticmethod
     def _metadata_json(meta: dict[str, str]) -> str:
@@ -613,36 +694,95 @@ class RedisQueryProjection:
             )
         return generation, meta
 
-    def _incremental_operations(self, generation: str, records) -> list[list[str]]:
-        operations = []
-        for _, record in records:
-            if record.record_type == "asset.committed":
-                kind, decode = "asset", asset_from_query_json
-            elif record.record_type == "contract.declared":
-                kind, decode = "contract", contract_from_query_json
-            else:
-                continue
-            value = deep_thaw(record.payload.get(kind))
-            if not isinstance(value, dict):
-                continue
-            payload = json.dumps(
-                value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-            )
-            decode(payload)
-            object_id = str(value["id"])
-            operations.extend(
-                self._object_operations(generation, kind, object_id, payload)
-            )
-            if kind == "asset":
-                for index, field in (
-                    ("asset-name", "name"),
-                    ("asset-definition", "definition_hash"),
+    def _graph_overlay_delta(self, rows):
+        """Revisit assertions for arriving endpoints, including earlier orphans."""
+        endpoints = getattr(self._store, "read_asset_graph_values", None)
+        if not callable(endpoints):
+            return False
+        edges = rows["assertion"].copy()
+        for kind in ("content", "definition"):
+            for value in rows[kind].values():
+                if value.get("schema_version") != 1:
+                    continue
+                for edge in self._store.get_definition_content_assertions(
+                    **{f"{kind}_id": value["id"]}
                 ):
-                    operations.append(
-                        self._index_entry(
-                            generation, index, str(value[field]), object_id
-                        )
+                    edges[edge["id"]] = edge
+        for edge in edges.values():
+            if edge.get("schema_version") != 1:
+                continue
+            pair = endpoints(edge["definition_id"], edge["content_id"])
+            if pair is None:
+                continue
+            definition, content = pair
+            if (
+                definition["id"] != edge["definition_id"]
+                or content["id"] != edge["content_id"]
+            ):
+                return False
+            if definition.get("schema_version") == content.get("schema_version") == 1:
+                asset = asset_from_graph_values(content, definition, edge)
+                rows["asset"][asset.id] = asset_to_dict(asset)
+        return True
+
+    def _incremental_operations(self, generation, records, pipeline):
+        rows = {
+            kind: {}
+            for kind in ("asset", "contract", "content", "definition", "assertion")
+        }
+        for _, record in records:
+            if record.record_type in {"asset.committed", "contract.declared"}:
+                kind = record.record_type.split(".")[0]
+                value = deep_thaw(record.payload[kind])
+                rows[kind][value["id"]] = value
+            else:
+                for kind, value in zip(
+                    ("content", "definition", "assertion"),
+                    graph_rows_from_record(record),
+                    strict=True,
+                ):
+                    if value is not None:
+                        rows[kind][value["id"]] = value
+        if rows["content"] or rows["definition"] or rows["assertion"]:
+            if not self._graph_overlay_delta(rows):
+                return None
+
+        # A late direct Asset must not overwrite a pre-existing graph overlay
+        # or leave historical entries in its name and definition indexes.
+        if rows["asset"]:
+            previous = pipeline.mget(
+                [f"{generation}:asset:{key}" for key in rows["asset"]]
+            )
+            for old, asset in zip(previous, rows["asset"].values(), strict=True):
+                if (
+                    old is not None
+                    and asset_to_dict(self._decode("asset", old)) != asset
+                ):
+                    return None
+        operations = []
+        for kind, entries in rows.items():
+            for object_id, value in entries.items():
+                payload = json.dumps(
+                    value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                )
+                decoded = self._decode(kind, payload)
+                operations.extend(
+                    self._object_operations(generation, kind, object_id, payload)
+                )
+                if kind == "assertion":
+                    operations.extend(
+                        self._assertion_indexes(generation, object_id, payload, decoded)
                     )
+                elif kind == "asset":
+                    for index, field in (
+                        ("asset-name", "name"),
+                        ("asset-definition", "definition_hash"),
+                    ):
+                        operations.append(
+                            self._index_entry(
+                                generation, index, value[field], object_id
+                            )
+                        )
         return operations
 
     def catch_up(
@@ -665,17 +805,6 @@ class RedisQueryProjection:
                 after_revision=after_revision,
                 through_revision=target_revision,
             )
-            if any(
-                record.record_type
-                in {
-                    "asset.content.published",
-                    "asset.definition.published",
-                    "asset.definition-content.asserted",
-                    "asset.legacy-graph.migrated",
-                }
-                for _, record in records
-            ):
-                return -1
             if not records:
                 if target_revision == after_revision:
                     return after_revision
@@ -712,7 +841,12 @@ class RedisQueryProjection:
                         "Redis query projection generation changed during catch-up"
                     )
 
-                operations = self._incremental_operations(generation, records)
+                operations = self._incremental_operations(generation, records, pipeline)
+                if operations is None:
+                    return -1
+                # Pin all endpoint selections to the same append-only prefix.
+                if self._store.get_runtime_revision() != target_revision:
+                    continue
                 source_fingerprint = self._prefix_fingerprint(target_revision)
                 updated_meta = {
                     "revision": str(target_revision),
@@ -740,7 +874,8 @@ class RedisQueryProjection:
                     "",
                     "counts",
                 )
-                pipeline.execute()
+                if pipeline.execute() == [-1]:
+                    return -1
                 return target_revision
             except self._redis_errors as exc:
                 if not _is_watch_error(exc):
@@ -1004,23 +1139,83 @@ class RedisQueryProjection:
     def get_asset_definitions(self) -> list[dict]:
         return self._many("definition", self._fallback.get_asset_definitions)
 
+    def _all_assertions(self, client, generation, count, filters):
+        # Keep broad reads off the single-threaded script path. The enclosing
+        # WATCH protects every batch, including the secondary index checks.
+        ids = sorted(client.smembers(f"{generation}:assertions"))
+        proofs = client.smembers(f"{generation}:assertion-proofs")
+        if len(ids) != count or len(proofs) != count:
+            raise CorruptQueryProjection("incomplete assertion index")
+        indexes = {key: set() for key in filters}
+        result = []
+        for start in range(0, count, _MAX_FILTER_SCRIPT_ROWS):
+            batch = ids[start : start + _MAX_FILTER_SCRIPT_ROWS]
+            values = client.mget([f"{generation}:assertion:{key}" for key in batch])
+            for key, payload in zip(batch, values, strict=True):
+                value = self._decode("assertion", payload)
+                keys, proof = self._assertion_proof(generation, key, payload, value)
+                if proof not in proofs:
+                    raise CorruptQueryProjection("invalid assertion proof")
+                for index in keys:
+                    indexes.setdefault(index, set()).add(key)
+                if all(key in indexes[index] for index in filters):
+                    result.append(value)
+
+        keys = list(indexes)
+        for start in range(0, len(keys), _MAX_FILTER_SCRIPT_ROWS):
+            batch = keys[start : start + _MAX_FILTER_SCRIPT_ROWS]
+            reader = self._client.pipeline(transaction=False)
+            try:
+                for key in batch:
+                    reader.smembers(key)
+                for key, members in zip(batch, reader.execute(), strict=True):
+                    if members != indexes[key]:
+                        raise CorruptQueryProjection("invalid assertion index")
+            finally:
+                reader.reset()
+        return result
+
     def get_definition_content_assertions(
         self, *, definition_id: str = "", content_id: str = ""
     ) -> list[dict]:
-        # The secondary sets cannot certify completeness. Check the entire
-        # generation's assertion index and payloads before filtering.
-        values = self._many(
-            "assertion",
+        def read(client, generation, meta):
+            keys = [generation]
+            for field, value in (
+                ("definition", definition_id),
+                ("content", content_id),
+            ):
+                if value:
+                    keys.append(
+                        f"{generation}:assertion-{field}:{self._index_token(value)}"
+                    )
+            size = meta.get("assertion_count", "")
+            if (
+                not size.isascii()
+                or not size.isdigit()
+                or len(size) > 20
+                or str(int(size)) != size
+            ):
+                raise CorruptQueryProjection("invalid assertion count")
+            if len(keys) == 1 or int(size) > _MAX_FILTER_SCRIPT_ROWS:
+                try:
+                    return self._all_assertions(client, generation, int(size), keys[1:])
+                except self._redis_errors as exc:
+                    if _is_response_error(exc) and "WRONGTYPE" in str(exc):
+                        raise CorruptQueryProjection(
+                            "invalid assertion index type"
+                        ) from None
+                    raise
+            payloads = client.eval(_READ_ASSERTIONS, len(keys), *keys, size)
+            if payloads is None:
+                raise CorruptQueryProjection("incomplete assertion generation")
+            return [self._decode("assertion", payload) for payload in payloads]
+
+        return self._cached(
+            read,
             lambda: self._fallback.get_definition_content_assertions(
                 definition_id=definition_id, content_id=content_id
             ),
         )
-        return [
-            value
-            for value in values
-            if (not definition_id or value["definition_id"] == definition_id)
-            and (not content_id or value["content_id"] == content_id)
-        ]
 
     def status(self) -> dict[str, object]:
         """Return observable cache state without triggering rebuild."""
