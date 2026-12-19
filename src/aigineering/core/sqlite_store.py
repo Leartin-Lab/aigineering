@@ -368,7 +368,7 @@ class SQLiteStore:
                 else None
             )
             if registration is not None:
-                self._upsert_worker_registration(registration)
+                self._upsert_worker_registration(registration, updated_at=now_iso())
             replacement_claim = replacement_claim_from_record(existing)
             if replacement_claim is not None:
                 self._insert_replacement_claim(replacement_claim)
@@ -423,7 +423,7 @@ class SQLiteStore:
                 return int(row["revision"])
             raise ImmutableRecordConflict("runtime record", record.id) from None
         if registration is not None:
-            self._upsert_worker_registration(registration)
+            self._upsert_worker_registration(registration, updated_at=now_iso())
         if replacement_claim is not None:
             self._insert_replacement_claim(replacement_claim)
         self._materialize_asset_graph_record(record)
@@ -2014,7 +2014,9 @@ class SQLiteStore:
         """Append one registration version and update its derived current view."""
         self.append_runtime_record(worker_registration_record(registration))
 
-    def _upsert_worker_registration(self, registration: WorkerRegistration) -> None:
+    def _upsert_worker_registration(
+        self, registration: WorkerRegistration, *, updated_at: str
+    ) -> None:
         self._conn.execute(
             """INSERT INTO worker_registrations (
                 worker_id, actor_id, key_id, capabilities, pools, profile_id,
@@ -2040,7 +2042,7 @@ class SQLiteStore:
                 registration.capacity,
                 int(registration.enabled),
                 registration.version,
-                now_iso(),
+                updated_at,
             ),
         )
 
@@ -2050,33 +2052,8 @@ class SQLiteStore:
         with self._conn:
             self._conn.execute("DELETE FROM worker_registrations")
             for _, record in self.scan_runtime_records(record_type="worker.registered"):
-                registration = registration_from_record(record)
-                self._conn.execute(
-                    """INSERT INTO worker_registrations (
-                        worker_id, actor_id, key_id, capabilities, pools,
-                        profile_id, capacity, enabled, version, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(worker_id) DO UPDATE SET
-                        actor_id = excluded.actor_id,
-                        key_id = excluded.key_id,
-                        capabilities = excluded.capabilities,
-                        pools = excluded.pools,
-                        profile_id = excluded.profile_id,
-                        capacity = excluded.capacity,
-                        enabled = excluded.enabled,
-                        version = excluded.version,
-                        updated_at = excluded.updated_at""",
-                    (
-                        registration.worker_id,
-                        registration.actor_id,
-                        registration.key_id,
-                        json.dumps(list(registration.capabilities)),
-                        json.dumps(list(registration.pools)),
-                        registration.profile_id,
-                        registration.capacity,
-                        int(registration.enabled),
-                        registration.version,
-                        record.recorded_at,
-                    ),
+                self._upsert_worker_registration(
+                    registration_from_record(record), updated_at=record.recorded_at
                 )
 
     @_connection_scope

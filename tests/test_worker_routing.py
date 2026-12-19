@@ -616,7 +616,14 @@ def test_missing_declared_input_prevents_claim_without_explicit_activation():
     store.close()
 
 
-def test_worker_registration_versions_are_immutable_and_rebuildable(store):
+def test_worker_registration_versions_are_immutable_and_rebuildable(store, monkeypatch):
+    def updated_at():
+        return store._conn.execute(
+            "SELECT updated_at FROM worker_registrations WHERE worker_id = 'worker'"
+        ).fetchone()[0]
+
+    write_time = "2000-01-01T00:00:00+00:00"
+    monkeypatch.setattr("aigineering.core.sqlite_store.now_iso", lambda: write_time)
     v1 = WorkerRegistration("worker", capabilities=("text",), version="1")
     store.register_worker(v1)
     store.register_worker(v1)
@@ -626,16 +633,39 @@ def test_worker_registration_versions_are_immutable_and_rebuildable(store):
             WorkerRegistration("worker", capabilities=("vision",), version="1")
         )
 
-    v2 = WorkerRegistration("worker", capabilities=("vision",), version="2")
+    v2 = WorkerRegistration(
+        "worker",
+        capabilities=("vision",),
+        pools=("gpu",),
+        profile_id="fast",
+        capacity=3,
+        enabled=False,
+        version="2",
+    )
     store.register_worker(v2)
     assert store.get_worker_registration("worker") == v2
-    assert len(store.scan_runtime_records(record_type="worker.registered")) == 2
+    assert updated_at() == write_time
+    records = store.scan_runtime_records(record_type="worker.registered")
+    assert len(records) == 2
+    assert records[-1][1].recorded_at != write_time
+
+    store._conn.execute(
+        """CREATE TEMP TRIGGER stop_rebuild BEFORE UPDATE ON worker_registrations
+           BEGIN SELECT RAISE(ABORT, 'interrupted rebuild'); END"""
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="interrupted rebuild"):
+        store.rebuild_worker_registration_projection()
+    assert store.get_worker_registration("worker") == v2
+    assert updated_at() == write_time
 
     with store._conn:
+        store._conn.execute("DROP TRIGGER stop_rebuild")
         store._conn.execute("DELETE FROM worker_registrations")
     assert store.get_worker_registration("worker") is None
     store.rebuild_worker_registration_projection()
     assert store.get_worker_registration("worker") == v2
+    assert updated_at() == records[-1][1].recorded_at
+    assert store.scan_runtime_records(record_type="worker.registered") == records
 
 
 def test_claim_rechecks_registration_version_inside_transaction():
