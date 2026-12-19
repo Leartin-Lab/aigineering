@@ -7,8 +7,10 @@ lookup fields.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import marshal
 import re
 import sqlite3
 from contextlib import contextmanager, nullcontext
@@ -220,6 +222,8 @@ class SQLiteStore:
             raise ValueError("unknown allowance checkpoint mode")
         self._allowance_checkpoint_mode = allowance_checkpoint_mode
         self._db_path = db_path
+        self._read_only = read_only
+        self._read_snapshot = None
 
         if read_only:
             source_path = Path(db_path).resolve()
@@ -3380,10 +3384,34 @@ class SQLiteStore:
             if self._conn.in_transaction:
                 raise RuntimeError("Read snapshot requires its own transaction")
             self._conn.execute("BEGIN")
+            if self._read_only:
+                self._read_snapshot = object()
             try:
                 yield
             finally:
+                self._read_snapshot = None
                 self._conn.rollback()
+
+    @_connection_scope
+    def pinned_read_snapshot(self):
+        """An opaque identity valid only inside this read-only transaction."""
+        return self._read_snapshot if self._conn.in_transaction else None
+
+    @_connection_scope
+    def runtime_window_digest(self, snapshot, after: int, through: int) -> bytes:
+        """Bind an ordered raw window to the reader that will decode it."""
+        if snapshot is None or snapshot is not self.pinned_read_snapshot():
+            raise RuntimeError("runtime window requires a pinned read-only snapshot")
+        digest = hashlib.sha256()
+        for row in self._conn.execute(
+            """SELECT revision, record_id, record_type, schema_version,
+                      payload_json, causal_parents, recorded_at
+               FROM runtime_records WHERE revision > ? AND revision <= ? ORDER BY revision""",
+            (after, through),
+        ):
+            # Process-local typed framing of SQLite scalars only. No deserialization.
+            digest.update(marshal.dumps(tuple(row), 2))
+        return digest.digest()
 
     @contextmanager
     def candidate_transaction(self):

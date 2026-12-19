@@ -11,6 +11,12 @@ and [trace snapshots](../../changes/161-trace-index.md).
 
 [Asset and behavior inspection](../../changes/162-cli-asset-views.md) shares
 one disclosure check for text and JSON.
+The development branch also supports [exact method author selection](../../changes/178-method-author-selection.md)
+and [input-indexed open pulls](../../changes/180-input-indexed-claim-discovery.md).
+For the retired cache alias and read-only recovery listing, see
+[query maintenance](../../changes/179-query-maintenance-surface.md).
+Redis reads use [graph deltas](../../changes/181-redis-graph-deltas.md)
+and [verified query windows](../../changes/182-query-prefix-windows.md).
 
 | Area | Current scope |
 | --- | --- |

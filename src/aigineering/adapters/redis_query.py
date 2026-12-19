@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import Callable
 from functools import lru_cache
+from threading import Lock
 from typing import Any
 
 from aigineering.core.asset_graph_facts import (
@@ -176,6 +177,11 @@ def redis_errors() -> tuple[type[BaseException], ...]:
     return (redis.RedisError,)
 
 
+# Process-local evidence only. Neither source rows nor Store references survive.
+_PREFIX_WINDOWS: dict[tuple[str, int, int, bytes], tuple[int, str]] = {}
+_WINDOW_LOCK = Lock()
+
+
 class RedisQueryProjection:
     """Serve current read views from Redis with authoritative fallback."""
 
@@ -198,6 +204,7 @@ class RedisQueryProjection:
         self._strict = strict
         domain_key = compute_content_hash(domain_id)
         self._root = f"aig:q:{QUERY_PROJECTION_SCHEMA}:{domain_key}"
+        self._prefix_snapshot = None
         self._prefix_store = store
         self._prefix_tip_revision = 0
         self._prefix_tip_digest = self._prefix_seed()
@@ -241,10 +248,63 @@ class RedisQueryProjection:
         self._prefix_tip_digest = self._prefix_seed()
         self._prefix_checkpoints = {0: self._prefix_tip_digest}
 
+    def _prefix_window(self, snapshot, after, through, digest):
+        key = None
+        if snapshot is not None:
+            raw = self._store.runtime_window_digest(snapshot, after, through)
+            key = (digest, after, through, raw)
+            with _WINDOW_LOCK:
+                if hit := _PREFIX_WINDOWS.get(key):
+                    return hit
+        last_record_revision = after
+        window_end = through
+        records = self._store.scan_runtime_records(
+            after_revision=last_record_revision,
+            through_revision=window_end,
+        )
+        for revision, record in records:
+            revision = int(revision)
+            if revision <= last_record_revision or revision > window_end:
+                raise QueryProjectionUnavailable(
+                    "Redis query projection source history is invalid"
+                )
+            effective = canonical_json(runtime_record_effective_payload(record)).encode(
+                "utf-8"
+            )
+            record_id = str(record.id).encode("utf-8")
+            framed = (
+                bytes.fromhex(digest)
+                + revision.to_bytes(8, "big")
+                + len(record_id).to_bytes(8, "big")
+                + record_id
+                + len(effective).to_bytes(8, "big")
+                + effective
+            )
+            digest = hashlib.sha256(framed).hexdigest()
+            last_record_revision = revision
+        result = (last_record_revision, digest)
+        if key is not None:
+            with _WINDOW_LOCK:
+                if len(_PREFIX_WINDOWS) >= 256:
+                    _PREFIX_WINDOWS.pop(next(iter(_PREFIX_WINDOWS)))
+                _PREFIX_WINDOWS[key] = result
+        return result
+
     def _prefix_fingerprint(self, through_revision: int) -> str:
         """Hash an exact ordered source prefix, retaining bounded real-row checkpoints."""
-        if self._prefix_store is not self._store:
+        from aigineering.core.sqlite_store import SQLiteStore
+
+        snapshot = (
+            self._store.pinned_read_snapshot()
+            if type(self._store) is SQLiteStore
+            else None
+        )
+        if (
+            self._prefix_store is not self._store
+            or self._prefix_snapshot is not snapshot
+        ):
             self._reset_prefix_cache()
+            self._prefix_snapshot = snapshot
         source_revision = self._store.get_runtime_revision()
         if source_revision < self._prefix_tip_revision:
             self._reset_prefix_cache()
@@ -272,30 +332,9 @@ class RedisQueryProjection:
         window_end = cursor
         while window_end < through_revision:
             window_end = min(through_revision, window_end + window)
-            records = self._store.scan_runtime_records(
-                after_revision=last_record_revision,
-                through_revision=window_end,
+            last_record_revision, digest = self._prefix_window(
+                snapshot, last_record_revision, window_end, digest
             )
-            for revision, record in records:
-                revision = int(revision)
-                if revision <= last_record_revision or revision > window_end:
-                    raise QueryProjectionUnavailable(
-                        "Redis query projection source history is invalid"
-                    )
-                effective = canonical_json(
-                    runtime_record_effective_payload(record)
-                ).encode("utf-8")
-                record_id = str(record.id).encode("utf-8")
-                framed = (
-                    bytes.fromhex(digest)
-                    + revision.to_bytes(8, "big")
-                    + len(record_id).to_bytes(8, "big")
-                    + record_id
-                    + len(effective).to_bytes(8, "big")
-                    + effective
-                )
-                digest = hashlib.sha256(framed).hexdigest()
-                last_record_revision = revision
             cursor = last_record_revision
             if cursor > 0 and (
                 window_end % window == 0 or window_end == through_revision

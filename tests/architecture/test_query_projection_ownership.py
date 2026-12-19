@@ -35,3 +35,20 @@ def test_core_query_projection_uses_read_owners_not_storage_or_redis_adapters():
         and node.func.attr in forbidden_calls
         for node in ast.walk(tree)
     )
+
+
+def test_cross_request_prefix_reuse_stays_inside_read_only_sqlite_snapshots():
+    import inspect
+    from aigineering.adapters.redis_query import RedisQueryProjection
+    from aigineering.core.sqlite_store import SQLiteStore
+
+    select = inspect.getsource(RedisQueryProjection._prefix_fingerprint)
+    assert "type(self._store) is SQLiteStore" in select
+    assert select.index("pinned_read_snapshot(") < select.index(
+        "return self._prefix_tip_digest"
+    )
+    window = inspect.getsource(RedisQueryProjection._prefix_window)
+    assert window.index("runtime_window_digest(") < window.index("_PREFIX_WINDOWS.get(")
+    source = inspect.getsource(SQLiteStore.runtime_window_digest)
+    assert source.index("pinned_read_snapshot(") < source.index("SELECT revision")
+    assert "redis" not in source.lower()
