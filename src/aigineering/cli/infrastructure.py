@@ -59,7 +59,6 @@ def protect_commands(group: click.Group, path: tuple[str, ...] = ()) -> None:
                         preflight_validator(ctx, kwargs)
                     if not offline and operation[0] not in {
                         "redis",
-                        "cache",
                         "collaboration",
                     }:
                         require_collaboration()

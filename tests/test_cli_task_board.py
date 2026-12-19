@@ -49,9 +49,6 @@ class _Projection:
     def get_contract(self, contract_id):
         return self.store.get_contract(contract_id)
 
-    def memoize_json(self, _name, _revision, builder):
-        return builder()
-
 
 class _Collaboration:
     def __init__(self):

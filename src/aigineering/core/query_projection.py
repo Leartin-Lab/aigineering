@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from aigineering.core.ids import canonical_json, compute_content_hash
 from aigineering.core.asset_graph_facts import asset_from_graph_values
@@ -39,9 +38,6 @@ class QueryProjection(Protocol):
     def get_definition_content_assertions(
         self, *, definition_id: str = "", content_id: str = ""
     ) -> list[dict]: ...
-    def memoize_json(
-        self, view_name: str, identity: str, build: Callable[[], dict[str, Any]]
-    ) -> dict[str, Any]: ...
 
 
 class QuerySnapshotReader(AssetReader, ContractReader, RuntimeRecordReader, Protocol):
@@ -160,12 +156,6 @@ class StoreQueryProjection:
         return self._store.get_definition_content_assertions(
             definition_id=definition_id, content_id=content_id
         )
-
-    def memoize_json(
-        self, view_name: str, identity: str, build: Callable[[], dict[str, Any]]
-    ) -> dict[str, Any]:
-        del view_name, identity
-        return build()
 
     def status(self) -> dict[str, object]:
         revision = (

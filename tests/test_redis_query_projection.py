@@ -658,7 +658,7 @@ def test_same_revision_same_query_payload_fork_has_distinct_source_certificate(
 ):
     from aigineering.core.worker_routing import WorkerRegistration
 
-    runtime, _, _ = _facts(temp_sqlite_store)
+    runtime, _, contract = _facts(temp_sqlite_store)
     left = temp_sqlite_store.snapshot()
     right = temp_sqlite_store.snapshot()
     try:
@@ -707,20 +707,12 @@ def test_same_revision_same_query_payload_fork_has_distinct_source_certificate(
             strict=True,
         )
         left_projection.rebuild()
-        left_projection.memoize_json(
-            "task.status", "same-identity", lambda: {"side": "left"}
-        )
+        assert left_projection.get_contract(contract.id) == contract
         with pytest.raises(QueryProjectionUnavailable, match="history diverged"):
-            right_projection.memoize_json(
-                "task.status", "same-identity", lambda: {"side": "right"}
-            )
+            right_projection.get_contract(contract.id)
         repaired = right_projection.rebuild(fresh_store_factory=lambda: right)
         assert repaired == build_query_snapshot(right, domain_id=runtime.genesis.id)
-        assert right_projection.memoize_json(
-            "task.status", "same-identity", lambda: {"side": "right"}
-        ) == {"side": "right"}
-        keys = [key for key in client.strings if ":view:" in key]
-        assert len(keys) == 1
+        assert right_projection.get_contract(contract.id) == contract
     finally:
         left.close()
         right.close()
@@ -1130,26 +1122,25 @@ def test_missing_indexed_payload_triggers_complete_rebuild(temp_sqlite_store):
     assert client.get(f"{generation}:asset:{asset.id}") is not None
 
 
-def test_json_views_are_memoized_only_for_one_authoritative_revision(
-    temp_sqlite_store,
-):
-    runtime, _, contract = _facts(temp_sqlite_store)
+def test_hot_read_uses_current_generation_without_json_side_keys(temp_sqlite_store):
+    runtime, first, _ = _facts(temp_sqlite_store)
     client = FakeRedis()
     projection = _projection(temp_sqlite_store, runtime, client)
-    calls = 0
+    projection.rebuild()
+    keys = set(client.strings)
+    assert projection.get_all_assets() == [first]
+    assert projection.get_asset(first.id) == first
+    assert set(client.strings) == keys
+    second = runtime.accept_asset(
+        build_control_plane_asset(name="second", content="new")
+    )
+    assert {item.id for item in projection.get_all_assets()} == {first.id, second.id}
+    assert not any(":view:" in key for key in client.strings)
 
-    def build():
-        nonlocal calls
-        calls += 1
-        return {"contract_id": contract.id, "call": calls}
 
-    assert projection.memoize_json("task.status", contract.id, build)["call"] == 1
-    assert projection.memoize_json("task.status", contract.id, build)["call"] == 1
-    runtime.accept_asset(build_control_plane_asset(name="second", content="new"))
-    assert projection.memoize_json("task.status", contract.id, build)["call"] == 2
-
-
-def test_json_view_discards_build_when_source_advances(temp_sqlite_store):
+def test_contract_read_discards_result_when_source_advances(
+    temp_sqlite_store, monkeypatch
+):
     runtime, _, contract = _facts(temp_sqlite_store)
     writer = SQLiteStore(temp_sqlite_store._db_path)
     writer_runtime = candidate_runtime(
@@ -1161,35 +1152,29 @@ def test_json_view_discards_build_when_source_advances(temp_sqlite_store):
     writer_runtime._sequence = runtime._sequence
     projection = _projection(temp_sqlite_store, runtime, FakeRedis())
     projection.rebuild()
-    calls = 0
+    check_source = projection._check_source
+    checked = []
 
-    def build():
-        nonlocal calls
-        calls += 1
-        if calls == 1:
+    def advance_once(revision, fingerprint):
+        checked.append(revision)
+        if len(checked) == 1:
             writer_runtime.accept_contract(
                 build_control_plane_contract(
-                    name="during-json-build",
-                    description="Signed concurrent build.",
+                    name="during-contract-read",
+                    description="Signed concurrent read.",
                     inputs=("source",),
-                    outputs=("json-output",),
+                    outputs=("new-output",),
                     activation="source",
                 )
             )
-        return {"call": calls}
+        check_source(revision, fingerprint)
 
+    monkeypatch.setattr(projection, "_check_source", advance_once)
     try:
-        result = projection.memoize_json("task.status", contract.id, build)
-        assert calls == 2
-        assert result == {"call": 2}
-        current = temp_sqlite_store.get_runtime_revision()
-        assert any(
-            ":view:" in key and f":{current}:" in key
-            for key in projection._client.strings
-        )
-        assert not any(
-            f":view:{current - 1}:" in key for key in projection._client.strings
-        )
+        before = temp_sqlite_store.get_runtime_revision()
+        result = projection.get_all_contracts()
+        assert {task.name for task in result} == {contract.name, "during-contract-read"}
+        assert checked == [before, temp_sqlite_store.get_runtime_revision()]
     finally:
         writer.close()
 
@@ -1493,33 +1478,33 @@ def test_native_rebuild_retries_after_active_metadata_watch_invalidation(
         writer.close()
 
 
-def test_native_json_writer_during_replacement_scan_invalidates_exec(tmp_path):
+def test_native_legacy_view_write_during_replacement_scan_invalidates_exec(tmp_path):
     client = _native_client()
     _, source, runtime, _, _, writer, _ = _native_signed_store_pair(tmp_path)
     try:
         projection = _native_projection(source, runtime, client)
         projection.rebuild()
-        writer_projection = _native_projection(writer, runtime, client)
-        raced_keys = []
+        generation = projection._generation_root(client.get(projection.active_key))
+        meta_key = f"{generation}:meta"
+        stale_key = f"{generation}:view:legacy"
 
-        def insert_json_writer():
-            writer_projection.memoize_json(
-                "task.status", "scan-exec-race", lambda: {"observed": "during-scan"}
-            )
-            raced_keys.extend(
-                key
-                for key in client.scan_iter(match=f"{projection._root}:gen:*:view:*")
-            )
+        def insert_old_view():
+            # A legacy writer updates the watched certificate in the same transaction.
+            fingerprint = client.hget(meta_key, "source_fingerprint")
+            with client.pipeline() as old_writer:
+                old_writer.set(stale_key, "{}")
+                old_writer.hset(meta_key, "source_fingerprint", fingerprint)
+                old_writer.execute()
+            assert client.exists(stale_key)
 
-        hooks = _NativeScanInsertClient(client, insert_json_writer)
+        hooks = _NativeScanInsertClient(client, insert_old_view)
         projection._client = hooks
         rebuilt = projection.rebuild()
 
         assert rebuilt.revision == source.get_runtime_revision()
         assert hooks.scan_calls >= 2
         assert hooks.watch_errors == 1
-        assert raced_keys
-        assert not any(client.exists(key) for key in raced_keys)
+        assert not client.exists(stale_key)
         generation = projection._generation_root(client.get(projection.active_key))
         assert client.hgetall(f"{generation}:meta")["status"] == "ready"
     finally:
