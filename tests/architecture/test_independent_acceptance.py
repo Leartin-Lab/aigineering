@@ -470,6 +470,7 @@ def test_finite_claim_bound_output_qualifies_replays_and_rebuilds(acceptance_dom
     assert produced.accepted, produced
     asset = store.get_assets_by_name("report")[0]
     assert asset.content == '{"score":12.5}'
+    assert contract.id in store.get_claim_candidate_ids()
     replayed_output = committer.commit(candidate, genesis)
     assert replayed_output.accepted
     assert len(store.get_assets_by_name("report")) == 1
@@ -484,6 +485,7 @@ def test_finite_claim_bound_output_qualifies_replays_and_rebuilds(acceptance_dom
     )
     qualified = committer.commit(attestation, genesis)
     assert qualified.accepted, qualified
+    assert contract.id not in store.get_claim_candidate_ids()
     assert len(store.scan_runtime_records(record_type="output.qualified")) == 1
     digest = store.runtime_materialization_digest()
     reopened = SQLiteStore(db_path)

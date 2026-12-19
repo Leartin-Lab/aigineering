@@ -255,37 +255,48 @@ def claim_next_package(
         process_expired_claims(store, candidate_publishers=candidate_publishers)
     # Maintenance can expire claims and therefore change the capacity snapshot.
     registered_worker = store.get_worker_registration(worker_id)
+    if registered_worker is not None and (
+        not registered_worker.enabled
+        or registered_worker.active_claims >= registered_worker.capacity
+    ):
+        return None
     if contract_id is not None:
         selected = store.get_contract(contract_id)
         if selected is None:
             return None
         contracts = [selected]
-    else:
+    elif order_contract_ids is not None:
+        # Custom orderers are promised every routed ID, including blocked work.
         contracts = store.get_all_contracts()
-    routed_contracts: list[Contract] = []
-    incompatible_contracts: list[Contract] = []
-    explain_mismatch = (
-        blocked_capability_ids is not None
-        and registered_worker is not None
-        and registered_worker.enabled
-        and registered_worker.active_claims < registered_worker.capacity
-    )
-    for contract in contracts:
-        if _worker_can_claim(contract, registered_worker):
-            routed_contracts.append(contract)
-        elif explain_mismatch and (
-            contract.worker_capabilities or contract.worker_pools
-        ):
-            incompatible_contracts.append(contract)
-    if not routed_contracts and not incompatible_contracts:
-        return None
-    policy_blockers: list[DisclosurePolicyError] = []
-    if routed_contracts and contract_id is None and order_contract_ids is not None:
-        if not callable(order_contract_ids):
-            raise ValueError("claim order hook must be callable")
-        routed_contracts = _reorder_routed_contracts(
-            routed_contracts, order_contract_ids
+    else:
+        discover = getattr(store, "get_claim_candidate_ids", None)
+        contracts = (
+            (store.get_contract(cid) for cid in discover())
+            if discover is not None
+            else store.get_all_contracts()
         )
+    incompatible_contracts: list[Contract] = []
+
+    def routed():
+        for contract in contracts:
+            if contract is None:
+                raise LookupError("discovered Contract is missing")
+            if _worker_can_claim(contract, registered_worker):
+                yield contract
+            elif (
+                blocked_capability_ids is not None
+                and registered_worker is not None
+                and (contract.worker_capabilities or contract.worker_pools)
+            ):
+                incompatible_contracts.append(contract)
+
+    routed_contracts = routed()
+    if contract_id is None and order_contract_ids is not None:
+        if available := list(routed_contracts):
+            if not callable(order_contract_ids):
+                raise ValueError("claim order hook must be callable")
+            routed_contracts = _reorder_routed_contracts(available, order_contract_ids)
+    policy_blockers: list[DisclosurePolicyError] = []
     for contract in routed_contracts:
         view = project_claim_view(store, contract)
         if not view.enabled:

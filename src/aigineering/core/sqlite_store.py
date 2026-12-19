@@ -107,7 +107,7 @@ _CLAIM_CANDIDATES = rf"""
         SELECT c.rowid FROM (SELECT DISTINCT name FROM assets) a
         CROSS JOIN contracts c WHERE {FIRST_INPUT} = +a.name
     )
-    SELECT c.* FROM possible p CROSS JOIN contracts c ON c.rowid = p.position
+    SELECT c.id FROM possible p CROSS JOIN contracts c ON c.rowid = p.position
     WHERE (instr(c.inputs, '\u0000') OR NOT EXISTS (
         SELECT 1 FROM json_each(c.inputs) i
         WHERE NOT EXISTS (SELECT 1 FROM assets a WHERE a.name = i.value)
@@ -2022,15 +2022,15 @@ class SQLiteStore:
         return self._row_to_contract(row) if row else None
 
     @_connection_scope
-    def get_claim_candidates(self) -> list[Contract]:
-        """Return a complete, ordered superset of available work in one read."""
-        if not self._conn.execute(
+    def get_claim_candidate_ids(self) -> tuple[str, ...]:
+        """Read a complete upper bound in declaration order, including blocked IDs."""
+        indexed = self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_contracts_first_input'"
-        ).fetchone():
-            return self.get_all_contracts()
-        return [
-            self._row_to_contract(row) for row in self._conn.execute(_CLAIM_CANDIDATES)
-        ]
+        ).fetchone()
+        sql = (
+            _CLAIM_CANDIDATES if indexed else "SELECT id FROM contracts ORDER BY rowid"
+        )
+        return tuple(row[0] for row in self._conn.execute(sql))
 
     @_connection_scope
     def get_all_contracts(self) -> list[Contract]:

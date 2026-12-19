@@ -135,10 +135,8 @@ def claim_next_application_package(store, **claim_options):
     """Claim through the shared application ordering and runtime boundary."""
     from aigineering.runtime import claim_next_package
 
-    if claim_options.get("contract_id") is None:
-        claim_options["order_contract_ids"] = lambda contract_ids: (
-            order_application_contract_ids(store, contract_ids)
-        )
+    # The normal application order is already the Store's declaration order.
+    # Supplying an identity hook would force a complete custom-order scan.
     return claim_next_package(store, **claim_options)
 
 

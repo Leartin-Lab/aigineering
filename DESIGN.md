@@ -126,6 +126,10 @@ conditions.
 
 ## Workers, planning and tools
 
+Open pulls use [input-indexed discovery](docs/adr/ADR-051-claim-discovery.md).
+Required input names narrow the ordered list of IDs before per-Contract
+projection. A candidate ID carries no claim, authority or completion decision.
+
 Workers receive a claim-bound package containing the Contract, exact selected
 inputs and authorized context. They return one signed Candidate through the
 normal WorkerHost path. An existing Harness can use the same signed claim,
