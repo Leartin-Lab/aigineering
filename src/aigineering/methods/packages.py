@@ -99,6 +99,7 @@ def build_invocation(
     extra_context: tuple[str, ...] = (),
     evaluation_asset_id: str | None = None,
     provisional: bool = False,
+    authoring: bool = False,
 ) -> Contract:
     """Compile an explicitly authorized invocation; no proposal is committed here.
 
@@ -107,6 +108,14 @@ def build_invocation(
     into Contract identity for audit, never inferred from package metadata.
     """
     package, closure = resolve_package(method_asset_id, get_asset)
+    if authoring and (
+        package.inputs != ("request",)
+        or package.outputs != {"package": None}
+        or any(package.requirements.values())
+    ):
+        raise ValueError(
+            "method author must map request to package text with empty requirements"
+        )
     if set(inputs) != set(package.inputs) or set(outputs) != set(package.outputs):
         raise ValueError("method input/output bindings must match every declared slot")
     if len(set(outputs.values())) != len(outputs) or any(

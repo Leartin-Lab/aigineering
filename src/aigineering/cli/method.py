@@ -166,6 +166,13 @@ def method_instantiate(
 @click.option("--name", required=True)
 @click.option("--budget", type=int, required=True)
 @click.option("--context", "context_ids", multiple=True)
+@click.option("--author", "author_id", help="Exact authoring method Asset ID.")
+@click.option(
+    "--evaluation", "evaluation_id", help="Qualified evaluation for this author."
+)
+@click.option(
+    "--allow-unverified", is_flag=True, help="Permit an unverified author trial."
+)
 @click.option("--json", "as_json", is_flag=True)
 def method_create(
     request_id: str,
@@ -173,13 +180,23 @@ def method_create(
     name: str,
     budget: int,
     context_ids: tuple[str, ...],
+    author_id: str | None,
+    evaluation_id: str | None,
+    allow_unverified: bool,
     as_json: bool,
 ) -> None:
     """Create an ordinary Contract for a request."""
     store = _persistent_store()
     try:
         contract = _service(store).create(
-            request_id, output=output, name=name, budget=budget, context=context_ids
+            request_id,
+            output=output,
+            name=name,
+            budget=budget,
+            context=context_ids,
+            author_id=author_id,
+            evaluation_id=evaluation_id,
+            allow_unverified=allow_unverified,
         )
         _emit({"contract_id": contract.id, "name": contract.name}, as_json)
     except (LookupError, ValueError) as exc:

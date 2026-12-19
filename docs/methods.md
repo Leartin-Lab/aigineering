@@ -81,6 +81,33 @@ and `--context FAILED_EVALUATION_ASSET_ID`. Both exact assets become visible to
 the new task. The old method and its failed evidence are retained. Revisions do
 not inherit another package's evaluation.
 
+### Choose the authoring method
+
+The default command uses the bundled `method-author` 1.0.0 package and
+records a provisional invocation. To try a replacement, import a package
+or use the exact Asset ID of an earlier creation task's output. It must
+declare `"inputs": ["request"]`, `"outputs": {"package": null}` and empty
+lists for all five requirements. Dependencies must fit the same limits.
+
+```bash
+aig method create --request REQUEST_ASSET_ID --author AUTHOR_ASSET_ID \
+  --output draft_method --name try-author --budget 2 --allow-unverified --json
+
+aig method create --request REQUEST_ASSET_ID --author AUTHOR_ASSET_ID \
+  --output next_method --name reuse-author --budget 2 \
+  --evaluation AUTHOR_EVALUATION_ASSET_ID --json
+```
+
+The second command requires the selected author's independently qualified
+evaluation. For a frozen author test, bind `request` to text and `package`
+to the exact expected package text, including JSON whitespace. Qualifying
+an author leaves each generated package unverified.
+
+Python callers can use `MethodService.create` with `author_id` and either
+`evaluation_id` or `allow_unverified=True`. Both interfaces freeze the exact
+author, request, dependencies, supporting context and any evaluation in the
+task. Replacing a same-name package leaves earlier tasks unchanged.
+
 ## Test, assess and accept
 
 A separate suite has this structure:

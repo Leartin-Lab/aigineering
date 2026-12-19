@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from importlib.resources import files
 import json
 
 from aigineering.core.control_plane import build_control_plane_asset
@@ -134,6 +135,7 @@ class MethodService:
         evaluation_id=None,
         allow_unverified=False,
         extra_context=(),
+        _authoring=False,
     ):
         if evaluation_id is not None:
             require_evaluation(
@@ -159,20 +161,41 @@ class MethodService:
             evaluation_asset_id=evaluation_id,
             provisional=evaluation_id is None,
             extra_context=extra_context,
+            authoring=_authoring,
         )
         self._commit(contracts=(contract,))
         return contract
 
-    def create(self, request_id, *, output, name, budget, context=()):
-        author = self.import_package(canonical_package(authoring_package()))
+    def create(
+        self,
+        request_id,
+        *,
+        output,
+        name,
+        budget,
+        context=(),
+        author_id=None,
+        evaluation_id=None,
+        allow_unverified=False,
+    ):
+        """Declare a request-to-package task using the seed or an exact author Asset."""
+        if author_id is None:
+            if evaluation_id is not None:
+                raise ValueError("select an exact author for the evaluation")
+            author_id = self.import_package(canonical_package(authoring_package())).id
+            allow_unverified = True
+        elif not isinstance(author_id, str) or not author_id.strip():
+            raise ValueError("select a nonempty author Asset ID")
         return self.instantiate(
-            author.id,
+            author_id,
             inputs={"request": request_id},
             outputs={"package": output},
             name=name,
             budget=budget,
-            allow_unverified=True,
+            evaluation_id=evaluation_id,
+            allow_unverified=allow_unverified is True,
             extra_context=context,
+            _authoring=True,
         )
 
     def prepare_tests(self, method_id, suite_id, *, name, budget, allowed_tools=()):
@@ -356,53 +379,6 @@ class MethodService:
 
 
 def authoring_package():
-    """A seed method that produces the same package format as any other Worker.
-
-    It has no tools, special execution permissions or private continuation loop.
-    Its output remains unverified until separately tested and accepted.
-    """
-    template = {
-        "schema": "method-package-v1",
-        "name": "new-method",
-        "version": "1.0.0",
-        "description": "Describe the specific problem and applicability.",
-        "instructions": "Describe the procedure, uncertainty handling and declared outputs.",
-        "inputs": ["source"],
-        "outputs": {
-            "assessment": {"verdict": "nonempty_string", "reason": "nonempty_string"}
-        },
-        "requirements": {
-            field: []
-            for field in (
-                "tool_scope",
-                "worker_capabilities",
-                "worker_pools",
-                "delegation_capabilities",
-                "delegation_pools",
-            )
-        },
-        "dependencies": [],
-        "context_asset_ids": [],
-        "examples": [],
-    }
-    instructions = (
-        "Create or revise a bounded declarative method for the request. Use any explicitly "
-        "disclosed prior package and feedback as evidence. Return one complete JSON package "
-        "as the text of the bound package output via /exec. Do not execute generated code, "
-        "grant authority, mark the package verified, or invent dependency Asset IDs. "
-        "Use only declared inputs; describe unsupported and uncertain cases. Include examples "
-        "with name, inputs (slot to text) and expected (output slot to JSON result). "
-        "Examples must match the declared slots; they are not independent held-out tests. "
-        "Shape types are string, nonempty_string, number, boolean, exact-key objects or "
-        "single-item nonempty array shapes; null means an unconstrained text output. "
-        "No floats or unsafe JSON integers; at most 32 inputs, outputs and examples. "
-        "Use the exact top-level fields in this template:\n" + canonical_json(template)
-    )
-    template.update(
-        name="method-author",
-        description="Create a candidate method package from an explicit problem and optional feedback.",
-        instructions=instructions,
-        inputs=["request"],
-        outputs={"package": None},
-    )
-    return parse_package(canonical_json(template))
+    """Load the original declarative seed with its historical package identity."""
+    resource = files("aigineering.methods").joinpath("method-author-1.0.0.json")
+    return parse_package(resource.read_text(encoding="utf-8"))

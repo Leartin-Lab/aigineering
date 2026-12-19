@@ -502,3 +502,166 @@ def test_ambiguous_json_output_does_not_pass_exact_evaluation(domain):
     run_cases(store, run, DuplicateKeyWorker())
     evaluation, _ = service.assess(run.id)
     assert not json.loads(evaluation.content)["passed"]
+
+
+def _author(version="2.0.0"):
+    return dict(
+        package_data(version=version),
+        name="method-author",
+        instructions="Write a bounded package as JSON text.",
+        inputs=["request"],
+        outputs={"package": None},
+    )
+
+
+def test_author_revisions_keep_frozen_evidence_and_replay(
+    domain, tmp_path, monkeypatch
+):
+    store, service = domain
+    request = publish_text(store, "request", "Create a counting method")
+    args = dict(output="old-package", name="original", budget=2)
+    original = service.create(request.id, **args)
+    seed_id = json.loads(original.description.splitlines()[-1])["method_asset_id"]
+    seed = store.get_asset(seed_id)
+    assert seed.name == "method.method-author.1.0.0"
+    assert (
+        seed.content_hash
+        == "content:6298a4baf387d173eed3c0fb8fcc5abe464d3398e75f872d4010f6f94d2aed14"
+    )
+
+    # The old author produces an ordinary candidate for its own replacement.
+    execute(store, original, _MethodWorker(generated=_author()))
+    (author,) = store.get_assets_by_name("old-package")
+    suite = service.import_cases(
+        json.dumps(
+            {
+                "schema": "method-cases-v1",
+                "name": "held-out-author",
+                "cases": [
+                    {
+                        "name": "count",
+                        "inputs": {"request": "Compare two counts."},
+                        "expected": {"package": json.dumps(package_data())},
+                    }
+                ],
+            }
+        ),
+        "author-cases",
+    )
+    run, _ = service.prepare_tests(author.id, suite.id, name="new-author", budget=1)
+    worker = _MethodWorker(generated=package_data())
+    run_cases(store, run, worker)
+    assert all(suite.id not in ids and author.id in ids for ids in worker.disclosures)
+    evaluation, _ = service.assess(run.id)
+    options = dict(author_id=author.id, output="new-package", name="new", budget=2)
+    with pytest.raises(ValueError, match="qualified evaluation"):
+        service.create(request.id, **options)
+    with pytest.raises(ValueError, match="independent qualification"):
+        service.create(request.id, **options, evaluation_id=evaluation.id)
+    attest(store, service, evaluation)
+    created = service.create(request.id, **options, evaluation_id=evaluation.id)
+    binding = json.loads(created.description.splitlines()[-1])
+    assert binding["method_asset_id"] == author.id
+    assert (
+        binding["evaluation_asset_id"] == evaluation.id and not binding["provisional"]
+    )
+    assert {request.id, author.id, evaluation.id} <= set(created.context_asset_ids)
+    assert not created.tool_scope and not created.worker_capabilities
+    execute(store, created, _MethodWorker(generated=package_data()))
+    assert (
+        service.inspect(store.get_assets_by_name("new-package")[0].id)["status"]
+        == "published"
+    )
+
+    other = service.import_package(json.dumps(_author("3.0.0")), name=author.name)
+    with pytest.raises(ValueError, match="exact package"):
+        service.create(
+            request.id, **args, author_id=other.id, evaluation_id=evaluation.id
+        )
+    revision = store.get_runtime_revision()
+    assert service.create(request.id, **args) == original
+    monkeypatch.setattr(
+        "aigineering.cli.method._persistent_store",
+        lambda: SQLiteStore(str(tmp_path / "methods.db")),
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "method",
+            "create",
+            "--request",
+            request.id,
+            "--author",
+            author.id,
+            "--evaluation",
+            evaluation.id,
+            "--output",
+            "new-package",
+            "--name",
+            "new",
+            "--budget",
+            "2",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["contract_id"] == created.id
+    assert store.get_runtime_revision() == revision
+
+
+@pytest.mark.parametrize(
+    "field", [*package_data()["requirements"], "inputs", "outputs", "shape"]
+)
+def test_incompatible_author_cannot_declare_even_a_trial(domain, field):
+    store, service = domain
+    request = publish_text(store, "request", "Create a method")
+    data = _author()
+    if field == "shape":
+        data["outputs"] = {"package": "boolean"}
+    elif field in {"inputs", "outputs"}:
+        data[field] = package_data()[field]
+    else:
+        data["requirements"][field] = ["extra"]
+    author = service.import_package(json.dumps(data))
+    revision = store.get_runtime_revision()
+    with pytest.raises(ValueError, match="author|bindings"):
+        service.create(
+            request.id,
+            author_id=author.id,
+            allow_unverified=True,
+            name="trial",
+            output="draft",
+            budget=2,
+        )
+    assert store.get_runtime_revision() == revision
+
+
+def test_author_trial_limits_dependencies_and_freezes_context(domain):
+    store, service = domain
+    request = publish_text(store, "request", "Create a package")
+    note = publish_text(store, "note", "Reference only.")
+    helper = service.import_package(
+        json.dumps(dict(package_data(), context_asset_ids=[note.id]))
+    )
+    author = service.import_package(
+        json.dumps(dict(_author(), dependencies=[helper.id]))
+    )
+    options = dict(output="draft", name="trial", budget=1, allow_unverified=True)
+    task = service.create(request.id, author_id=author.id, **options)
+    assert json.loads(task.description.splitlines()[-1])["provisional"] is True
+    assert set(task.context_asset_ids) == {request.id, author.id, helper.id, note.id}
+
+    data = package_data()
+    data["requirements"]["worker_pools"] = ["other"]
+    widened = service.import_package(json.dumps(data))
+    bad = publish_text(
+        store, "bad", json.dumps(dict(_author(), dependencies=[widened.id]))
+    )
+    revision = store.get_runtime_revision()
+    with pytest.raises(ValueError, match="widens"):
+        service.create(request.id, author_id=bad.id, **options)
+    with pytest.raises(ValueError, match="missing exact"):
+        service.create(request.id, author_id=author.name, **options)
+    with pytest.raises(ValueError, match="exact author"):
+        service.create(request.id, evaluation_id="unknown", **options)
+    assert store.get_runtime_revision() == revision

@@ -46,3 +46,17 @@ def test_kernel_and_protocol_do_not_import_method_package_semantics():
                         alias.name.startswith("aigineering.methods")
                         for alias in node.names
                     ), path
+
+
+def test_bundled_author_is_a_canonical_method_with_frozen_content():
+    from aigineering.methods.packages import package_proposal
+    from aigineering.methods.service import authoring_package
+
+    seed = package_proposal(authoring_package())
+    assert (
+        ROOT / "methods/method-author-1.0.0.json"
+    ).read_bytes() == seed.content.encode()
+    assert (
+        seed.id
+        == "content:6298a4baf387d173eed3c0fb8fcc5abe464d3398e75f872d4010f6f94d2aed14"
+    )
