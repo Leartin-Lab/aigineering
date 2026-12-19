@@ -8,6 +8,7 @@ import json
 import re
 from datetime import datetime, timezone
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 from aigineering.core.domain import load_genesis
@@ -96,6 +97,20 @@ _FAILURE_CODES = frozenset(
 )
 _ATTEMPT_OUTCOMES = frozenset({"output_asserted", "expanded", "failed"})
 _TERMINAL_TYPES = frozenset({"lifecycle.terminal"})
+# Lineage also reads historical projection decisions. The diagnostic export
+# allowlist below deliberately covers only the three current source families.
+RECOVERY_SOURCE_SHAPES = MappingProxyType(
+    {
+        f"{family}.recovery_{outcome}": shape
+        for family, shape in (
+            ("worker_failure", ("failure_id", "worker.invocation_failed")),
+            ("candidate_rejection", ("rejection_id", "candidate.rejected")),
+            ("claim_expiration", ("expiration_id", "claim.expired")),
+            ("projection_rejection", ("projection_id", "projection.decided")),
+        )
+        for outcome in ("scheduled", "unavailable")
+    }
+)
 _EVENT_RECORD_TYPES = frozenset(
     {
         "claim.granted",
@@ -2110,33 +2125,8 @@ def _diagnostic_events(
                 continue
             allowed_ids.add(record.id)
             continue
-        recovery_shape = {
-            "worker_failure.recovery_scheduled": (
-                "failure_id",
-                "worker.invocation_failed",
-            ),
-            "worker_failure.recovery_unavailable": (
-                "failure_id",
-                "worker.invocation_failed",
-            ),
-            "candidate_rejection.recovery_scheduled": (
-                "rejection_id",
-                "candidate.rejected",
-            ),
-            "candidate_rejection.recovery_unavailable": (
-                "rejection_id",
-                "candidate.rejected",
-            ),
-            "claim_expiration.recovery_scheduled": (
-                "expiration_id",
-                "claim.expired",
-            ),
-            "claim_expiration.recovery_unavailable": (
-                "expiration_id",
-                "claim.expired",
-            ),
-        }.get(record.record_type)
-        if recovery_shape is None:
+        recovery_shape = RECOVERY_SOURCE_SHAPES.get(record.record_type)
+        if recovery_shape is None or record.record_type not in _EVENT_RECORD_TYPES:
             continue
         source_field, expected_source_type = recovery_shape
         source_id = record.payload.get(source_field)

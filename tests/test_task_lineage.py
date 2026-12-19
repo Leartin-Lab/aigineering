@@ -523,3 +523,63 @@ def test_lineage_cycle_detection_is_iterative_and_returns_only_cycle_members():
         )
     )
     assert _cycle_members(edges) == {"task:1198", "task:1199"}
+
+
+def test_source_diagnostics_index_history_once_for_the_component():
+    from aigineering.task_lineage import _source_diagnostics
+
+    class History(tuple):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    history = History([(1, create_runtime_record("marker", {"contract_id": "other"}))])
+    query = SimpleNamespace(runtime_records=history, get_by_contract=lambda _: ())
+    assert _source_diagnostics(
+        ["a", "b", "c"], query, [], store=None, proof_cache={}, observed_at="fixed"
+    ) == ([], [])
+    assert history.scans == 1
+
+
+def test_recovery_observations_require_matching_source_and_never_add_edges(
+    tmp_path, monkeypatch
+):
+    import aigineering.runtime_services as runtime_services
+
+    monkeypatch.setattr(runtime_services, "sync_runtime", lambda *_a, **_kw: None)
+    env, failure, _ = _recovery_world(tmp_path)
+    with env.store as store:
+        original = task_lineage(store, env.source.id)["data"]
+        payload = {"contract_id": env.source.id, "failure_id": failure.id}
+
+        def observe(suffix, parents, **extra):
+            record = create_runtime_record(
+                "worker_failure.recovery_" + suffix,
+                {**payload, **extra},
+                causal_parents=parents,
+            )
+            store.append_runtime_record(record)
+            return record.id
+
+        scheduled = observe("scheduled", (failure.id,))
+        invalid = observe("scheduled", ())
+        unavailable = observe(
+            "unavailable", (failure.id,), reason="recovery_depth_exceeded"
+        )
+        observe("unavailable", (), reason="unsupported")
+        result = task_lineage(store, env.source.id)["data"]
+        assert result["edges"] == original["edges"]
+
+        def ids(field):
+            return [
+                item["record_id"]
+                for row in result["source_diagnostics"]
+                if row["contract_id"] == env.source.id
+                for item in row.get(field, ())
+            ]
+
+        assert scheduled in ids("schedule_records")
+        assert invalid in ids("unverified_schedule_observations")
+        assert ids("recovery_unavailable_observations") == [unavailable]

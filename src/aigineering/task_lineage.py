@@ -16,6 +16,7 @@ from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.runtime_record import validate_runtime_record
 from aigineering.protocol.wire import asset_to_dict, contract_to_dict
 from aigineering.task_diagnostics import (
+    RECOVERY_SOURCE_SHAPES,
     TaskDiagnosticError,
     _task_invocation_failure_binding,
     task_recovery_source_binding,
@@ -31,21 +32,9 @@ from aigineering.task_views import project_task_status
 
 _RECOVERY_ACTOR = "plugin:recovery.publish.v1"
 _RECOVERY_EFFECTS = ("contract.declare", "asset.propose")
-_RECOVERY_FAILURE_TYPES = frozenset(
-    {
-        "worker.invocation_failed",
-        "claim.expired",
-        "candidate.rejected",
-        "projection.decided",
-    }
-)
+_RECOVERY_FAILURE_TYPES = frozenset(kind for _, kind in RECOVERY_SOURCE_SHAPES.values())
 _SCHEDULE_TYPES = frozenset(
-    {
-        "worker_failure.recovery_scheduled",
-        "candidate_rejection.recovery_scheduled",
-        "projection_rejection.recovery_scheduled",
-        "claim_expiration.recovery_scheduled",
-    }
+    kind for kind in RECOVERY_SOURCE_SHAPES if kind.endswith(".recovery_scheduled")
 )
 
 
@@ -95,19 +84,6 @@ def task_lineage(store, selected_contract_id: str) -> dict:
         for record_id, rows in record_rows.items()
         if record_id not in duplicate_ids
     }
-    schedules_by_contract: dict[str, list[tuple[int, object]]] = defaultdict(list)
-    grants_by_contract: dict[str, list[object]] = defaultdict(list)
-    for revision, record in query.runtime_records:
-        payload = record.payload
-        contract_id = (
-            payload.get("contract_id") if isinstance(payload, Mapping) else None
-        )
-        if not isinstance(contract_id, str):
-            continue
-        if record.record_type in _SCHEDULE_TYPES:
-            schedules_by_contract[contract_id].append((revision, record))
-        elif record.record_type == "claim.granted":
-            grants_by_contract[contract_id].append(record)
 
     edges: list[dict] = []
     observation_time = datetime.now(timezone.utc).isoformat()
@@ -586,29 +562,30 @@ def _source_diagnostics(contract_ids, query, edges, *, store, proof_cache, obser
         for edge in edges
         if edge["kind"] == "recovery_publication"
     }
-    records_by_contract: dict[str, list] = defaultdict(list)
+    # Observations use the last row for an ID. Publication proof above
+    # independently rejects duplicates and checks the receipt revision.
+    by_id = {}
+    schedules_by_contract = defaultdict(list)
+    grants_by_contract = defaultdict(list)
+    unavailable_by_contract = defaultdict(list)
+    selected = set(contract_ids)
     for revision, record in query.runtime_records:
-        payload = record.payload
-        contract_id = (
-            payload.get("contract_id") if isinstance(payload, Mapping) else None
-        )
-        if isinstance(contract_id, str) and contract_id in contract_ids:
-            records_by_contract[contract_id].append((revision, record))
+        by_id[record.id] = record
+        if not isinstance(record.payload, Mapping):
+            continue
+        contract_id = record.payload.get("contract_id")
+        if not isinstance(contract_id, str) or contract_id not in selected:
+            continue
+        if record.record_type == "claim.granted":
+            grants_by_contract[contract_id].append(record)
+        elif record.record_type in _SCHEDULE_TYPES:
+            schedules_by_contract[contract_id].append((revision, record))
+        elif record.record_type in RECOVERY_SOURCE_SHAPES:
+            unavailable_by_contract[contract_id].append((revision, record))
+
     for contract_id in contract_ids:
-        schedule_rows = [
-            (revision, record)
-            for revision, record in records_by_contract[contract_id]
-            if record.record_type in _SCHEDULE_TYPES
-        ]
-        grants = [
-            record
-            for _revision, record in records_by_contract[contract_id]
-            if record.record_type == "claim.granted"
-        ]
-        by_id = {record.id: record for _revision, record in query.runtime_records}
-        record_revisions = {
-            record.id: revision for revision, record in query.runtime_records
-        }
+        schedule_rows = schedules_by_contract[contract_id]
+        grants = grants_by_contract[contract_id]
         try:
             verified_schedules = _verified_source_schedules(
                 contract_id,
@@ -619,36 +596,33 @@ def _source_diagnostics(contract_ids, query, edges, *, store, proof_cache, obser
                 by_id=by_id,
                 proof_cache=proof_cache,
                 observed_at=observed_at,
-                receipt_revision=None,
-                record_revisions=record_revisions,
             )
         except TaskLineageError:
             raise
         except (KeyError, TypeError, ValueError, RuntimeError, AttributeError):
             verified_schedules = ()
-        verified_ids = {record.id for _revision, record, _binding in verified_schedules}
+        verified_ids = {record.id for _, record in verified_schedules}
         schedules = [
             {
                 "record_id": record.id,
                 "revision": revision,
                 "record_type": record.record_type,
             }
-            for revision, record, _binding in verified_schedules
+            for revision, record in verified_schedules
         ]
-        for revision, record in schedule_rows:
-            if record.id not in verified_ids:
-                issues.append(
-                    {
-                        "code": "recovery_schedule_unverified",
-                        "contract_id": contract_id,
-                        "record_id": record.id,
-                    }
-                )
         unverified_rows = [
             (revision, record)
             for revision, record in schedule_rows
             if record.id not in verified_ids
         ]
+        issues.extend(
+            {
+                "code": "recovery_schedule_unverified",
+                "contract_id": contract_id,
+                "record_id": record.id,
+            }
+            for _, record in unverified_rows
+        )
         if unverified_rows:
             result.append(
                 {
@@ -666,11 +640,7 @@ def _source_diagnostics(contract_ids, query, edges, *, store, proof_cache, obser
             )
         if schedules:
             result.append({"contract_id": contract_id, "schedule_records": schedules})
-        unavailable_rows = [
-            (revision, record)
-            for revision, record in records_by_contract[contract_id]
-            if record.record_type.endswith(".recovery_unavailable")
-        ]
+        unavailable_rows = unavailable_by_contract[contract_id]
         if unavailable_rows:
             observations = _verified_unavailable_observations(
                 contract_id,
@@ -743,12 +713,9 @@ def _verified_source_schedules(
     by_id,
     proof_cache,
     observed_at,
-    receipt_revision,
-    record_revisions,
-    target_contract_id=None,
 ):
-    grants_by_claim = {
-        record.payload.get("claim_id"): record
+    granted = {
+        record.payload.get("claim_id")
         for record in grants
         if isinstance(record.payload, Mapping)
     }
@@ -764,24 +731,7 @@ def _verified_source_schedules(
             validate_runtime_record(schedule)
         except (TypeError, ValueError):
             continue
-        field, expected_type = {
-            "worker_failure.recovery_scheduled": (
-                "failure_id",
-                "worker.invocation_failed",
-            ),
-            "candidate_rejection.recovery_scheduled": (
-                "rejection_id",
-                "candidate.rejected",
-            ),
-            "projection_rejection.recovery_scheduled": (
-                "projection_id",
-                "projection.decided",
-            ),
-            "claim_expiration.recovery_scheduled": (
-                "expiration_id",
-                "claim.expired",
-            ),
-        }[schedule.record_type]
+        field, expected_type = RECOVERY_SOURCE_SHAPES[schedule.record_type]
         source_record_id = schedule.payload.get(field)
         source_record = by_id.get(source_record_id)
         if (
@@ -791,11 +741,6 @@ def _verified_source_schedules(
             or not isinstance(source_record.payload, Mapping)
             or source_record.payload.get("contract_id") != source_id
             or tuple(schedule.causal_parents) != (source_record_id,)
-        ):
-            continue
-        if (
-            target_contract_id is not None
-            and schedule.payload.get("recovery_contract_id") != target_contract_id
         ):
             continue
         claim_id = source_record.payload.get("claim_id")
@@ -809,6 +754,8 @@ def _verified_source_schedules(
             if len(linked_releases) != 1:
                 continue
             claim_id = linked_releases[0].payload.get("claim_id")
+            if not isinstance(claim_id, str) or claim_id not in granted:
+                continue
         elif schedule.record_type == "projection_rejection.recovery_scheduled":
             rejected = [
                 record
@@ -824,51 +771,27 @@ def _verified_source_schedules(
             claim_id = next(iter(claim_ids))
         if not isinstance(claim_id, str):
             continue
-        if schedule.record_type in {"worker_failure.recovery_scheduled"}:
-            grant = grants_by_claim.get(claim_id)
-            if grant is None:
-                continue
-            try:
-                binding = task_recovery_source_binding(
-                    store,
-                    source_id,
-                    grant.payload.get("claim_id"),
-                    source_record_id,
-                    expected_type,
-                    query_context=query,
-                    _proof_cache=proof_cache,
-                    _observed_at=observed_at,
-                )
-            except TaskViewQueryMismatch as exc:
-                raise TaskLineageError("snapshot_changed") from exc
-            except TaskDiagnosticError:
-                continue
-            if binding.get("failure_record_id") != source_record_id:
-                continue
-            witness_ids = binding.get("witness_record_ids", ())
-        else:
-            try:
-                binding = task_recovery_source_binding(
-                    store,
-                    source_id,
-                    claim_id,
-                    source_record_id,
-                    expected_type,
-                    query_context=query,
-                    _proof_cache=proof_cache,
-                    _observed_at=observed_at,
-                )
-            except TaskViewQueryMismatch as exc:
-                raise TaskLineageError("snapshot_changed") from exc
-            except TaskDiagnosticError:
-                continue
-            witness_ids = binding.get("witness_record_ids", ())
-        revisions = tuple(record_revisions.get(item) for item in witness_ids)
-        if receipt_revision is not None and any(
-            item is None or item >= receipt_revision for item in revisions
+        try:
+            binding = task_recovery_source_binding(
+                store,
+                source_id,
+                claim_id,
+                source_record_id,
+                expected_type,
+                query_context=query,
+                _proof_cache=proof_cache,
+                _observed_at=observed_at,
+            )
+        except TaskViewQueryMismatch as exc:
+            raise TaskLineageError("snapshot_changed") from exc
+        except TaskDiagnosticError:
+            continue
+        if (
+            expected_type == "worker.invocation_failed"
+            and binding.get("failure_record_id") != source_record_id
         ):
             continue
-        verified.append((revision, schedule, binding))
+        verified.append((revision, schedule))
     return verified
 
 
@@ -876,27 +799,9 @@ def _verified_unavailable_observations(
     source_id, rows, *, query, store, by_id, proof_cache, observed_at
 ):
     """Expose claim-proven unavailable outcomes as observations, never edges."""
-    source_shapes = {
-        "worker_failure.recovery_unavailable": (
-            "failure_id",
-            "worker.invocation_failed",
-        ),
-        "candidate_rejection.recovery_unavailable": (
-            "rejection_id",
-            "candidate.rejected",
-        ),
-        "projection_rejection.recovery_unavailable": (
-            "projection_id",
-            "projection.decided",
-        ),
-        "claim_expiration.recovery_unavailable": (
-            "expiration_id",
-            "claim.expired",
-        ),
-    }
     observations = []
     for revision, record in rows:
-        shape = source_shapes.get(record.record_type)
+        shape = RECOVERY_SOURCE_SHAPES.get(record.record_type)
         if shape is None or not isinstance(record.payload, Mapping):
             continue
         source_field, source_type = shape
