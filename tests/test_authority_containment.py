@@ -459,19 +459,54 @@ def test_plan_dependency_cycle_without_a_grounded_source_is_rejected():
     assert {item["child_name"] for item in rejected} >= {"left", "right"}
 
 
-# ---------------------------------------------------------------------------
-# Backward compatibility (no parent_contract)
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("version", ["v4", "v5", "v6"])
+def test_planned_child_routing_respects_parent_identity_version(version):
+    parent = _parent(
+        id=f"task:{version}:parent",
+        delegation_capabilities=["read"],
+        delegation_pools=["local"],
+    )
+    routing = {
+        "capability_needs": ["read"],
+        "pool_needs": ["local"],
+        "delegation_capabilities": ["read"],
+        "delegation_pools": ["local"],
+    }
+    children, issues = contracts_from_plan_asset(
+        _plan_asset([_basic_child(**routing)]), parent.id, parent
+    )
+    if version == "v4":
+        assert children == [] and issues[0]["field"] == "capability_needs"
+        return
+    assert len(children) == 1 and not issues
+    for field in routing:
+        widened = _basic_child(**{**routing, field: ["extra"]})
+        children, issues = contracts_from_plan_asset(
+            _plan_asset([widened]), parent.id, parent
+        )
+        assert not children and issues[0]["field"] == field
 
 
-def test_no_parent_contract_passes_all_through():
-    """Without parent_contract, all children are accepted (backward compat)."""
-    asset = _plan_asset([_basic_child(tool_scope=["read", "write"], labels=["admin"])])
-    accepted, rejected = contracts_from_plan_asset(asset, "parent_1")
+def test_planner_requires_the_parent_contract():
+    asset = _plan_asset([_basic_child(tool_scope=["write"], labels=["admin"])])
+    with pytest.raises(TypeError, match="parent_contract"):
+        contracts_from_plan_asset(asset, "parent_1")
 
-    assert len(accepted) == 1
-    assert len(rejected) == 0
-    assert accepted[0].tool_scope == ("read", "write")
+
+@pytest.mark.parametrize(
+    ("parent_id", "parent"),
+    [
+        ("parent_1", None),
+        ("parent_1", object()),
+        ("", _parent(id="")),
+        (" ", _parent(id=" ")),
+        (42, _parent(id=42)),
+        ("other", _parent()),
+    ],
+)
+def test_planner_rejects_invalid_parent_before_parsing(parent_id, parent):
+    with pytest.raises(ValueError, match="parent"):
+        contracts_from_plan_asset(_raw_plan_asset("{"), parent_id, parent)
 
 
 # ---------------------------------------------------------------------------

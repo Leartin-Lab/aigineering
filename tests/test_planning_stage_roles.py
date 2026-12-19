@@ -561,7 +561,6 @@ def test_planned_child_inherits_only_output_conditions_without_tree_gate():
         },
     )
     child = _build_plan_contract(
-        parent_id=parent.id,
         parent_contract=parent,
         name="planned-report",
         description="Publish the report.",
@@ -596,7 +595,6 @@ def test_planned_child_keeps_legacy_shape_copy_from_independent_parent():
         },
     )
     child = _build_plan_contract(
-        parent_id=parent.id,
         parent_contract=parent,
         name="planned-report",
         description="Publish the report.",

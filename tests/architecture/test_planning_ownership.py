@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from inspect import signature
 from pathlib import Path
 
 
@@ -35,3 +36,11 @@ def test_task_semantics_uses_one_planning_reserved_prefix_owner():
     assert "from aigineering.plugins.plan_scaffold import" in source
     assert "PLAN_RESERVED_PREFIXES" in source
     assert "RESERVED_PREFIXES |" not in source
+
+
+def test_planned_child_builder_takes_its_identity_from_one_parent():
+    from aigineering.plugins.task_semantics import _build_plan_contract
+
+    parameters = signature(_build_plan_contract).parameters
+    assert "parent_contract" in parameters
+    assert "parent_id" not in parameters

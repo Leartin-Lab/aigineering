@@ -277,18 +277,16 @@ def system_asset(
 
 def contracts_from_plan_asset(
     asset: Asset,
-    parent_id: str | None,
-    parent_contract: Contract | None = None,
+    parent_id: str,
+    parent_contract: Contract,
     allowed_input_names: set[str] | None = None,
     parent_budget_remaining: int | None = None,
     context_assets: tuple[Asset, ...] = (),
 ) -> tuple[list[Contract], list[dict]]:
-    """Expand a `_plan_result_*` asset into non-system child contracts.
+    """Compile children within the matching parent Contract's scope.
 
-    When *parent_contract* is provided every child is validated against
-    the parent's capability boundary (deny-by-default).  Violations are
-    either rejected or clamped and recorded in the returned rejection
-    entries.
+    Invalid parent arguments fail before parsing the plan. Child scope and
+    allowance findings are recorded in the returned rejection entries.
 
     Parameters
     ----------
@@ -303,6 +301,15 @@ def contracts_from_plan_asset(
     Returns (accepted_contracts, rejection_entries).
     """
 
+    if (
+        not isinstance(parent_contract, Contract)
+        or not isinstance(parent_contract.id, str)
+        or not parent_contract.id.strip()
+        or not isinstance(parent_id, str)
+        or parent_id != parent_contract.id
+    ):
+        raise ValueError("planning requires a parent Contract matching parent_id")
+
     raw_contracts, parse_errors = _raw_contracts_from_plan_asset(asset, parent_contract)
     if parse_errors:
         return [], parse_errors
@@ -310,19 +317,19 @@ def contracts_from_plan_asset(
     accepted: list[Contract] = []
     rejected: list[dict] = []
 
-    parent_tools = (
-        set(parent_contract.tool_scope) if parent_contract is not None else None
-    )
-    parent_labels = (
-        {label for label in parent_contract.labels if not label.startswith("plugin:")}
-        if parent_contract is not None
-        else None
-    )
-    parent_budget = parent_contract.budget if parent_contract is not None else None
+    parent_tools = set(parent_contract.tool_scope)
+    parent_labels = {
+        label for label in parent_contract.labels if not label.startswith("plugin:")
+    }
+    parent_capabilities = set(parent_contract.worker_capabilities)
+    parent_pools = set(parent_contract.worker_pools)
+    explicit_delegation = parent_contract.id.startswith(("task:v5:", "task:v6:"))
+    if explicit_delegation:
+        parent_capabilities.update(parent_contract.delegation_capabilities)
+        parent_pools.update(parent_contract.delegation_pools)
     sibling_promises = _accepted_sibling_output_promises(
         raw_contracts,
         parent_tools=parent_tools,
-        parent_contract=parent_contract,
         allowed_input_names=allowed_input_names,
     )
 
@@ -399,12 +406,7 @@ def contracts_from_plan_asset(
         delegation_capabilities = _string_list(raw.get("delegation_capabilities", []))
         delegation_pools = _string_list(raw.get("delegation_pools", []))
 
-        if (
-            parent_contract is not None
-            and parent_contract.id.startswith(("task:v5:", "task:v6:"))
-            and tool_scope
-            and not capability_needs
-        ):
+        if explicit_delegation and tool_scope and not capability_needs:
             rejected.append(
                 {
                     "child_name": name,
@@ -437,29 +439,6 @@ def contracts_from_plan_asset(
             )
             continue
 
-        if parent_contract is None:
-            # Backward-compatible path: no validation
-            accepted.append(
-                _build_plan_contract(
-                    parent_id=parent_id,
-                    parent_contract=None,
-                    name=name,
-                    description=description,
-                    inputs=inputs,
-                    outputs=outputs,
-                    activation=activation,
-                    budget=budget,
-                    tool_scope=tool_scope,
-                    labels=labels,
-                    capability_needs=capability_needs,
-                    pool_needs=pool_needs,
-                    delegation_capabilities=delegation_capabilities,
-                    delegation_pools=delegation_pools,
-                    context_assets=context_assets,
-                )
-            )
-            continue
-
         blocking, notes = _plan_child_scope_findings(
             name=name,
             inputs=inputs,
@@ -475,7 +454,8 @@ def contracts_from_plan_asset(
             pool_needs=pool_needs,
             delegation_capabilities=delegation_capabilities,
             delegation_pools=delegation_pools,
-            parent_contract=parent_contract,
+            parent_capabilities=parent_capabilities,
+            parent_pools=parent_pools,
         )
         rejected.extend(notes)
         if blocking is not None:
@@ -485,7 +465,7 @@ def contracts_from_plan_asset(
         budget, _cumulative_budget, budget_findings = _contain_plan_budget(
             name=name,
             requested=budget,
-            parent_budget=parent_budget,
+            parent_budget=parent_contract.budget,
             parent_budget_remaining=parent_budget_remaining,
             cumulative_budget=_cumulative_budget,
         )
@@ -495,7 +475,6 @@ def contracts_from_plan_asset(
 
         accepted.append(
             _build_plan_contract(
-                parent_id=parent_id,
                 parent_contract=parent_contract,
                 name=name,
                 description=description,
@@ -512,13 +491,13 @@ def contracts_from_plan_asset(
                 context_assets=context_assets,
             )
         )
-    if parent_contract is not None and allowed_input_names is not None:
+    if allowed_input_names is not None:
         accepted, dependency_rejections = _retain_reachable_plan_contracts(
             accepted,
             allowed_input_names=allowed_input_names,
         )
         rejected.extend(dependency_rejections)
-    if parent_contract is not None and parent_contract.outputs:
+    if parent_contract.outputs:
         promised_outputs = {output for child in accepted for output in child.outputs}
         outstanding = set(parent_contract.outputs) - promised_outputs
         if outstanding:
@@ -591,7 +570,7 @@ def _retain_reachable_plan_contracts(
 
 
 def _raw_contracts_from_plan_asset(
-    asset: Asset, parent_contract: Contract | None
+    asset: Asset, parent_contract: Contract
 ) -> tuple[list[object], list[dict]]:
     """Parse legacy or staged plan output without applying child authority."""
     try:
@@ -666,14 +645,14 @@ def _contain_plan_budget(
     *,
     name: str,
     requested: int,
-    parent_budget: int | None,
+    parent_budget: int,
     parent_budget_remaining: int | None,
     cumulative_budget: int,
 ) -> tuple[int | None, int, list[dict]]:
     """Contain one child allowance without ever exceeding the parent fund."""
     budget = requested
     findings: list[dict] = []
-    if parent_budget is not None and budget > parent_budget:
+    if budget > parent_budget:
         budget = parent_budget
         findings.append(
             {
@@ -745,15 +724,16 @@ def _plan_child_scope_findings(
     activation: str,
     tool_scope: list[str],
     labels: list[str],
-    parent_tools: set[str] | None,
-    parent_labels: set[str] | None,
+    parent_tools: set[str],
+    parent_labels: set[str],
     allowed_input_names: set[str] | None,
     sibling_promises: set[str],
     capability_needs: list[str],
     pool_needs: list[str],
     delegation_capabilities: list[str],
     delegation_pools: list[str],
-    parent_contract: Contract,
+    parent_capabilities: set[str],
+    parent_pools: set[str],
 ) -> tuple[dict | None, list[dict]]:
     """Return one blocking containment finding plus non-blocking notes."""
     child_outputs = set(outputs)
@@ -780,7 +760,7 @@ def _plan_child_scope_findings(
                 },
                 [],
             )
-    if parent_tools is not None and not set(tool_scope).issubset(parent_tools):
+    if not set(tool_scope).issubset(parent_tools):
         return (
             {
                 "child_name": name,
@@ -795,7 +775,7 @@ def _plan_child_scope_findings(
             },
             [],
         )
-    if parent_labels is not None and not set(labels).issubset(parent_labels):
+    if not set(labels).issubset(parent_labels):
         return (
             {
                 "child_name": name,
@@ -811,69 +791,45 @@ def _plan_child_scope_findings(
             },
             [],
         )
-    parent_capability_scope = (
-        set(parent_contract.delegation_capabilities)
-        | set(parent_contract.worker_capabilities)
-        if parent_contract.id.startswith(("task:v5:", "task:v6:"))
-        else set(parent_contract.worker_capabilities)
-    )
-    parent_pool_scope = (
-        set(parent_contract.delegation_pools) | set(parent_contract.worker_pools)
-        if parent_contract.id.startswith(("task:v5:", "task:v6:"))
-        else set(parent_contract.worker_pools)
-    )
-    if not set(capability_needs) <= parent_capability_scope:
-        return (
-            {
-                "child_name": name,
-                "field": "capability_needs",
-                "reason": "child execution requirements exceed parent delegation scope",
-                "action": "rejected",
-                "expected": f"subset of {sorted(parent_capability_scope)}",
-                "actual": str(sorted(capability_needs)),
-                "recoverable": True,
-            },
-            [],
-        )
-    if not set(pool_needs) <= parent_pool_scope:
-        return (
-            {
-                "child_name": name,
-                "field": "pool_needs",
-                "reason": "child worker pools exceed parent delegation scope",
-                "action": "rejected",
-                "expected": f"subset of {sorted(parent_pool_scope)}",
-                "actual": str(sorted(pool_needs)),
-                "recoverable": True,
-            },
-            [],
-        )
-    if not set(delegation_capabilities) <= parent_capability_scope:
-        return (
-            {
-                "child_name": name,
-                "field": "delegation_capabilities",
-                "reason": "child delegation capabilities exceed parent scope",
-                "action": "rejected",
-                "expected": f"subset of {sorted(parent_capability_scope)}",
-                "actual": str(sorted(delegation_capabilities)),
-                "recoverable": True,
-            },
-            [],
-        )
-    if not set(delegation_pools) <= parent_pool_scope:
-        return (
-            {
-                "child_name": name,
-                "field": "delegation_pools",
-                "reason": "child delegation pools exceed parent scope",
-                "action": "rejected",
-                "expected": f"subset of {sorted(parent_pool_scope)}",
-                "actual": str(sorted(delegation_pools)),
-                "recoverable": True,
-            },
-            [],
-        )
+    for field, requested, scope, reason in (
+        (
+            "capability_needs",
+            capability_needs,
+            parent_capabilities,
+            "child execution requirements exceed parent delegation scope",
+        ),
+        (
+            "pool_needs",
+            pool_needs,
+            parent_pools,
+            "child worker pools exceed parent delegation scope",
+        ),
+        (
+            "delegation_capabilities",
+            delegation_capabilities,
+            parent_capabilities,
+            "child delegation capabilities exceed parent scope",
+        ),
+        (
+            "delegation_pools",
+            delegation_pools,
+            parent_pools,
+            "child delegation pools exceed parent scope",
+        ),
+    ):
+        if not set(requested) <= scope:
+            return (
+                {
+                    "child_name": name,
+                    "field": field,
+                    "reason": reason,
+                    "action": "rejected",
+                    "expected": f"subset of {sorted(scope)}",
+                    "actual": str(sorted(requested)),
+                    "recoverable": True,
+                },
+                [],
+            )
     protected_outputs = [
         output
         for output in outputs
@@ -918,8 +874,7 @@ def _plan_child_scope_findings(
 
 def _build_plan_contract(
     *,
-    parent_id: str | None,
-    parent_contract: Contract | None,
+    parent_contract: Contract,
     name: str,
     description: str,
     inputs: list[str],
@@ -934,44 +889,22 @@ def _build_plan_contract(
     delegation_pools: list[str],
     context_assets: tuple[Asset, ...],
 ) -> Contract:
-    worker_capabilities = tuple(capability_needs)
-    worker_pools = tuple(pool_needs)
-    sensitive_policy = (
-        parent_contract.sensitive_input_policy if parent_contract is not None else None
-    )
-    parent_policy = (
-        parent_contract.acceptance_policy if parent_contract is not None else None
-    )
-    parent_shapes = (
-        parent_policy.get("output_shapes", {}) if parent_policy is not None else {}
-    )
-    output_shapes = {
-        output: deep_thaw(parent_shapes[output])
-        for output in outputs
-        if output in parent_shapes
-    }
-    parent_requirements = (
-        parent_policy.get("output_requirements", {})
-        if parent_policy is not None
-        else {}
-    )
-    output_requirements = {
-        output: deep_thaw(parent_requirements[output])
-        for output in outputs
-        if output in parent_requirements
-    }
-    if output_shapes or output_requirements:
-        acceptance_policy: dict[str, object] | None = {"mode": "mechanical"}
-        if output_shapes:
-            acceptance_policy["output_shapes"] = output_shapes
-        if output_requirements:
-            acceptance_policy["output_requirements"] = output_requirements
-    else:
-        acceptance_policy = None
+    sensitive_policy = parent_contract.sensitive_input_policy
+    parent_policy = parent_contract.acceptance_policy or {}
+    acceptance_policy = {}
+    for field in ("output_shapes", "output_requirements"):
+        conditions = parent_policy.get(field, {})
+        inherited = {
+            output: deep_thaw(conditions[output])
+            for output in outputs
+            if output in conditions
+        }
+        if inherited:
+            acceptance_policy[field] = inherited
     context_asset_ids = (
         tuple(sorted(asset.id for asset in context_assets if asset.name in labels))
         if context_assets
-        else (parent_contract.context_asset_ids if parent_contract is not None else ())
+        else parent_contract.context_asset_ids
     )
     return contract_from_fields(
         name=name,
@@ -982,16 +915,18 @@ def _build_plan_contract(
         budget=budget,
         tool_scope=tool_scope,
         labels=labels,
-        worker_capabilities=worker_capabilities,
-        worker_pools=worker_pools,
+        worker_capabilities=tuple(capability_needs),
+        worker_pools=tuple(pool_needs),
         delegation_capabilities=delegation_capabilities,
         delegation_pools=delegation_pools,
         origin="plan",
-        parent_id=parent_id,
+        parent_id=parent_contract.id,
         sensitive_input_policy=(
             dict(sensitive_policy) if sensitive_policy is not None else None
         ),
-        acceptance_policy=acceptance_policy,
+        acceptance_policy={"mode": "mechanical", **acceptance_policy}
+        if acceptance_policy
+        else None,
         context_asset_ids=context_asset_ids,
     )
 
@@ -999,8 +934,7 @@ def _build_plan_contract(
 def _accepted_sibling_output_promises(
     raw_contracts: list[object],
     *,
-    parent_tools: set[str] | None,
-    parent_contract: Contract | None,
+    parent_tools: set[str],
     allowed_input_names: set[str] | None,
 ) -> set[str]:
     """Return outputs from siblings reachable from parent disclosure.
@@ -1011,9 +945,6 @@ def _accepted_sibling_output_promises(
     rounds. This keeps batch ordering irrelevant without letting rejected
     producers launder hidden input names.
     """
-
-    if parent_contract is None:
-        return set()
 
     promises: set[str] = set()
     candidates = [
@@ -1045,7 +976,7 @@ def _accepted_sibling_output_promises(
 def _can_contribute_sibling_promises(
     raw: object,
     *,
-    parent_tools: set[str] | None,
+    parent_tools: set[str],
 ) -> bool:
     if not isinstance(raw, dict):
         return False
@@ -1063,7 +994,7 @@ def _can_contribute_sibling_promises(
     tool_scope = _string_list(raw.get("tool_scope", []))
     outputs = _string_list(raw.get("outputs", []))
 
-    if parent_tools is not None and not set(tool_scope).issubset(parent_tools):
+    if not set(tool_scope).issubset(parent_tools):
         return False
     return not any(
         output.startswith(prefix)

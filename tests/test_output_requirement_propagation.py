@@ -69,7 +69,6 @@ def test_planned_child_preserves_exact_requirements_for_declared_slot():
         },
     )
     child = _build_plan_contract(
-        parent_id=source.id,
         parent_contract=source,
         name="final-writer",
         description="Write the final output.",
