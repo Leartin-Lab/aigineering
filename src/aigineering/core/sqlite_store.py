@@ -52,6 +52,7 @@ from aigineering.core.asset_versions import (
     replacement_claim_payload,
 )
 from aigineering.core.store import _projection_index_digest
+from aigineering.core.sqlite_schema import FIRST_INPUT
 from aigineering.core.sqlite_migrations import (
     CURRENT_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION,
     current_schema_version,
@@ -93,6 +94,33 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 _ASSET_ID_QUERY_CHUNK_SIZE = 900
 _PROJECTION_ID_QUERY_RELATION_COUNT = 5
+
+# Use a necessary input as an indexed anchor. All other required names must
+# exist too. Activation, qualification, routing and funding stay with their
+# respective owners. A historical failed attempt is not a terminal veto.
+# Unary + strips TEXT affinity so SQLite can seek the JSON expression indexes
+# without converting either key. The names index supplies distinct anchors.
+_CLAIM_CANDIDATES = rf"""
+    WITH possible AS (
+        SELECT rowid AS position FROM contracts WHERE {FIRST_INPUT} IS NULL
+        UNION ALL
+        SELECT c.rowid FROM (SELECT DISTINCT name FROM assets) a
+        CROSS JOIN contracts c WHERE {FIRST_INPUT} = +a.name
+    )
+    SELECT c.* FROM possible p CROSS JOIN contracts c ON c.rowid = p.position
+    WHERE (instr(c.inputs, '\u0000') OR NOT EXISTS (
+        SELECT 1 FROM json_each(c.inputs) i
+        WHERE NOT EXISTS (SELECT 1 FROM assets a WHERE a.name = i.value)
+    ))
+    AND NOT EXISTS (
+        SELECT 1 FROM runtime_records r
+        WHERE json_extract(r.payload_json, '$.contract_id') = +c.id
+          AND r.record_type = 'lifecycle.terminal'
+          AND NOT instr(r.payload_json, '\u0000')
+          AND json_extract(r.payload_json, '$.terminal') IN ('complete', 'cancelled', 'unreachable')
+    )
+    ORDER BY c.rowid
+"""
 
 
 class WorkerBindingConflict(ValueError):
@@ -1992,6 +2020,17 @@ class SQLiteStore:
         cur = self._conn.execute("SELECT * FROM contracts WHERE id = ?", (contract_id,))
         row = cur.fetchone()
         return self._row_to_contract(row) if row else None
+
+    @_connection_scope
+    def get_claim_candidates(self) -> list[Contract]:
+        """Return a complete, ordered superset of available work in one read."""
+        if not self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_contracts_first_input'"
+        ).fetchone():
+            return self.get_all_contracts()
+        return [
+            self._row_to_contract(row) for row in self._conn.execute(_CLAIM_CANDIDATES)
+        ]
 
     @_connection_scope
     def get_all_contracts(self) -> list[Contract]:

@@ -260,7 +260,13 @@ CREATE TABLE IF NOT EXISTS asset_definition_content_assertions (
 )
 """
 
+# SQLite JSON extraction can truncate embedded NULs. Keep those contracts
+# in the unfiltered bucket for exact evaluation by the normal projection.
+FIRST_INPUT = r"""CASE WHEN instr(inputs, '\u0000') = 0 AND json_valid(inputs)
+                      THEN json_extract(inputs, '$[0]') END"""
+
 DDL_INDEXES = [
+    f"CREATE INDEX IF NOT EXISTS idx_contracts_first_input ON contracts({FIRST_INPUT})",
     "CREATE INDEX IF NOT EXISTS idx_assets_definition_hash ON assets(definition_hash)",
     "CREATE INDEX IF NOT EXISTS idx_assets_content_hash ON assets(content_hash)",
     "CREATE INDEX IF NOT EXISTS idx_assets_lineage_id ON assets(lineage_id)",
