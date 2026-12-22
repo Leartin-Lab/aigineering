@@ -20,6 +20,10 @@ env/
 .coverage
 htmlcov/
 
+# Tooling
+.ruff_cache/
+.mypy_cache/
+
 # IDE
 .vscode/
 .idea/
@@ -29,10 +33,9 @@ htmlcov/
 
 # Project
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
-.internal-docs/
+*.sqlite-wal
+*.sqlite-shm
 .aig/
-.omo/
-AGENTS.md
-.task-evidence/
-.worktrees/
