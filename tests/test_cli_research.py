@@ -1214,6 +1214,8 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
         assert status["rejection_count"] == 0
         assert selected_output_assets(root, store) == {"measurement_report": report}
         _assert_allowance_conservation(store, contracts_by_id.values(), rows, root)
+        trace_record_count = len(by_type["trace.recorded"])
+        assert trace_record_count > 0
         phases.append("independent_acceptance")
 
         # Sealed control value sharing the output name must never be selected
@@ -1348,13 +1350,26 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
     ]
     assert accepted_candidates[sealed.id]["status"] != "satisfied"
     assert sealed_marker not in acceptance_result.output
+    sessions_dir = workspace / ".aig" / "sessions"
+    traces_dir = workspace / ".aig" / "traces"
+    assert not sessions_dir.exists()
+    assert not traces_dir.exists()
+    replay_sha_before = sha256_file(store_path)
     replay_result = runner.invoke(
         cli, ["-C", str(workspace), "replay", "--all", "--json"]
     )
     assert replay_result.exit_code == 0, replay_result.output
     replay_payload = json.loads(replay_result.output)
-    assert isinstance(replay_payload, list)
-    assert all(item.get("consistent") is True for item in replay_payload)
+    # Unmet capability recorded explicitly: a configured run records
+    # trace.recorded facts in SQLite but never writes SessionStore manifests or
+    # JsonLTraceStore JSONL exports (cli/run.py's configured branch returns
+    # before the quick-goal session block), while replay_all only scans
+    # .aig/sessions (core/replay.py). Assert this exact behavior until a
+    # production slice adds a replayable configured-run session export.
+    assert replay_payload == []
+    assert not sessions_dir.exists()
+    assert not traces_dir.exists()
+    assert sha256_file(store_path) == replay_sha_before
     assert sealed_marker not in replay_result.output
     asset_show = runner.invoke(
         cli,
@@ -1490,6 +1505,11 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
             "sealed_asset_id": sealed.id,
             "expected_revision": expected_revision,
             "expected_digest": expected_digest,
+            "trace_record_count": trace_record_count,
+            "replay_configured_run": (
+                "unmet: aig run --config writes no .aig/sessions manifest or "
+                "trace JSONL export; aig replay --all returns [] (exit 0)"
+            ),
             "export_transient_sidecars": transient_after_export,
             "audit_transient_sidecars": extras,
             "phases": list(phases) + ["read_only_audit_reopen_replay_rebuild"],
