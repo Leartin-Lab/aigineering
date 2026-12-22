@@ -25,7 +25,7 @@ from aigineering.core.sqlite_migrations import (
     SQLiteMigrator,
     current_schema_version,
 )
-from aigineering.core.sqlite_store import SQLiteStore
+from aigineering.core.sqlite_store import SQLiteStore, open_store_for_offline_upgrade
 from aigineering.local_identity import ensure_local_domain, load_actor_signer
 from aigineering.protocol.effect_builders import (
     asset_proposal_effect,
@@ -270,7 +270,7 @@ def test_concurrent_old_schema_opens_migrate_once(tmp_path, monkeypatch):
         return run_migrations(migrator, version)
 
     def open_store():
-        with SQLiteStore(database) as store:
+        with open_store_for_offline_upgrade(database) as store:
             return store.schema_version, tuple(
                 record.id for _, record in store.scan_runtime_records()
             )

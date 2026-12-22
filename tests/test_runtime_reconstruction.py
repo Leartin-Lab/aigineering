@@ -12,7 +12,7 @@ from aigineering.runtime import claim_next_package, execute_claimed_package
 from aigineering.core.asset_versions import create_replacement_claim
 from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.runtime_projection import RuntimeProjection
-from aigineering.core.sqlite_store import SQLiteStore
+from aigineering.core.sqlite_store import SQLiteStore, open_store_for_offline_upgrade
 from aigineering.core.worker_routing import WorkerRegistration
 from aigineering.protocol.types import Asset, Contract
 
@@ -129,7 +129,7 @@ def test_v5_materializations_backfill_into_reconstructable_runtime_facts(tmp_pat
     conn.commit()
     conn.close()
 
-    migrated = SQLiteStore(path)
+    migrated = open_store_for_offline_upgrade(path)
     record_types = {record.record_type for _, record in migrated.scan_runtime_records()}
     assert {
         "asset.committed",

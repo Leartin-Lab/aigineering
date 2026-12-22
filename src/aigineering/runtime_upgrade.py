@@ -10,9 +10,10 @@ from pathlib import Path
 
 from aigineering.core.sqlite_migrations import (
     CURRENT_SCHEMA_VERSION,
-    current_schema_version,
+    _ensure_offline_upgrade_schema_version,
+    read_schema_version_readonly,
 )
-from aigineering.core.sqlite_store import SQLiteStore
+from aigineering.core.sqlite_store import open_store_for_offline_upgrade
 
 
 def _readonly_connection(path: Path) -> sqlite3.Connection:
@@ -20,16 +21,7 @@ def _readonly_connection(path: Path) -> sqlite3.Connection:
 
 
 def _read_schema_version(path: Path) -> int:
-    connection = _readonly_connection(path)
-    try:
-        try:
-            return current_schema_version(connection)
-        except sqlite3.Error as exc:
-            raise ValueError(
-                "SQLite file has no readable Aigineering schema version"
-            ) from exc
-    finally:
-        connection.close()
+    return read_schema_version_readonly(path)
 
 
 def _read_runtime_revision(path: Path) -> int:
@@ -108,14 +100,7 @@ def upgrade_local_store(
     if not stat.S_ISREG(mode):
         raise ValueError(f"SQLite Store path is not a regular file: {path}")
 
-    from_version = _read_schema_version(path)
-    if from_version < 1:
-        raise ValueError("SQLite file does not contain a supported initialized Store")
-    if from_version > CURRENT_SCHEMA_VERSION:
-        raise ValueError(
-            f"SQLite schema version {from_version} is newer than supported version "
-            f"{CURRENT_SCHEMA_VERSION}; refusing to upgrade"
-        )
+    from_version = _ensure_offline_upgrade_schema_version(_read_schema_version(path))
     if from_version == CURRENT_SCHEMA_VERSION:
         return {
             "from_version": from_version,
@@ -128,7 +113,7 @@ def upgrade_local_store(
         Path(backup_dir) if backup_dir is not None else path.parent / "backups"
     )
     backup_path = _create_backup(path, selected_backup_dir, from_version)
-    store = SQLiteStore(path)
+    store = open_store_for_offline_upgrade(path)
     try:
         to_version = store.schema_version
         if to_version != CURRENT_SCHEMA_VERSION:

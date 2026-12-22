@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from pathlib import Path
 
 from aigineering.core.activation import activation_names
 from aigineering.core.asset_versions import replacement_claim_payload
@@ -32,7 +33,110 @@ from aigineering.protocol.wire import (
     trace_entry_to_dict,
 )
 
+MIN_SUPPORTED_SCHEMA_VERSION = 24
 CURRENT_SCHEMA_VERSION = 24
+
+
+class UnsupportedSchemaVersionError(ValueError, RuntimeError):
+    """The database schema version cannot be opened by the default reader."""
+
+
+def _is_integer_version(version: object) -> bool:
+    return isinstance(version, int) and not isinstance(version, bool)
+
+
+def is_supported_schema_version(version: int) -> bool:
+    """Default open range: MIN_SUPPORTED_SCHEMA_VERSION <= version <= CURRENT."""
+    return _is_integer_version(version) and (
+        MIN_SUPPORTED_SCHEMA_VERSION <= version <= CURRENT_SCHEMA_VERSION
+    )
+
+
+def _future_schema_version_error(version: int) -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        f"SQLite schema version {version} is newer than supported "
+        f"version {CURRENT_SCHEMA_VERSION}. Refusing to open — this build "
+        "cannot read a newer database. Back up the Store and use a newer "
+        "runtime or the explicit offline upgrade entry after installing it."
+    )
+
+
+def _old_schema_version_error(version: int) -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        f"SQLite schema version {version} is older than the supported minimum "
+        f"version {MIN_SUPPORTED_SCHEMA_VERSION}. Refusing to open — back up "
+        "the Store and use the explicit offline upgrade entry "
+        "(open_store_for_offline_upgrade) to migrate it first."
+    )
+
+
+def _missing_schema_version_error() -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        "SQLite database has a missing or non-integer schema version. "
+        "Refusing to open — back up the Store, verify the database, and use "
+        "the explicit offline upgrade entry only for a supported initialized "
+        "Store."
+    )
+
+
+def _uninitialized_schema_version_error() -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        "SQLite file does not contain a supported initialized Store. "
+        "Refusing to open — back up the Store and verify the schema version "
+        "before using the explicit offline upgrade entry."
+    )
+
+
+def _unsupported_schema_version_error(version: int) -> UnsupportedSchemaVersionError:
+    if _is_integer_version(version) and version > CURRENT_SCHEMA_VERSION:
+        return _future_schema_version_error(version)
+    if _is_integer_version(version):
+        return _old_schema_version_error(version)
+    return _missing_schema_version_error()
+
+
+def _ensure_supported_schema_version(version: int) -> int:
+    if not is_supported_schema_version(version):
+        raise _unsupported_schema_version_error(version)
+    return version
+
+
+def _ensure_offline_upgrade_schema_version(version: int) -> int:
+    if not _is_integer_version(version):
+        raise _missing_schema_version_error()
+    if version > CURRENT_SCHEMA_VERSION:
+        raise _future_schema_version_error(version)
+    if version < 1:
+        raise _uninitialized_schema_version_error()
+    return version
+
+
+def _strict_schema_version(connection: sqlite3.Connection) -> int:
+    try:
+        rows = connection.execute("SELECT version FROM schema_version").fetchall()
+    except sqlite3.Error as exc:
+        raise _missing_schema_version_error() from exc
+    if not rows:
+        raise _missing_schema_version_error()
+    versions = [row[0] for row in rows]
+    if any(not _is_integer_version(version) for version in versions):
+        raise _missing_schema_version_error()
+    return max(versions)
+
+
+def read_schema_version_readonly(db_path: str | Path) -> int:
+    """Read the stored version without creating WAL/SHM or modifying the file."""
+    path = Path(db_path)
+    immutable = "" if Path(f"{path}-wal").exists() else "&immutable=1"
+    uri = f"{path.resolve().as_uri()}?mode=ro{immutable}"
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error as exc:
+        raise _missing_schema_version_error() from exc
+    try:
+        return _strict_schema_version(connection)
+    finally:
+        connection.close()
 
 
 class SQLiteMigrator:
@@ -499,12 +603,10 @@ class SQLiteMigrator:
 
 def _supported_schema_version(migrator: SQLiteMigrator) -> int:
     current = migrator.current_schema_version()
+    if not _is_integer_version(current):
+        raise _missing_schema_version_error()
     if current > CURRENT_SCHEMA_VERSION:
-        raise RuntimeError(
-            f"SQLite schema version {current} is newer than supported "
-            f"version {CURRENT_SCHEMA_VERSION}. Refusing to open — "
-            "this build cannot read a newer database."
-        )
+        raise _future_schema_version_error(current)
     return current
 
 

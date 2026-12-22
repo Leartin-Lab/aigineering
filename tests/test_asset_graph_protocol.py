@@ -6,7 +6,11 @@ import sqlite3
 import pytest
 from conftest import candidate_runtime
 
-from aigineering.core.sqlite_store import CURRENT_SCHEMA_VERSION, SQLiteStore
+from aigineering.core.sqlite_store import (
+    CURRENT_SCHEMA_VERSION,
+    SQLiteStore,
+    open_store_for_offline_upgrade,
+)
 from aigineering.core.trace import MemoryTraceStore
 from aigineering.core.verification import batch_verify_definition
 from aigineering.core.query_projection import StoreQueryProjection
@@ -729,7 +733,7 @@ def test_v13_legacy_assets_migrate_without_changing_asset_identity(tmp_path) -> 
         )
     connection.close()
 
-    reopened = SQLiteStore(str(db_path))
+    reopened = open_store_for_offline_upgrade(str(db_path))
     try:
         assert reopened.schema_version == CURRENT_SCHEMA_VERSION
         assert reopened.get_asset(legacy.id) == legacy

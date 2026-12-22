@@ -57,8 +57,16 @@ from aigineering.core.store import _projection_index_digest
 from aigineering.core.sqlite_schema import FIRST_INPUT
 from aigineering.core.sqlite_migrations import (
     CURRENT_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION,
+    MIN_SUPPORTED_SCHEMA_VERSION as MIN_SUPPORTED_SCHEMA_VERSION,
+    UnsupportedSchemaVersionError as UnsupportedSchemaVersionError,
+    _ensure_offline_upgrade_schema_version,
+    _ensure_supported_schema_version,
+    _strict_schema_version,
+    _unsupported_schema_version_error,
     current_schema_version,
     initialize_sqlite_schema,
+    is_supported_schema_version as is_supported_schema_version,
+    read_schema_version_readonly,
 )
 from aigineering.core.sqlite_materialization import (
     asset_from_row,
@@ -203,6 +211,21 @@ def _connection_scope(method):
     return call
 
 
+def _precheck_existing_database(path: Path, *, offline_upgrade: bool) -> None:
+    """Validate an existing database before mkdir, connect, WAL or migration."""
+    if not path.is_file():
+        raise UnsupportedSchemaVersionError(
+            f"SQLite Store path is not a regular file: {path}. Refusing to open — "
+            "back up the Store and verify the path before using the explicit "
+            "offline upgrade entry."
+        )
+    version = read_schema_version_readonly(path)
+    if offline_upgrade:
+        _ensure_offline_upgrade_schema_version(version)
+    else:
+        _ensure_supported_schema_version(version)
+
+
 class SQLiteStore:
     """SQLite-backed store implementing StoreProtocol.
 
@@ -217,6 +240,7 @@ class SQLiteStore:
         *,
         allowance_checkpoint_mode: str = "checkpoint",
         read_only: bool = False,
+        _allow_offline_upgrade: bool = False,
     ) -> None:
         if allowance_checkpoint_mode not in {"checkpoint", "reference"}:
             raise ValueError("unknown allowance checkpoint mode")
@@ -229,13 +253,21 @@ class SQLiteStore:
             source_path = Path(db_path).resolve()
             if not source_path.is_file():
                 raise FileNotFoundError("SQLite source database does not exist")
+            _precheck_existing_database(source_path, offline_upgrade=False)
             connect_path = f"{source_path.as_uri()}?mode=ro"
         else:
             connect_path = db_path
-        if not read_only and db_path != ":memory:":
-            parent = Path(db_path).parent
-            if str(parent) and not parent.exists():
-                parent.mkdir(parents=True, exist_ok=True)
+            if db_path != ":memory:":
+                existing_path = Path(db_path)
+                if existing_path.exists():
+                    _precheck_existing_database(
+                        existing_path,
+                        offline_upgrade=_allow_offline_upgrade,
+                    )
+                else:
+                    parent = existing_path.parent
+                    if str(parent) and not parent.exists():
+                        parent.mkdir(parents=True, exist_ok=True)
 
         self._conn = sqlite3.connect(
             connect_path,
@@ -293,21 +325,29 @@ class SQLiteStore:
 
     def _validate_read_schema(self) -> None:
         try:
-            version = current_schema_version(self._conn)
+            version = _strict_schema_version(self._conn)
             tables = {
                 str(row[0])
                 for row in self._conn.execute(
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
                 )
             }
+        except UnsupportedSchemaVersionError:
+            raise
         except sqlite3.Error as exc:
-            raise ValueError(
-                "SQLite source database schema is incompatible for read-only snapshot"
+            raise UnsupportedSchemaVersionError(
+                "SQLite source database schema is incompatible for read-only "
+                "snapshot. Back up the Store and verify the schema version "
+                "before retrying."
             ) from exc
+        if not is_supported_schema_version(version):
+            raise _unsupported_schema_version_error(version)
         required_tables = {"assets", "contracts", "trace_events", "runtime_records"}
-        if version != CURRENT_SCHEMA_VERSION or not required_tables <= tables:
-            raise ValueError(
-                "SQLite source database schema is incompatible for read-only snapshot"
+        if not required_tables <= tables:
+            raise UnsupportedSchemaVersionError(
+                "SQLite source database schema is incompatible for read-only "
+                "snapshot. Back up the Store and verify the schema version "
+                "before retrying."
             )
 
     # ── Immutable runtime-record envelope ────────────────────────────────
@@ -4168,3 +4208,22 @@ class SQLiteStore:
 
     def __exit__(self, *args: object) -> None:
         self.close()
+
+
+def open_store_for_offline_upgrade(db_path: str | Path) -> SQLiteStore:
+    """Explicit offline migration entry for an existing local Store.
+
+    Only ``runtime_upgrade.upgrade_local_store`` (after its verified read-only
+    backup) and schema/upgrade tests may call this entry. Default
+    ``SQLiteStore(path)`` remains fail-closed for schemas below the reader floor.
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        raise UnsupportedSchemaVersionError(
+            f"SQLite Store does not exist as a regular file: {path}. Refusing "
+            "to upgrade — back up the Store and verify the path before using "
+            "the explicit offline upgrade entry."
+        )
+    version = read_schema_version_readonly(path)
+    _ensure_offline_upgrade_schema_version(version)
+    return SQLiteStore(str(path), _allow_offline_upgrade=True)
