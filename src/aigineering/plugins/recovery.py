@@ -50,7 +50,6 @@ def schedule_projection_recovery(
     rejections: list[dict],
     source_record_ids: tuple[str, ...],
     source_binding: dict | None = None,
-    ancestor_source_bindings: dict[str, dict] | None = None,
     recovery_snapshot=None,
     include_disposition: bool = False,
 ) -> Contract | RecoveryDisposition | None:
@@ -89,7 +88,6 @@ def schedule_projection_recovery(
             snapshot,
             failed_contract=failed_contract,
             source_binding=source_binding,
-            ancestor_source_bindings=ancestor_source_bindings,
             candidate_raw=candidate_raw,
             rejections=rejections,
         )
@@ -219,7 +217,6 @@ def prepare_method_recovery_intent(
     source_binding: dict,
     candidate_raw: str = "",
     rejections: list[dict] | None = None,
-    ancestor_source_bindings: dict[str, dict] | None = None,
 ) -> MethodRecoveryIntent | RecoveryDisposition | None:
     """Compile one funded repair from admitted method and actual failure facts."""
     if (
