@@ -1002,3 +1002,101 @@ def test_retry_batch_validates_targets_from_one_frozen_snapshot(tmp_path, monkey
     assert [contract_id for contract_id, _ in observed] == [root.id]
     assert observed[0][1] == root
     assert calls == []
+
+
+def test_retry_batch_rejects_target_deleted_after_frozen_snapshot(
+    tmp_path, monkeypatch
+):
+    from aigineering.local_identity import ensure_local_domain
+    from aigineering.plugins.task_semantics import retry_contract
+    from aigineering.protocol.identity import contract_from_fields
+    from aigineering.task_publication import publish_task_contract
+
+    database = tmp_path / "funded-retry.db"
+    monkeypatch.setenv(
+        "AIG_ACTOR_KEY_FILE", str(tmp_path / "identity" / "root.ed25519")
+    )
+    store = SQLiteStore(database)
+    ensure_local_domain(store)
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
+    monkeypatch.setattr(
+        "aigineering.local_publication.sync_runtime", lambda *_a, **_kw: None
+    )
+    parent = publish_task_contract(
+        store,
+        build_control_plane_contract(
+            name="batch retry funder",
+            description="Funds two retry targets.",
+            outputs=("result",),
+            budget=20,
+        ),
+    )
+    first, second = (
+        publish_task_contract(
+            store,
+            contract_from_fields(
+                name=f"{name} retry target",
+                description=f"Funded batch target {name}.",
+                inputs=(),
+                outputs=(f"{name}-result",),
+                activation="",
+                budget=3,
+                tool_scope=(),
+                labels=(),
+                origin="human",
+                parent_id=parent.id,
+                minting_authority=(),
+            ),
+        )
+        for name in ("first", "second")
+    )
+    store.close()
+    monkeypatch.setattr(board, "require_collaboration", lambda: None)
+
+    def open_store():
+        return SQLiteStore(database)
+
+    monkeypatch.setattr(board, "_persistent_snapshot", open_store)
+    monkeypatch.setattr(board, "query_projection", lambda live: live)
+    monkeypatch.setattr(board, "collaboration_service", lambda _store: _Collaboration())
+
+    opened = []
+
+    def deleting_store():
+        live = open_store()
+        opened.append(live)
+        if len(opened) == 2:
+            live._conn.execute("DELETE FROM contracts WHERE id = ?", (second.id,))
+            live._conn.commit()
+        return live
+
+    monkeypatch.setattr(board, "persistent_store", deleting_store)
+    result = _invoke(["retry", first.id, second.id, "--json"])
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    data = payload["data"]
+    assert data["batch_correlation_id"].startswith("task-bulk-v1:retry-correlation:")
+    rows = data["results"]
+    assert [(row["contract_id"], row["outcome"]) for row in rows] == [
+        (first.id, "accepted"),
+        (second.id, "not_found"),
+    ]
+    assert data["success_count"] == 1
+    assert data["failed_count"] == 1
+    assert rows[0]["data"]["original_contract_id"] == first.id
+    assert rows[1]["error"]["code"] == "not_found"
+
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        retry_ids = {
+            contract.id
+            for contract in reopened.get_all_contracts()
+            if contract.origin == "retry"
+        }
+        assert retry_ids == {retry_contract(first).id}
+        declared = reopened.scan_runtime_records(record_type="contract.declared")
+        assert not any(
+            record.payload.get("contract", {}).get("id") == retry_contract(second).id
+            for _, record in declared
+        )
