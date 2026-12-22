@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -69,6 +71,37 @@ def _set_version(path: Path, version: int) -> None:
     _execute(path, (("UPDATE schema_version SET version = ?", (version,)),))
 
 
+def _private_temp_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    private = tmp_path / "private-tmp"
+    private.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
+    return private
+
+
+def _wal_copy_fixture(tmp_path: Path, name: str, version: int | None = None) -> Path:
+    source_dir = tmp_path / f"source-{name}"
+    source_dir.mkdir()
+    source = source_dir / "store.db"
+    with SQLiteStore(str(source)) as store:
+        store.add_contract(Contract(id="kept-contract", name="kept"))
+    copy_dir = tmp_path / f"wal-{name}"
+    copy_dir.mkdir()
+    copy = copy_dir / "copy.db"
+    with SQLiteStore(str(source)) as writer:
+        writer.add_contract(Contract(id="wal-contract", name="wal-contract"))
+        if version is not None:
+            with writer._conn:
+                writer._conn.execute(
+                    "UPDATE schema_version SET version = ?", (version,)
+                )
+        wal = Path(f"{source}-wal")
+        assert wal.is_file() and wal.stat().st_size > 0
+        shutil.copyfile(source, copy)
+        shutil.copyfile(wal, Path(f"{copy}-wal"))
+    assert not Path(f"{copy}-shm").exists()
+    return copy
+
+
 def _raw_future_database(path: Path, version: int) -> None:
     connection = sqlite3.connect(path)
     try:
@@ -103,8 +136,9 @@ def _assert_rejected_without_modification(
         assert message in str(error)
     assert _sha256(path) == before_sha
     assert _entries(path) == before_entries
-    assert not Path(f"{path}-wal").exists()
-    assert not Path(f"{path}-shm").exists()
+    for suffix in ("-wal", "-shm"):
+        sidecar_name = f"{path.name}{suffix}"
+        assert Path(f"{path}{suffix}").exists() == (sidecar_name in before_entries)
     assert _database_snapshot(path) == (before_tables, before_version)
 
 
@@ -238,10 +272,12 @@ def test_native_schema_24_opens_and_read_only_check_leaves_file_unchanged(
         assert store.get_contract("kept-contract").name == "kept"
     assert _sha256(path) == before_sha
 
+    before_entries = _entries(path)
     with SQLiteStore(str(path), read_only=True) as reader:
         reader._validate_read_schema()
         assert reader.get_contract("kept-contract").name == "kept"
     assert _sha256(path) == before_sha
+    assert _entries(path) == before_entries
 
 
 @pytest.mark.parametrize(
@@ -429,3 +465,84 @@ def test_upgrade_local_store_rejects_future_without_touching_file(
     assert _sha256(path) == before_sha
     assert _entries(path) == before_entries
     assert not (path.parent / "backups").exists()
+
+
+@pytest.mark.parametrize("read_only", [False, True], ids=["writable", "read-only"])
+@pytest.mark.parametrize("version", [23, 25])
+def test_pending_wal_without_shm_rejected_without_sidecars(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: int,
+    read_only: bool,
+) -> None:
+    from aigineering.core.sqlite_migrations import read_schema_version_readonly
+
+    private = _private_temp_directory(tmp_path, monkeypatch)
+    path = _wal_copy_fixture(tmp_path, f"v{version}-{read_only}", version)
+    assert read_schema_version_readonly(path) == version
+    assert list(private.iterdir()) == []
+    message = "newer than supported" if version > CURRENT_SCHEMA_VERSION else ""
+    _assert_rejected_without_modification(path, read_only=read_only, message=message)
+    assert list(private.iterdir()) == []
+
+
+def test_clean_store_precheck_and_readonly_open_use_immutable_without_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aigineering.core.sqlite_migrations import read_schema_version_readonly
+
+    path = tmp_path / "clean.db"
+    _native_store(path)
+    before_entries = _entries(path)
+    calls: list[object] = []
+    original = sqlite3.connect
+
+    def record(*args, **kwargs):
+        calls.append(args[0] if args else kwargs.get("database"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", record)
+    assert read_schema_version_readonly(path) == 24
+    readonly_uris = [
+        str(uri) for uri in calls if isinstance(uri, str) and "mode=ro" in uri
+    ]
+    assert readonly_uris
+    assert all("immutable=1" in uri for uri in readonly_uris)
+    assert _entries(path) == before_entries
+
+    calls.clear()
+    with SQLiteStore(str(path), read_only=True) as store:
+        assert store.get_contract("kept-contract").name == "kept"
+    readonly_uris = [
+        str(uri) for uri in calls if isinstance(uri, str) and "mode=ro" in uri
+    ]
+    assert readonly_uris
+    assert all("immutable=1" in uri for uri in readonly_uris)
+    assert _entries(path) == before_entries
+
+
+def test_read_only_audit_with_pending_wal_leaves_source_directory_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = _private_temp_directory(tmp_path, monkeypatch)
+    path = _wal_copy_fixture(tmp_path, "audit")
+    before_sha = _sha256(path)
+    before_entries = _entries(path)
+
+    with SQLiteStore(str(path), read_only=True) as reader:
+        reader._validate_read_schema()
+        assert reader.get_contract("wal-contract").name == "wal-contract"
+    assert _sha256(path) == before_sha
+    assert _entries(path) == before_entries
+    assert not Path(f"{path}-shm").exists()
+    assert list(private.iterdir()) == []
+
+    snapshot = SQLiteStore.snapshot_from_path(path)
+    try:
+        assert snapshot.get_contract("wal-contract").name == "wal-contract"
+    finally:
+        snapshot.close()
+    assert _sha256(path) == before_sha
+    assert _entries(path) == before_entries
+    assert not Path(f"{path}-shm").exists()
+    assert list(private.iterdir()) == []

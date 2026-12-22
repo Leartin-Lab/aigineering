@@ -12,7 +12,9 @@ import json
 import logging
 import marshal
 import re
+import shutil
 import sqlite3
+import tempfile
 from contextlib import contextmanager, nullcontext
 from functools import wraps
 from threading import RLock, get_ident
@@ -59,14 +61,17 @@ from aigineering.core.sqlite_migrations import (
     CURRENT_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION,
     MIN_SUPPORTED_SCHEMA_VERSION as MIN_SUPPORTED_SCHEMA_VERSION,
     UnsupportedSchemaVersionError as UnsupportedSchemaVersionError,
+    _copy_database_for_readonly,
     _ensure_offline_upgrade_schema_version,
     _ensure_supported_schema_version,
+    _has_pending_wal,
     _strict_schema_version,
     _unsupported_schema_version_error,
     current_schema_version,
     initialize_sqlite_schema,
     is_supported_schema_version as is_supported_schema_version,
     read_schema_version_readonly,
+    safe_readonly_connection,
 )
 from aigineering.core.sqlite_materialization import (
     asset_from_row,
@@ -211,6 +216,32 @@ def _connection_scope(method):
     return call
 
 
+def _readonly_connect_target(source_path: Path) -> tuple[str, str | None]:
+    """Return a read-only connect URI that never writes into source_path's dir.
+
+    A clean Store opens with ``immutable=1``. Pending WAL with existing
+    sidecars keeps ``mode=ro`` so live writer updates remain visible without
+    creating files. Pending WAL without ``-shm`` uses a private temporary copy
+    because ``mode=ro`` would create ``-shm`` next to the source.
+    """
+    if not _has_pending_wal(source_path):
+        # An open writer keeps both sidecars (possibly with an empty WAL), so
+        # use mode=ro there to keep live updates visible; a clean closed Store
+        # opens immutable=1 and creates nothing.
+        if Path(f"{source_path}-shm").exists() and Path(f"{source_path}-wal").exists():
+            return f"{source_path.as_uri()}?mode=ro", None
+        return f"{source_path.as_uri()}?mode=ro&immutable=1", None
+    if Path(f"{source_path}-shm").exists():
+        return f"{source_path.as_uri()}?mode=ro", None
+    temp_dir = tempfile.mkdtemp(prefix="aigineering-readonly-")
+    try:
+        copy = _copy_database_for_readonly(source_path, Path(temp_dir))
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    return f"{copy.resolve().as_uri()}?mode=ro", temp_dir
+
+
 def _precheck_existing_database(path: Path, *, offline_upgrade: bool) -> None:
     """Validate an existing database before mkdir, connect, WAL or migration."""
     if not path.is_file():
@@ -248,13 +279,18 @@ class SQLiteStore:
         self._db_path = db_path
         self._read_only = read_only
         self._read_snapshot = None
+        self._readonly_source_path: Path | None = None
+        self._readonly_temp_dir: str | None = None
 
         if read_only:
             source_path = Path(db_path).resolve()
             if not source_path.is_file():
                 raise FileNotFoundError("SQLite source database does not exist")
             _precheck_existing_database(source_path, offline_upgrade=False)
-            connect_path = f"{source_path.as_uri()}?mode=ro"
+            self._readonly_source_path = source_path
+            connect_path, self._readonly_temp_dir = _readonly_connect_target(
+                source_path
+            )
         else:
             connect_path = db_path
             if db_path != ":memory:":
@@ -269,12 +305,16 @@ class SQLiteStore:
                     if str(parent) and not parent.exists():
                         parent.mkdir(parents=True, exist_ok=True)
 
-        self._conn = sqlite3.connect(
-            connect_path,
-            uri=read_only,
-            check_same_thread=False,
-            factory=_SerializedConnection,
-        )
+        try:
+            self._conn = sqlite3.connect(
+                connect_path,
+                uri=read_only,
+                check_same_thread=False,
+                factory=_SerializedConnection,
+            )
+        except Exception:
+            self._cleanup_readonly_temp_dir()
+            raise
         self._candidate_transaction_owner = None
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
@@ -290,6 +330,7 @@ class SQLiteStore:
                 initialize_sqlite_schema(self._conn, self)
         except Exception:
             self._conn.close()
+            self._cleanup_readonly_temp_dir()
             raise
 
     @_connection_scope
@@ -324,14 +365,16 @@ class SQLiteStore:
             return source.snapshot()
 
     def _validate_read_schema(self) -> None:
+        source_path = self._readonly_source_path or Path(self._db_path).resolve()
         try:
-            version = _strict_schema_version(self._conn)
-            tables = {
-                str(row[0])
-                for row in self._conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                )
-            }
+            with safe_readonly_connection(source_path) as connection:
+                version = _strict_schema_version(connection)
+                tables = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
         except UnsupportedSchemaVersionError:
             raise
         except sqlite3.Error as exc:
@@ -4199,9 +4242,16 @@ class SQLiteStore:
     # Lifecycle
     # ------------------------------------------------------------------
 
+    def _cleanup_readonly_temp_dir(self) -> None:
+        temp_dir = self._readonly_temp_dir
+        self._readonly_temp_dir = None
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
     @_connection_scope
     def close(self) -> None:
         self._conn.close()
+        self._cleanup_readonly_temp_dir()
 
     def __enter__(self) -> "SQLiteStore":
         return self

@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from aigineering.core.activation import activation_names
@@ -124,19 +128,62 @@ def _strict_schema_version(connection: sqlite3.Connection) -> int:
     return max(versions)
 
 
-def read_schema_version_readonly(db_path: str | Path) -> int:
-    """Read the stored version without creating WAL/SHM or modifying the file."""
+def _has_pending_wal(path: Path) -> bool:
+    wal = Path(f"{path}-wal")
+    try:
+        return wal.is_file() and wal.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _copy_database_for_readonly(path: Path, destination: Path) -> Path:
+    copy = destination / path.name
+    shutil.copyfile(path, copy)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.is_file():
+            shutil.copyfile(sidecar, Path(f"{copy}{suffix}"))
+    return copy
+
+
+@contextmanager
+def safe_readonly_connection(db_path: str | Path) -> Iterator[sqlite3.Connection]:
+    """Open a read-only connection without writing into the source directory.
+
+    A clean Store (no non-empty ``-wal``) opens the original with
+    ``immutable=1``; that creates no sidecars and is safe because no pending
+    WAL frames exist. When a non-empty ``-wal`` is present, ``immutable=1``
+    would read stale data and ``mode=ro`` would create ``-shm`` next to the
+    source, so db + ``-wal`` (+ ``-shm`` if present) are copied into a private
+    temporary directory and read there. Only that pending-WAL case pays the
+    copy cost.
+    """
     path = Path(db_path)
-    immutable = "" if Path(f"{path}-wal").exists() else "&immutable=1"
-    uri = f"{path.resolve().as_uri()}?mode=ro{immutable}"
+    if _has_pending_wal(path):
+        with tempfile.TemporaryDirectory(prefix="aigineering-readonly-") as tmp:
+            copy = _copy_database_for_readonly(path, Path(tmp))
+            connection = sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                yield connection
+            finally:
+                connection.close()
+        return
+    connection = sqlite3.connect(
+        f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True
+    )
     try:
-        connection = sqlite3.connect(uri, uri=True)
-    except sqlite3.Error as exc:
-        raise _missing_schema_version_error() from exc
-    try:
-        return _strict_schema_version(connection)
+        yield connection
     finally:
         connection.close()
+
+
+def read_schema_version_readonly(db_path: str | Path) -> int:
+    """Read the stored version without creating WAL/SHM or modifying the file."""
+    try:
+        with safe_readonly_connection(db_path) as connection:
+            return _strict_schema_version(connection)
+    except sqlite3.Error as exc:
+        raise _missing_schema_version_error() from exc
 
 
 class SQLiteMigrator:
