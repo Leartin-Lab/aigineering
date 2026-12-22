@@ -29,6 +29,7 @@ from aigineering.cli._task_batch import (
     validate_batch_key,
     validate_task_ids,
 )
+from aigineering.core.domain import load_genesis
 from aigineering.core.output_satisfaction import selected_output_assets
 from aigineering.runtime_services import RedisSyncPending
 from aigineering.task_publication import (
@@ -76,6 +77,42 @@ def _snapshot_context():
 def _close_context(context) -> None:
     if context is not None:
         context[0].close()
+
+
+def _exact_snapshot_context():
+    """Open one read snapshot, sync events, and freeze its query context."""
+    store = _persistent_snapshot()
+    try:
+        collaboration_service(store).sync()
+        return store, load_task_view_query_context(store)
+    except Exception:
+        store.close()
+        raise
+
+
+def _retry_snapshot_context():
+    """Open the publication Store and freeze one read snapshot from it."""
+    require_collaboration()
+    store = persistent_store()
+    try:
+        collaboration_service(store).sync()
+        return store, load_task_view_query_context(store)
+    except Exception:
+        store.close()
+        raise
+
+
+def _retry_batch_context():
+    """Open one frozen read snapshot for batch retry preflight and validation."""
+    require_collaboration()
+    store = _persistent_snapshot()
+    try:
+        load_genesis(store)
+        collaboration_service(store).sync()
+        return store, load_task_view_query_context(store)
+    except Exception:
+        store.close()
+        raise
 
 
 def _emit_success(data, revision: int, as_json: bool) -> None:
@@ -237,9 +274,8 @@ def _fetch_cards(store, projection, contracts, revision: int) -> list[dict]:
     return _cards(store, contracts, query_context)
 
 
-def _read_failure(exc, context, as_json, *, result=False):
-    revision = context[3] if context else None
-    if isinstance(exc, FileNotFoundError) and context is None:
+def _read_failure(exc, revision, as_json, *, result=False):
+    if isinstance(exc, FileNotFoundError) and revision is None:
         _emit_failure(
             WORKSPACE_INIT_MESSAGE, None, as_json, code="workspace_uninitialized"
         )
@@ -264,7 +300,7 @@ def _query_cards(*, as_json, statuses=(), root_id=None):
     except click.exceptions.Exit:
         raise
     except (OSError, RuntimeError, ValueError, SQLiteError, LookupError) as exc:
-        _read_failure(exc, context, as_json)
+        _read_failure(exc, context[3] if context else None, as_json)
     finally:
         _close_context(context)
 
@@ -382,11 +418,12 @@ def task_stats(as_json: bool) -> None:
 def task_show(contract_id: str, as_json: bool) -> None:
     """Show task projection, Contract fields, children, and recovery IDs."""
     context = None
+    revision = None
     try:
-        context = _snapshot_context()
-        store, _projection, contracts, revision = context
-        by_id = {contract.id: contract for contract in contracts}
-        contract = by_id.get(contract_id)
+        context = _exact_snapshot_context()
+        store, query_context = context
+        revision = query_context.revision
+        contract = query_context.get_contract(contract_id)
         if contract is None:
             _emit_failure(
                 f"Contract {contract_id!r} does not exist",
@@ -394,7 +431,12 @@ def task_show(contract_id: str, as_json: bool) -> None:
                 as_json,
                 code="not_found",
             )
-        status = _safe_status(contract, store)
+        status = _safe_status(
+            contract,
+            store,
+            projection_context=query_context.effect_projection,
+            query_context=query_context,
+        )
         data = {
             "task": status,
             "contract": {
@@ -415,14 +457,14 @@ def task_show(contract_id: str, as_json: bool) -> None:
                 "delegation_pools": list(contract.delegation_pools),
             },
             "children": sorted(
-                item.id for item in contracts if item.parent_id == contract.id
+                item.id for item in query_context.get_child_contracts(contract.id)
             ),
             "recovery_contract_ids": status["recoveries"],
         }
     except click.exceptions.Exit:
         raise
     except (OSError, RuntimeError, ValueError, SQLiteError, LookupError) as exc:
-        _read_failure(exc, context, as_json)
+        _read_failure(exc, revision, as_json)
     finally:
         _close_context(context)
     if as_json:
@@ -442,9 +484,9 @@ def task_show(contract_id: str, as_json: bool) -> None:
 
 
 def _qualified_outputs(
-    contract, store, *, output_names: tuple[str, ...] = ()
+    contract, query_context, *, output_names: tuple[str, ...] = ()
 ) -> list[dict]:
-    satisfied = selected_output_assets(contract, store)
+    satisfied = selected_output_assets(contract, query_context)
     if not set(contract.outputs).issubset(satisfied):
         raise ValueError("task outputs are not all committed and policy-qualified")
     selected: list[dict] = []
@@ -497,10 +539,12 @@ def task_result(
 ) -> None:
     """Inspect or export outputs after projected completion and policy qualification."""
     context = None
+    revision = None
     try:
-        context = _snapshot_context()
-        store, _projection, contracts, revision = context
-        contract = next((item for item in contracts if item.id == contract_id), None)
+        context = _exact_snapshot_context()
+        store, query_context = context
+        revision = query_context.revision
+        contract = query_context.get_contract(contract_id)
         if contract is None:
             _emit_failure(
                 f"Contract {contract_id!r} does not exist",
@@ -515,7 +559,13 @@ def task_result(
                 as_json,
                 code="no_outputs",
             )
-        status = project_task_status(contract, store, check_integrity=True)
+        status = project_task_status(
+            contract,
+            store,
+            check_integrity=True,
+            projection_context=query_context.effect_projection,
+            query_context=query_context,
+        )
         if not status.get("integrity", {}).get("consistent", False):
             _emit_failure(
                 "task fact and view integrity check failed",
@@ -542,7 +592,9 @@ def task_result(
                 code="invalid_output",
                 exit_code=2,
             )
-        selected = _qualified_outputs(contract, store, output_names=output_names)
+        selected = _qualified_outputs(
+            contract, query_context, output_names=output_names
+        )
         if destination is not None and len(selected) != 1:
             _emit_failure(
                 "--to requires exactly one selected output; use --output NAME",
@@ -585,7 +637,7 @@ def task_result(
     except click.exceptions.Exit:
         raise
     except (OSError, RuntimeError, ValueError, SQLiteError, LookupError) as exc:
-        _read_failure(exc, context, as_json, result=True)
+        _read_failure(exc, revision, as_json, result=True)
     finally:
         _close_context(context)
     if as_json:
@@ -795,15 +847,23 @@ def task_retry(contract_ids: tuple[str, ...], as_json: bool) -> None:
         return
     contract_id = contract_ids[0]
     store = None
+    query_context = None
     try:
-        require_collaboration()
-        store = persistent_store()
-        projection = query_projection(store)
-        collaboration_service(store).sync()
-        original = projection.get_contract(contract_id)
-        if original is None:
+        store, query_context = _retry_snapshot_context()
+        if query_context.get_contract(contract_id) is None:
             raise LookupError(f"Contract {contract_id!r} does not exist")
+        if store.get_runtime_revision() != query_context.revision:
+            raise TaskViewQueryMismatch(
+                "retry Store revision changed since the frozen snapshot"
+            )
         data, revision = retry_local_task_result(store, contract_id)
+    except TaskViewQueryMismatch as exc:
+        _emit_failure(
+            _safe_error("Task retry snapshot unavailable", exc),
+            query_context.revision if query_context is not None else None,
+            as_json,
+            code="query_unavailable",
+        )
     except Exception as exc:
         emit_retry_error(exc, as_json=as_json)
     finally:
@@ -819,8 +879,9 @@ def _task_retry_batch(contract_ids: tuple[str, ...], as_json: bool) -> None:
         _emit_failure(str(exc), None, as_json, code="invalid_input")
         return
     correlation_id = new_batch_key_base("retry-correlation")
+    context = None
     try:
-        preflight_task_batch(_persistent_snapshot)
+        context = _retry_batch_context()
     except FileNotFoundError:
         _emit_failure(
             "Initialize this workspace before retrying tasks.",
@@ -841,25 +902,31 @@ def _task_retry_batch(contract_ids: tuple[str, ...], as_json: bool) -> None:
         _emit_internal_error(
             _safe_error("Task batch preflight failed", exc), exc, None, as_json
         )
+    snapshot, query_context = context
+    try:
 
-    def invoke(contract_id: str, _key: str | None) -> tuple[dict, int]:
-        store = persistent_store()
-        try:
-            return retry_local_task_result(store, contract_id)
-        finally:
-            store.close()
+        def invoke(contract_id: str, _key: str | None) -> tuple[dict, int]:
+            if query_context.get_contract(contract_id) is None:
+                raise LookupError(f"Contract {contract_id!r} does not exist")
+            store = persistent_store()
+            try:
+                return retry_local_task_result(store, contract_id)
+            finally:
+                store.close()
 
-    collection = collect_task_batch(
-        ids,
-        action="retry",
-        batch_key_base=correlation_id,
-        key_for_target=lambda _contract_id: None,
-        invoke=invoke,
-        expected_rejection_types=(RetryPublicationRejected,),
-        rejection_result=lambda exc: (exc.data, exc.revision),
-        include_operation_revision=True,
-        batch_field="batch_correlation_id",
-    )
+        collection = collect_task_batch(
+            ids,
+            action="retry",
+            batch_key_base=correlation_id,
+            key_for_target=lambda _contract_id: None,
+            invoke=invoke,
+            expected_rejection_types=(RetryPublicationRejected,),
+            rejection_result=lambda exc: (exc.data, exc.revision),
+            include_operation_revision=True,
+            batch_field="batch_correlation_id",
+        )
+    finally:
+        snapshot.close()
     emit_batch(collection, as_json=as_json, emit_json=_output_json)
 
 

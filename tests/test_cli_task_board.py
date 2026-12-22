@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import copy
+from dataclasses import replace
 from inspect import unwrap
 from types import SimpleNamespace
 
@@ -26,6 +27,10 @@ from aigineering.protocol.candidate import (
     create_candidate_proposal,
     create_genesis_manifest,
 )
+from aigineering.core.output_satisfaction import selected_output_assets
+from aigineering.protocol.runtime_record import create_runtime_record
+from aigineering.task_views import project_task_status
+from aigineering.task_view_query import load_task_view_query_context
 from aigineering.protocol.effect_builders import (
     asset_attestation_effect,
     asset_proposal_effect,
@@ -404,9 +409,9 @@ def test_result_checks_fact_and_view_integrity(tmp_path, monkeypatch):
     real_project = board.project_task_status
     checks = []
 
-    def project(contract, store, *, check_integrity=False):
+    def project(contract, store, *, check_integrity=False, **context):
         checks.append(check_integrity)
-        return real_project(contract, store, check_integrity=check_integrity)
+        return real_project(contract, store, check_integrity=check_integrity, **context)
 
     monkeypatch.setattr(board, "project_task_status", project)
     result = _invoke(["result", contract.id, "--json"])
@@ -683,3 +688,317 @@ def test_result_exports_only_exact_independently_qualified_asset(tmp_path, monke
     record = json.loads(exported.output)["data"]["outputs"][0]
     assert record["asset_id"] == output.id
     assert exported_path.read_bytes() == output.content.encode("utf-8")
+
+
+class _TamperedProjection:
+    """A stale derived projection that disagrees with the SQLite snapshot."""
+
+    def __init__(self, contracts, calls):
+        self._contracts = tuple(contracts)
+        self.calls = calls
+
+    def get_all_contracts(self):
+        self.calls.append("get_all_contracts")
+        return list(self._contracts)
+
+    def get_contract(self, contract_id):
+        self.calls.append(("get_contract", contract_id))
+        return next((item for item in self._contracts if item.id == contract_id), None)
+
+
+def _tampered_projection(open_store, calls):
+    with open_store() as store:
+        contracts = store.get_all_contracts()
+    return _TamperedProjection(
+        [
+            replace(
+                contract,
+                name="TAMPERED",
+                outputs=("tampered-output",),
+            )
+            for contract in contracts
+        ],
+        calls,
+    )
+
+
+def _show_reference(open_store, contract_id):
+    with open_store() as store:
+        query_context = load_task_view_query_context(store)
+        contract = query_context.get_contract(contract_id)
+        assert contract is not None
+        status = project_task_status(
+            contract,
+            store,
+            projection_context=query_context.effect_projection,
+            query_context=query_context,
+        )
+        return {
+            "task": {
+                "contract_id": contract.id,
+                "name": contract.name,
+                "status": status["status"],
+                "terminal": status["terminal"],
+                "ok": status["ok"],
+                "outputs_satisfied": status["outputs_satisfied"],
+                "blockers": list(status["blockers"]),
+                "budget_remaining": status["budget_remaining"],
+                "asserted_outputs": dict(status["outputs"]),
+                "output_semantics": (
+                    "canonical policy-qualified output selection"
+                    if status["status"] == "completed"
+                    else "task-view asset-name assertions; not acceptance qualification"
+                ),
+                "recoveries": list(status["recoveries"]),
+                "rejection_count": status["rejection_count"],
+                "trace_event_count": status["trace_event_count"],
+                "failure_details": list(status.get("failure_details", ())),
+                "reported_failure_candidates_truncated": status.get(
+                    "reported_failure_candidates_truncated", False
+                ),
+            },
+            "contract": {
+                "contract_id": contract.id,
+                "parent_id": contract.parent_id,
+                "origin": contract.origin,
+                "name": contract.name,
+                "description": contract.description,
+                "inputs": list(contract.inputs),
+                "outputs": list(contract.outputs),
+                "activation": contract.activation,
+                "budget": contract.budget,
+                "tool_scope": list(contract.tool_scope),
+                "labels": list(contract.labels),
+                "worker_capabilities": list(contract.worker_capabilities),
+                "worker_pools": list(contract.worker_pools),
+                "delegation_capabilities": list(contract.delegation_capabilities),
+                "delegation_pools": list(contract.delegation_pools),
+            },
+            "children": sorted(
+                item.id
+                for item in query_context.contracts
+                if item.parent_id == contract.id
+            ),
+            "recovery_contract_ids": list(status["recoveries"]),
+        }
+
+
+def _result_reference(open_store, contract_id):
+    with open_store() as store:
+        query_context = load_task_view_query_context(store)
+        contract = query_context.get_contract(contract_id)
+        assert contract is not None
+        status = project_task_status(
+            contract,
+            store,
+            projection_context=query_context.effect_projection,
+            query_context=query_context,
+        )
+        satisfied = selected_output_assets(contract, query_context)
+        return {
+            "contract_id": contract.id,
+            "status": status["status"],
+            "outputs": [
+                {
+                    "name": name,
+                    "asset_id": satisfied[name].id,
+                    "content_type": satisfied[name].content_type,
+                    "origin": satisfied[name].origin,
+                    "created_by": satisfied[name].created_by,
+                    "content_bytes": len(satisfied[name].content.encode("utf-8")),
+                    "content_hash": satisfied[name].content_hash,
+                }
+                for name in contract.outputs
+            ],
+            "written_path": None,
+        }
+
+
+def test_show_and_result_match_sqlite_snapshot_with_stale_projection(
+    tmp_path, monkeypatch
+):
+    _root, child, _services, open_store = _signed_fixture(
+        tmp_path,
+        monkeypatch,
+        output_content="grounded\r\n",
+        legacy_output_semantics=True,
+    )
+    show_reference = _show_reference(open_store, child.id)
+    result_reference = _result_reference(open_store, child.id)
+    calls = []
+    monkeypatch.setattr(
+        board,
+        "query_projection",
+        lambda _store: _tampered_projection(open_store, calls),
+    )
+
+    shown = _invoke(["show", child.id, "--json"])
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["data"] == show_reference
+    assert "TAMPERED" not in shown.output
+    assert "tampered-output" not in shown.output
+
+    destination = tmp_path / "parity.txt"
+    exported = _invoke(["result", child.id, "--to", str(destination), "--json"])
+    assert exported.exit_code == 0, exported.output
+    assert json.loads(exported.output)["data"] == {
+        **result_reference,
+        "written_path": str(destination),
+    }
+    assert destination.read_bytes() == b"grounded\r\n"
+    assert calls == []
+
+
+@pytest.mark.parametrize("command", ["show", "result"])
+def test_show_and_result_fail_explicitly_when_snapshot_revision_advances(
+    tmp_path, monkeypatch, command
+):
+    _root, child, _services, open_store = _signed_fixture(
+        tmp_path,
+        monkeypatch,
+        output_content="grounded",
+        legacy_output_semantics=True,
+    )
+
+    def advancing_snapshot():
+        store = open_store()
+        original = store.scan_runtime_records
+        state = {"advanced": False}
+
+        def scan(**kwargs):
+            rows = original(**kwargs)
+            if not state["advanced"]:
+                state["advanced"] = True
+                store.append_runtime_record(
+                    create_runtime_record("test.snapshot.advance", {})
+                )
+            return rows
+
+        store.scan_runtime_records = scan
+        return store
+
+    monkeypatch.setattr(board, "_persistent_snapshot", advancing_snapshot)
+    result = _invoke([command, child.id, "--json"])
+    assert result.exit_code == 1, result.output
+    error = json.loads(result.output)["error"]
+    assert error["code"] == (
+        "query_unavailable" if command == "show" else "result_unavailable"
+    )
+    assert "TaskViewQueryMismatch" in error["message"]
+
+
+def test_retry_validates_and_delegates_from_frozen_snapshot_not_projection(
+    tmp_path, monkeypatch
+):
+    _root, child, _services, open_store = _signed_fixture(tmp_path, monkeypatch)
+    with open_store() as store:
+        reference = store.get_contract(child.id)
+    calls = []
+    monkeypatch.setattr(
+        board,
+        "query_projection",
+        lambda _store: _TamperedProjection((), calls),
+    )
+    observed = []
+
+    def retry(store, contract_id):
+        observed.append(store.get_contract(contract_id))
+        return (
+            {
+                "original_contract_id": contract_id,
+                "retry_contract_id": "task:v6:retry-snapshot",
+                "budget": reference.budget,
+                "status": "declared",
+                "record_id": "record:retry-snapshot",
+                "record_revision": 10,
+                "candidate_id": "candidate:v1:retry-snapshot",
+                "idempotency_key": f"retry:{contract_id}:task:v6:retry-snapshot",
+                "fact_ids": ["record:retry-snapshot"],
+            },
+            10,
+        )
+
+    monkeypatch.setattr(board, "retry_local_task_result", retry)
+    retried = _invoke(["retry", child.id, "--json"])
+    assert retried.exit_code == 0, retried.output
+    assert observed == [reference]
+    assert calls == []
+
+
+def test_retry_fails_explicitly_when_snapshot_revision_advances(tmp_path, monkeypatch):
+    _root, child, _services, _open_store = _signed_fixture(tmp_path, monkeypatch)
+    original_loader = board.load_task_view_query_context
+
+    def advancing(store):
+        context = original_loader(store)
+        store.append_runtime_record(create_runtime_record("test.retry.advance", {}))
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", advancing)
+    called = []
+    monkeypatch.setattr(
+        board,
+        "retry_local_task_result",
+        lambda store, contract_id: called.append(contract_id),
+    )
+    retried = _invoke(["retry", child.id, "--json"])
+    assert retried.exit_code == 1, retried.output
+    assert json.loads(retried.output)["error"]["code"] == "query_unavailable"
+    assert called == []
+
+
+def test_retry_batch_validates_targets_from_one_frozen_snapshot(tmp_path, monkeypatch):
+    root, child, _services, _open_store = _signed_fixture(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        board,
+        "query_projection",
+        lambda _store: _TamperedProjection((), calls),
+    )
+    original_loader = board.load_task_view_query_context
+    loads = []
+
+    def frozen(store):
+        loads.append(store)
+        context = original_loader(store)
+        if len(loads) == 1:
+            return replace(
+                context,
+                contracts=tuple(
+                    item for item in context.contracts if item.id != child.id
+                ),
+            )
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", frozen)
+    observed = []
+
+    def retry(store, contract_id):
+        observed.append((contract_id, store.get_contract(contract_id)))
+        return (
+            {
+                "original_contract_id": contract_id,
+                "retry_contract_id": f"task:v6:retry:{contract_id}",
+                "budget": 1,
+                "status": "declared",
+                "record_id": f"record:{contract_id}",
+                "record_revision": 10,
+                "candidate_id": f"candidate:v1:{contract_id}",
+                "idempotency_key": f"retry:{contract_id}:retry",
+                "fact_ids": [f"record:{contract_id}"],
+            },
+            10,
+        )
+
+    monkeypatch.setattr(board, "retry_local_task_result", retry)
+    result = _invoke(["retry", root.id, child.id, "--json"])
+    assert result.exit_code == 1, result.output
+    rows = json.loads(result.output)["data"]["results"]
+    assert [(row["contract_id"], row["outcome"]) for row in rows] == [
+        (root.id, "accepted"),
+        (child.id, "not_found"),
+    ]
+    assert len(loads) == 1
+    assert [contract_id for contract_id, _ in observed] == [root.id]
+    assert observed[0][1] == root
+    assert calls == []

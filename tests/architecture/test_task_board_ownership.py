@@ -116,3 +116,53 @@ def test_aggregate_task_views_reuse_one_explicit_read_snapshot():
         "_submitted_independent_output_assets(child, store, projection_context)"
         in descendant_risks
     )
+
+
+def test_exact_task_reads_and_retry_share_one_frozen_sqlite_query_context():
+    source_text = SOURCE.read_text(encoding="utf-8")
+    tree = ast.parse(source_text)
+
+    for helper in (
+        "_exact_snapshot_context",
+        "_retry_snapshot_context",
+        "_retry_batch_context",
+    ):
+        body = ast.unparse(_function(tree, helper))
+        assert "load_task_view_query_context(store)" in body
+        assert "query_projection" not in body
+
+    show = ast.unparse(_function(tree, "task_show"))
+    assert "_exact_snapshot_context" in show
+    assert "projection_context=query_context.effect_projection" in show
+    assert "query_context=query_context" in show
+    assert "get_child_contracts" in show
+    assert "query_projection" not in show
+    assert "projection.get_all_contracts" not in show
+
+    result = ast.unparse(_function(tree, "task_result"))
+    assert "_exact_snapshot_context" in result
+    assert "check_integrity=True" in result
+    assert "projection_context=query_context.effect_projection" in result
+    assert "query_context=query_context" in result
+    assert "_qualified_outputs(contract, query_context" in result
+    assert "query_projection" not in result
+    assert "projection.get_all_contracts" not in result
+
+    qualified = ast.unparse(_function(tree, "_qualified_outputs"))
+    assert "selected_output_assets(contract, query_context)" in qualified
+
+    retry = ast.unparse(_function(tree, "task_retry"))
+    assert "_retry_snapshot_context" in retry
+    assert "retry_local_task_result" in retry
+    assert "query_context.get_contract(contract_id)" in retry
+    assert "get_runtime_revision() != query_context.revision" in retry
+    assert "query_projection" not in retry
+    assert "projection.get_contract" not in retry
+
+    batch = ast.unparse(_function(tree, "_task_retry_batch"))
+    assert "_retry_batch_context" in batch
+    assert "query_context.get_contract(contract_id)" in batch
+    assert "retry_local_task_result" in batch
+    assert "query_projection" not in batch
+    assert "preflight_task_batch" not in batch
+    assert "task_retry.callback._redis_protected = True" in source_text
