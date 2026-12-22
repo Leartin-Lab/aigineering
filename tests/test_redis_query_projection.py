@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
+import secrets
 import sqlite3
+import subprocess
 import threading
+import time
+import unicodedata
 from uuid import uuid4
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from aigineering.adapters.redis_query import (
+    CorruptQueryProjection,
     QueryProjectionUnavailable,
     RedisQueryProjection,
     _READ_ASSERTIONS,
@@ -22,8 +28,12 @@ from aigineering.core.control_plane import (
     build_control_plane_asset,
     build_control_plane_contract,
 )
-from aigineering.core.query_projection import build_query_snapshot
-from aigineering.core.query_projection import QUERY_PROJECTION_SCHEMA
+from aigineering.core.ids import compute_content_hash
+from aigineering.core.query_projection import (
+    QUERY_PROJECTION_SCHEMA,
+    StoreQueryProjection,
+    build_query_snapshot,
+)
 from aigineering.core.sqlite_store import SQLiteStore
 from conftest import candidate_runtime
 from aigineering.protocol.asset_graph import (
@@ -95,6 +105,40 @@ class FakeRedis:
     def smembers(self, key: str):
         self._check()
         return set(self.sets.get(key, set()))
+
+    def sismember(self, key: str, value: str) -> bool:
+        self._check()
+        return str(value) in self.sets.get(key, set())
+
+    def srem(self, key: str, *values: str) -> int:
+        self._check()
+        target = self.sets.get(key, set())
+        removed = 0
+        for value in values:
+            if str(value) in target:
+                target.remove(str(value))
+                removed += 1
+        if removed:
+            self._changed(key)
+        return removed
+
+    def scard(self, key: str) -> int:
+        self._check()
+        return len(self.sets.get(key, set()))
+
+    def delete(self, *keys: str) -> int:
+        self._check()
+        removed = 0
+        for key in keys:
+            found = False
+            for bucket in (self.strings, self.hashes, self.sets):
+                if key in bucket:
+                    del bucket[key]
+                    found = True
+            if found:
+                removed += 1
+                self._changed(key)
+        return removed
 
     def mget(self, keys: list[str]):
         self._check()
@@ -429,7 +473,8 @@ class _NativeHookClient:
 
 
 def _native_projection(store, runtime, client, *, strict=True):
-    redis = pytest.importorskip("redis")
+    import redis
+
     return RedisQueryProjection(
         store,
         client,
@@ -439,12 +484,153 @@ def _native_projection(store, runtime, client, *, strict=True):
     )
 
 
+_DOCKER_REDIS_IMAGE = "redis:7.4-alpine"
+_NATIVE_REDIS_RUN_ID = f"s01-w04-{uuid4().hex[:12]}"
+_NATIVE_REDIS_LOCK = threading.Lock()
+_NATIVE_REDIS_STATE: dict[str, str | None] = {"url": None, "container": None}
+
+
+def _remove_native_redis_container(container_id: str, *, run=subprocess.run) -> None:
+    try:
+        run(
+            ["docker", "rm", "-f", container_id],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _start_docker_redis(
+    *,
+    run=subprocess.run,
+    connect=None,
+    sleep=time.sleep,
+    max_attempts: int = 60,
+    interval: float = 0.1,
+) -> tuple[str, str]:
+    """Start one isolated loopback Redis container; hard-fail on any error."""
+    try:
+        started = run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-d",
+                "--label",
+                "aig.test.redis=1",
+                "--label",
+                f"aig.test.redis.run={_NATIVE_REDIS_RUN_ID}",
+                "-p",
+                "127.0.0.1::6379",
+                _DOCKER_REDIS_IMAGE,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Docker Redis provisioning failed: {exc}") from exc
+    if started.returncode != 0:
+        raise RuntimeError(
+            "Docker Redis provisioning failed: " + (started.stderr or "").strip()
+        )
+    container_id = started.stdout.strip()
+    if not container_id:
+        raise RuntimeError("Docker Redis provisioning returned no container id")
+    try:
+        mapped = run(
+            ["docker", "port", container_id, "6379/tcp"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if mapped.returncode != 0:
+            raise RuntimeError(
+                "Docker Redis port lookup failed: " + (mapped.stderr or "").strip()
+            )
+        host, port_text = mapped.stdout.strip().splitlines()[0].rsplit(":", 1)
+        port = int(port_text)
+    except Exception as exc:
+        _remove_native_redis_container(container_id, run=run)
+        if isinstance(exc, RuntimeError):
+            raise
+        raise RuntimeError(f"Docker Redis port lookup failed: {exc}") from exc
+    database = secrets.randbelow(16)
+    url = f"redis://{host}:{port}/{database}"
+    try:
+        if connect is None:
+            import redis
+
+            client = redis.Redis.from_url(
+                url,
+                decode_responses=True,
+                socket_connect_timeout=0.5,
+                socket_timeout=1.0,
+            )
+            connect = client.ping
+        for _ in range(max_attempts):
+            try:
+                if connect():
+                    break
+            except Exception:
+                pass
+            sleep(interval)
+        else:
+            raise RuntimeError(
+                f"Docker Redis container {container_id} did not answer PING"
+            )
+    except Exception:
+        _remove_native_redis_container(container_id, run=run)
+        raise
+    return container_id, url
+
+
+def _native_redis_url() -> str:
+    configured = os.getenv("AIG_REDIS_TEST_URL")
+    if configured:
+        return configured
+    with _NATIVE_REDIS_LOCK:
+        cached = _NATIVE_REDIS_STATE["url"]
+        if cached is not None:
+            return cached
+        container_id, url = _start_docker_redis()
+        _NATIVE_REDIS_STATE["container"] = container_id
+        _NATIVE_REDIS_STATE["url"] = url
+        print(
+            f"provisioned {_DOCKER_REDIS_IMAGE} container={container_id[:12]} url={url}"
+        )
+        return url
+
+
+def _teardown_native_redis() -> None:
+    with _NATIVE_REDIS_LOCK:
+        container = _NATIVE_REDIS_STATE["container"]
+        _NATIVE_REDIS_STATE["container"] = None
+        _NATIVE_REDIS_STATE["url"] = None
+    if isinstance(container, str) and container:
+        _remove_native_redis_container(container)
+
+
+atexit.register(_teardown_native_redis)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _teardown_native_redis_on_exit():
+    yield
+    _teardown_native_redis()
+
+
 def _native_client():
-    redis_url = os.getenv("AIG_REDIS_TEST_URL")
-    if not redis_url:
-        pytest.skip("set AIG_REDIS_TEST_URL to run Redis concurrency integration")
-    redis = pytest.importorskip("redis")
-    client = redis.Redis.from_url(redis_url, decode_responses=True)
+    import redis
+
+    client = redis.Redis.from_url(
+        _native_redis_url(),
+        decode_responses=True,
+        socket_connect_timeout=2.0,
+        socket_timeout=5.0,
+    )
     assert client.ping()
     return client
 
@@ -1400,12 +1586,10 @@ def test_redis_outage_falls_back_without_changing_results(temp_sqlite_store):
 
 
 def test_real_redis_flush_rebuild_and_stale_catchup(temp_sqlite_store):
-    redis_url = os.getenv("AIG_REDIS_TEST_URL")
-    if not redis_url:
-        pytest.skip("set AIG_REDIS_TEST_URL to run Redis integration")
-    redis = pytest.importorskip("redis")
+    import redis
+
     runtime, first, contract = _facts(temp_sqlite_store)
-    client = redis.Redis.from_url(redis_url, decode_responses=True)
+    client = _native_client()
     client.flushdb()
     projection = RedisQueryProjection(
         temp_sqlite_store,
@@ -1437,15 +1621,13 @@ def test_real_redis_flush_rebuild_and_stale_catchup(temp_sqlite_store):
 
 
 def test_real_redis_shared_readers_rebuild_convergently(tmp_path):
-    redis_url = os.getenv("AIG_REDIS_TEST_URL")
-    if not redis_url:
-        pytest.skip("set AIG_REDIS_TEST_URL to run Redis integration")
-    redis = pytest.importorskip("redis")
+    import redis
+
     path = tmp_path / "shared.db"
     writer = SQLiteStore(str(path))
     runtime, first, contract = _facts(writer)
     reader = SQLiteStore(str(path))
-    client = redis.Redis.from_url(redis_url, decode_responses=True)
+    client = _native_client()
     client.flushdb()
     writer_projection = RedisQueryProjection(
         writer,
@@ -1829,7 +2011,8 @@ def test_native_first_lua_invalidation_error_preserves_payload_bytes():
         "new-digest",
         "full",
     )
-    redis = pytest.importorskip("redis")
+    import redis
+
     with pytest.raises(redis.ResponseError):
         pipeline.execute()
     assert client.get(meta_key) == "wrong-type"
@@ -2494,3 +2677,526 @@ def test_filtered_script_bound_and_broad_read_integrity(temp_sqlite_store, monke
     active = query._generation_root(client.get(query.active_key))
     assert client.smembers(key.replace(generation, active)) == {other["id"]}
     assert calls == [2]
+
+
+def _assets_with_name(store, name, contents=("first", "second")):
+    runtime = candidate_runtime(store)
+    assets = [
+        runtime.accept_asset(build_control_plane_asset(name=name, content=content))
+        for content in contents
+    ]
+    return runtime, sorted(assets, key=lambda item: item.id)
+
+
+def _contracts(runtime):
+    return [
+        runtime.accept_contract(
+            build_control_plane_contract(
+                name=f"review-{suffix}",
+                description=f"Review {suffix}.",
+                inputs=("source",),
+                outputs=(f"report-{suffix}",),
+                activation="source",
+            )
+        )
+        for suffix in ("one", "two")
+    ]
+
+
+def _graph_facts(runtime, prefix):
+    contents = [create_content_object(f"{prefix}-content-{index}") for index in (1, 2)]
+    definitions = [
+        create_signed_definition(
+            domain_id=runtime.genesis.id,
+            name=f"{prefix}-definition-{index}",
+            description=f"Definition {index}",
+            content_type="text",
+            source_kind="contract-output",
+            source_uri=f"task:v3:{prefix}-{index}",
+            actor_id=runtime.actor_key.actor_id,
+            key_id=runtime.actor_key.key_id,
+            signer=runtime.signer,
+        )
+        for index in (1, 2)
+    ]
+    for content in contents:
+        runtime._publish(content_publication_effect(content))
+    for definition in definitions:
+        runtime._publish(definition_publication_effect(definition))
+    return contents, definitions
+
+
+def _index_key(projection, generation, index_kind, value):
+    name = "asset-name" if index_kind == "name" else "asset-definition"
+    return f"{generation}:{name}:{projection._index_token(value)}"
+
+
+def _query_indexed(projection, index_kind, value):
+    if index_kind == "name":
+        return projection.get_assets_by_name(value)
+    return projection.get_assets_by_definition(value)
+
+
+@pytest.mark.parametrize("index_kind", ["name", "definition"])
+@pytest.mark.parametrize("damage_after_delta", [False, True])
+def test_secondary_index_subset_triggers_rebuild(
+    temp_sqlite_store, index_kind, damage_after_delta
+):
+    name = f"shared-{uuid4().hex[:8]}"
+    runtime, assets = _assets_with_name(temp_sqlite_store, name)
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+    if damage_after_delta:
+        extra = runtime.accept_asset(
+            build_control_plane_asset(name=name, content="third")
+        )
+        assert {item.id for item in projection.get_assets_by_name(name)} == {
+            assets[0].id,
+            assets[1].id,
+            extra.id,
+        }
+    value = name if index_kind == "name" else assets[0].definition_hash
+    index_key = _index_key(projection, generation, index_kind, value)
+    expected = sorted(
+        temp_sqlite_store.get_assets_by_name(name), key=lambda item: item.id
+    )
+    assert client.smembers(index_key) == {item.id for item in expected}
+    client.srem(index_key, min(client.smembers(index_key)))
+    assert client.scard(index_key) == len(expected) - 1
+
+    assert _query_indexed(projection, index_kind, value) == expected
+    active_generation = projection._generation_root(client.get(projection.active_key))
+    active_index_key = _index_key(projection, active_generation, index_kind, value)
+    assert client.smembers(active_index_key) == {item.id for item in expected}
+
+
+@pytest.mark.parametrize("index_kind", ["name", "definition"])
+def test_secondary_index_missing_key_rebuilds(temp_sqlite_store, index_kind):
+    name = f"shared-{uuid4().hex[:8]}"
+    runtime, assets = _assets_with_name(temp_sqlite_store, name)
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+    value = name if index_kind == "name" else assets[0].definition_hash
+    index_key = _index_key(projection, generation, index_kind, value)
+    expected = sorted(
+        temp_sqlite_store.get_assets_by_name(name), key=lambda item: item.id
+    )
+    client.delete(index_key)
+    assert client.smembers(index_key) == set()
+
+    assert _query_indexed(projection, index_kind, value) == expected
+    assert client.smembers(index_key) == {item.id for item in expected}
+
+
+@pytest.mark.parametrize("index_kind", ["name", "definition"])
+@pytest.mark.parametrize("damage_after_delta", [False, True])
+def test_native_secondary_index_subset_triggers_rebuild(
+    temp_sqlite_store, index_kind, damage_after_delta
+):
+    client = _native_client()
+    name = f"native-shared-{uuid4().hex[:8]}"
+    runtime, assets = _assets_with_name(temp_sqlite_store, name)
+    projection = _native_projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+    if damage_after_delta:
+        extra = runtime.accept_asset(
+            build_control_plane_asset(name=name, content="third")
+        )
+        assert {item.id for item in projection.get_assets_by_name(name)} == {
+            assets[0].id,
+            assets[1].id,
+            extra.id,
+        }
+    value = name if index_kind == "name" else assets[0].definition_hash
+    index_key = _index_key(projection, generation, index_kind, value)
+    expected = sorted(
+        temp_sqlite_store.get_assets_by_name(name), key=lambda item: item.id
+    )
+    assert client.smembers(index_key) == {item.id for item in expected}
+    client.srem(index_key, min(client.smembers(index_key)))
+
+    assert _query_indexed(projection, index_kind, value) == expected
+    active_generation = projection._generation_root(client.get(projection.active_key))
+    active_index_key = _index_key(projection, active_generation, index_kind, value)
+    assert client.smembers(active_index_key) == {item.id for item in expected}
+
+
+def test_wrong_primary_payload_is_not_returned_as_wrong_object(temp_sqlite_store):
+    runtime = candidate_runtime(temp_sqlite_store)
+    first = runtime.accept_asset(build_control_plane_asset(name="alpha", content="one"))
+    second = runtime.accept_asset(build_control_plane_asset(name="beta", content="two"))
+    contract_a, contract_b = _contracts(runtime)
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+
+    first_key = f"{generation}:asset:{first.id}"
+    client.strings[first_key] = client.strings[f"{generation}:asset:{second.id}"]
+    assert projection.get_asset(first.id) == first
+    assert json.loads(client.strings[first_key])["id"] == first.id
+
+    contract_key = f"{generation}:contract:{contract_a.id}"
+    client.strings[contract_key] = client.strings[
+        f"{generation}:contract:{contract_b.id}"
+    ]
+    assert projection.get_contract(contract_a.id) == contract_a
+    assert json.loads(client.strings[contract_key])["id"] == contract_a.id
+
+
+def test_many_wrong_payload_is_repaired(temp_sqlite_store):
+    runtime = candidate_runtime(temp_sqlite_store)
+    first = runtime.accept_asset(build_control_plane_asset(name="alpha", content="one"))
+    second = runtime.accept_asset(build_control_plane_asset(name="beta", content="two"))
+    contents, definitions = _graph_facts(runtime, "wrong-many")
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+
+    asset_key = f"{generation}:asset:{first.id}"
+    client.strings[asset_key] = client.strings[f"{generation}:asset:{second.id}"]
+    assert projection.get_all_assets() == sorted(
+        temp_sqlite_store.get_all_assets(), key=lambda item: item.id
+    )
+    assert json.loads(client.strings[asset_key])["id"] == first.id
+
+    content_key = f"{generation}:content:{contents[0].id}"
+    client.strings[content_key] = client.strings[
+        f"{generation}:content:{contents[1].id}"
+    ]
+    assert projection.get_content_objects() == sorted(
+        temp_sqlite_store.get_content_objects(), key=lambda item: item["id"]
+    )
+    assert json.loads(client.strings[content_key])["id"] == contents[0].id
+
+    definition_key = f"{generation}:definition:{definitions[0].id}"
+    client.strings[definition_key] = client.strings[
+        f"{generation}:definition:{definitions[1].id}"
+    ]
+    assert projection.get_asset_definitions() == sorted(
+        temp_sqlite_store.get_asset_definitions(), key=lambda item: item["id"]
+    )
+    assert json.loads(client.strings[definition_key])["id"] == definitions[0].id
+
+
+def test_one_payload_outside_primary_index_raises_corruption(
+    temp_sqlite_store, monkeypatch
+):
+    runtime = candidate_runtime(temp_sqlite_store)
+    asset = runtime.accept_asset(build_control_plane_asset(name="alpha", content="one"))
+    client = FakeRedis()
+    strict = RedisQueryProjection(
+        temp_sqlite_store,
+        client,
+        domain_id=runtime.genesis.id,
+        redis_errors=(FakeRedisError,),
+        strict=True,
+    )
+    snapshot = strict.rebuild()
+    generation = strict._generation_root(snapshot.digest)
+    ghost = f"asset:ghost-{uuid4().hex}"
+    ghost_key = f"{generation}:asset:{ghost}"
+    client.set(ghost_key, client.get(f"{generation}:asset:{asset.id}"))
+    assert not client.sismember(f"{generation}:assets", ghost)
+
+    monkeypatch.setattr(strict, "_rebuild", lambda: snapshot)
+    with pytest.raises(CorruptQueryProjection):
+        strict.get_asset(ghost)
+
+
+def test_one_payload_outside_primary_index_is_repaired(temp_sqlite_store):
+    runtime = candidate_runtime(temp_sqlite_store)
+    asset = runtime.accept_asset(build_control_plane_asset(name="alpha", content="one"))
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+    ghost = f"asset:ghost-{uuid4().hex}"
+    ghost_key = f"{generation}:asset:{ghost}"
+    client.set(ghost_key, client.get(f"{generation}:asset:{asset.id}"))
+
+    assert projection.get_asset(ghost) is None
+    assert client.get(ghost_key) is None
+    assert projection.get_asset(asset.id) == asset
+
+
+def test_one_missing_payload_with_primary_membership_rebuilds(temp_sqlite_store):
+    runtime = candidate_runtime(temp_sqlite_store)
+    asset = runtime.accept_asset(build_control_plane_asset(name="alpha", content="one"))
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+    key = f"{generation}:asset:{asset.id}"
+    client.strings.pop(key)
+
+    assert projection.get_asset(asset.id) == asset
+    assert client.get(key) is not None
+
+
+def test_native_wrong_payload_is_repaired(temp_sqlite_store):
+    client = _native_client()
+    runtime = candidate_runtime(temp_sqlite_store)
+    first = runtime.accept_asset(build_control_plane_asset(name="alpha", content="one"))
+    second = runtime.accept_asset(build_control_plane_asset(name="beta", content="two"))
+    contract_a, contract_b = _contracts(runtime)
+    projection = _native_projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+
+    first_key = f"{generation}:asset:{first.id}"
+    client.set(first_key, client.get(f"{generation}:asset:{second.id}"))
+    assert projection.get_asset(first.id) == first
+    assert json.loads(client.get(first_key))["id"] == first.id
+
+    contract_key = f"{generation}:contract:{contract_a.id}"
+    client.set(contract_key, client.get(f"{generation}:contract:{contract_b.id}"))
+    assert projection.get_contract(contract_a.id) == contract_a
+    assert json.loads(client.get(contract_key))["id"] == contract_a.id
+
+    client.set(first_key, client.get(f"{generation}:asset:{second.id}"))
+    assert projection.get_all_assets() == sorted(
+        temp_sqlite_store.get_all_assets(), key=lambda item: item.id
+    )
+
+    ghost = f"asset:ghost-{uuid4().hex}"
+    ghost_key = f"{generation}:asset:{ghost}"
+    client.set(ghost_key, client.get(f"{generation}:asset:{second.id}"))
+    assert projection.get_asset(ghost) is None
+    assert client.get(ghost_key) is None
+
+
+def test_native_many_wrong_graph_payload_is_repaired(temp_sqlite_store):
+    client = _native_client()
+    runtime = candidate_runtime(temp_sqlite_store)
+    contents, definitions = _graph_facts(runtime, "native-wrong-many")
+    projection = _native_projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+
+    content_key = f"{generation}:content:{contents[0].id}"
+    client.set(content_key, client.get(f"{generation}:content:{contents[1].id}"))
+    assert projection.get_content_objects() == sorted(
+        temp_sqlite_store.get_content_objects(), key=lambda item: item["id"]
+    )
+    assert json.loads(client.get(content_key))["id"] == contents[0].id
+
+    definition_key = f"{generation}:definition:{definitions[0].id}"
+    client.set(
+        definition_key,
+        client.get(f"{generation}:definition:{definitions[1].id}"),
+    )
+    assert projection.get_asset_definitions() == sorted(
+        temp_sqlite_store.get_asset_definitions(), key=lambda item: item["id"]
+    )
+    assert json.loads(client.get(definition_key))["id"] == definitions[0].id
+
+
+def test_index_token_is_exact_non_normalizing_utf8():
+    nfc = "caf\u00e9"
+    nfd = "cafe\u0301"
+    assert nfc.encode("utf-8") != nfd.encode("utf-8")
+    assert (
+        RedisQueryProjection._index_token(nfc)
+        == hashlib.sha256(nfc.encode("utf-8")).hexdigest()
+    )
+    assert (
+        RedisQueryProjection._index_token(nfd)
+        == hashlib.sha256(nfd.encode("utf-8")).hexdigest()
+    )
+    assert RedisQueryProjection._index_token(nfc) != RedisQueryProjection._index_token(
+        nfd
+    )
+    assert compute_content_hash(nfd) == RedisQueryProjection._index_token(nfc)
+
+    samples = ["caf\u00e9", "cafe\u0301", "cafe", "\u00e5", "a\u030a", "A", "a"]
+    for left in samples:
+        for right in samples:
+            assert (
+                RedisQueryProjection._index_token(left)
+                == RedisQueryProjection._index_token(right)
+            ) is (left.encode("utf-8") == right.encode("utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("published", "queried"),
+    [
+        ("caf\u00e9", "cafe\u0301"),
+        ("cafe\u0301", "caf\u00e9"),
+        ("caf\u00e9", "caf\u00e9"),
+        ("cafe\u0301", "cafe\u0301"),
+    ],
+)
+def test_nfc_nfd_queries_match_sqlite_projection(temp_sqlite_store, published, queried):
+    runtime = candidate_runtime(temp_sqlite_store)
+    asset = runtime.accept_asset(
+        build_control_plane_asset(name=published, content="accent evidence")
+    )
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    projection.rebuild()
+
+    expected = StoreQueryProjection(temp_sqlite_store).get_assets_by_name(queried)
+    assert projection.get_assets_by_name(queried) == expected
+    if published == queried:
+        assert expected == [asset]
+    else:
+        assert expected == []
+
+
+@pytest.mark.parametrize(
+    ("published", "queried"),
+    [("caf\u00e9", "cafe\u0301"), ("cafe\u0301", "caf\u00e9")],
+)
+def test_native_nfc_nfd_queries_match_sqlite_projection(
+    temp_sqlite_store, published, queried
+):
+    client = _native_client()
+    nonce = uuid4().hex[:8]
+    published_name = f"{published}-{nonce}"
+    queried_name = f"{queried}-{nonce}"
+    runtime = candidate_runtime(temp_sqlite_store)
+    asset = runtime.accept_asset(
+        build_control_plane_asset(name=published_name, content="accent evidence")
+    )
+    projection = _native_projection(temp_sqlite_store, runtime, client)
+    projection.rebuild()
+
+    assert projection.get_assets_by_name(queried_name) == []
+    assert temp_sqlite_store.get_assets_by_name(queried_name) == []
+    assert projection.get_assets_by_name(published_name) == [asset]
+    assert temp_sqlite_store.get_assets_by_name(published_name) == [asset]
+
+
+def test_rebuild_clears_stale_normalized_index_token_and_preserves_digest(
+    temp_sqlite_store,
+):
+    runtime = candidate_runtime(temp_sqlite_store)
+    nfd = "cafe\u0301"
+    asset = runtime.accept_asset(
+        build_control_plane_asset(name=nfd, content="accent evidence")
+    )
+    client = FakeRedis()
+    projection = _projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    assert (
+        snapshot.digest
+        == build_query_snapshot(temp_sqlite_store, domain_id=runtime.genesis.id).digest
+    )
+    generation = projection._generation_root(snapshot.digest)
+    stale_token = compute_content_hash(nfd)
+    exact_token = projection._index_token(nfd)
+    assert stale_token != exact_token
+    stale_key = f"{generation}:asset-name:{stale_token}"
+    exact_key = f"{generation}:asset-name:{exact_token}"
+    client.sadd(stale_key, asset.id)
+    client.sadd(stale_key, "asset:stale")
+
+    rebuilt = projection.rebuild()
+
+    assert rebuilt.digest == snapshot.digest
+    assert stale_key not in client.sets
+    assert client.sets[exact_key] == {asset.id}
+    assert projection.get_assets_by_name("caf\u00e9") == []
+    assert projection.get_assets_by_name(nfd) == [asset]
+
+
+def test_native_rebuild_clears_stale_normalized_index_token(temp_sqlite_store):
+    client = _native_client()
+    runtime = candidate_runtime(temp_sqlite_store)
+    nfd = f"cafe\u0301-{uuid4().hex[:8]}"
+    nfc = unicodedata.normalize("NFC", nfd)
+    assert nfd != nfc
+    asset = runtime.accept_asset(
+        build_control_plane_asset(name=nfd, content="accent evidence")
+    )
+    projection = _native_projection(temp_sqlite_store, runtime, client)
+    snapshot = projection.rebuild()
+    generation = projection._generation_root(snapshot.digest)
+    stale_token = compute_content_hash(nfd)
+    exact_token = projection._index_token(nfd)
+    assert stale_token != exact_token
+    stale_key = f"{generation}:asset-name:{stale_token}"
+    exact_key = f"{generation}:asset-name:{exact_token}"
+    client.sadd(stale_key, asset.id)
+
+    rebuilt = projection.rebuild()
+
+    assert rebuilt.digest == snapshot.digest
+    assert client.exists(stale_key) == 0
+    assert client.smembers(exact_key) == {asset.id}
+    assert projection.get_assets_by_name(nfc) == []
+    assert temp_sqlite_store.get_assets_by_name(nfc) == []
+    assert projection.get_assets_by_name(nfd) == [asset]
+
+
+def test_docker_redis_provisioning_command_failure_is_hard_failure():
+    calls = []
+
+    def failing_run(command, **kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(
+            command, 1, stdout="", stderr="image missing"
+        )
+
+    with pytest.raises(RuntimeError, match="Docker Redis provisioning failed"):
+        _start_docker_redis(
+            run=failing_run,
+            connect=lambda: True,
+            sleep=lambda _interval: None,
+        )
+    assert calls and calls[0][:4] == ["docker", "run", "--rm", "-d"]
+
+
+def test_docker_redis_unavailable_is_hard_failure():
+    def missing_docker(*args, **kwargs):
+        raise FileNotFoundError("docker")
+
+    with pytest.raises(RuntimeError, match="Docker Redis provisioning failed"):
+        _start_docker_redis(
+            run=missing_docker,
+            connect=lambda: True,
+            sleep=lambda _interval: None,
+        )
+
+
+def test_docker_redis_ping_timeout_is_hard_failure_and_removes_container():
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(list(command))
+        if command[:2] == ["docker", "run"]:
+            return subprocess.CompletedProcess(
+                command, 0, stdout="container-123\n", stderr=""
+            )
+        return subprocess.CompletedProcess(
+            command, 0, stdout="127.0.0.1:6399\n", stderr=""
+        )
+
+    attempts = []
+
+    def never_ready():
+        attempts.append(1)
+        return False
+
+    with pytest.raises(RuntimeError, match="did not answer PING"):
+        _start_docker_redis(
+            run=fake_run,
+            connect=never_ready,
+            sleep=lambda _interval: None,
+            max_attempts=3,
+            interval=0,
+        )
+    assert len(attempts) == 3
+    assert ["docker", "rm", "-f", "container-123"] in commands
+
+
+def test_configured_redis_url_takes_precedence(monkeypatch):
+    monkeypatch.setenv("AIG_REDIS_TEST_URL", "redis://127.0.0.1:1/0")
+    assert _native_redis_url() == "redis://127.0.0.1:1/0"

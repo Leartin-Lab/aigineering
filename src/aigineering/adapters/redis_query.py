@@ -362,7 +362,8 @@ class RedisQueryProjection:
 
     @staticmethod
     def _index_token(value: str) -> str:
-        return compute_content_hash(value)
+        # Match SQLite's exact UTF-8 comparison; never Unicode-normalize a key.
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
     def rebuild(self, *, fresh_store_factory=None) -> QuerySnapshot:
         """Build one certified generation; routed replacement requires a fresh source."""
@@ -415,7 +416,7 @@ class RedisQueryProjection:
                     generation,
                     assertion_id,
                     payload,
-                    self._decode("assertion", payload),
+                    self._decode("assertion", payload, expected_id=assertion_id),
                 )
             )
         return operations
@@ -804,7 +805,7 @@ class RedisQueryProjection:
                 payload = json.dumps(
                     value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
                 )
-                decoded = self._decode(kind, payload)
+                decoded = self._decode(kind, payload, expected_id=object_id)
                 operations.extend(
                     self._object_operations(generation, kind, object_id, payload)
                 )
@@ -1099,17 +1100,25 @@ class RedisQueryProjection:
         return self._consistent_fallback(fallback)
 
     @staticmethod
-    def _decode(kind: str, payload: str):
+    def _decode(kind: str, payload: str, *, expected_id: str | None = None):
         try:
             if kind == "asset":
-                return asset_from_query_json(payload)
-            if kind == "contract":
-                return contract_from_query_json(payload)
-            value = json.loads(payload)
+                value = asset_from_query_json(payload)
+            elif kind == "contract":
+                value = contract_from_query_json(payload)
+            else:
+                value = json.loads(payload)
         except (TypeError, ValueError) as exc:
             raise CorruptQueryProjection(f"invalid cached {kind}") from exc
-        if not isinstance(value, dict):
+        if not isinstance(value, dict) and kind not in {"asset", "contract"}:
             raise CorruptQueryProjection(f"cached {kind} must be an object")
+        identifier = (
+            value.get("id") if isinstance(value, dict) else getattr(value, "id", None)
+        )
+        if not isinstance(identifier, str) or not identifier:
+            raise CorruptQueryProjection(f"cached {kind} has invalid identity")
+        if expected_id is not None and identifier != expected_id:
+            raise CorruptQueryProjection(f"cached {kind} payload does not match key")
         if kind == "assertion" and not all(
             isinstance(value.get(field), str) and value[field]
             for field in ("definition_id", "content_id")
@@ -1120,27 +1129,77 @@ class RedisQueryProjection:
     def _one(self, kind, object_id, fallback):
         def read(client, generation, _meta):
             payload = client.get(f"{generation}:{kind}:{object_id}")
-            return fallback() if payload is None else self._decode(kind, payload)
+            member = client.sismember(f"{generation}:{kind}s", object_id)
+            if payload is None:
+                if member:
+                    raise CorruptQueryProjection(
+                        f"{kind} index references a missing payload"
+                    )
+                return fallback()
+            if not member:
+                raise CorruptQueryProjection(
+                    f"{kind} payload is not listed in the primary index"
+                )
+            return self._decode(kind, payload, expected_id=object_id)
 
         return self._cached(read, fallback)
 
-    def _many(self, kind, fallback, *, index=None):
+    def _many(self, kind, fallback, *, index=None, field=None):
         def read(client, generation, meta):
-            suffix = index if index is not None else f"{kind}s"
-            ids = sorted(client.smembers(f"{generation}:{suffix}"))
             if index is None:
+                ids = sorted(client.smembers(f"{generation}:{kind}s"))
                 if meta.get(f"{kind}_count") != str(len(ids)):
                     raise CorruptQueryProjection(f"{kind} index count mismatch")
-            elif not ids:
-                return fallback()
-            if not ids:
+                if not ids:
+                    return []
+                payloads = client.mget([f"{generation}:{kind}:{key}" for key in ids])
+                if any(payload is None for payload in payloads):
+                    raise CorruptQueryProjection(
+                        f"{kind} index references a missing payload"
+                    )
+                return [
+                    self._decode(kind, payload, expected_id=key)
+                    for key, payload in zip(ids, payloads, strict=True)
+                ]
+            if field is None:
+                raise AssertionError("secondary index reads require a field")
+            index_name, _, index_token = index.partition(":")
+            if not index_name or not index_token:
+                raise AssertionError("invalid secondary index name")
+            ids = sorted(client.smembers(f"{generation}:{index}"))
+            primary_ids = sorted(client.smembers(f"{generation}:{kind}s"))
+            if meta.get(f"{kind}_count") != str(len(primary_ids)):
+                raise CorruptQueryProjection(f"{kind} index count mismatch")
+            if not primary_ids:
+                if ids:
+                    raise CorruptQueryProjection(f"{kind} secondary index mismatch")
                 return []
-            payloads = client.mget([f"{generation}:{kind}:{key}" for key in ids])
+            payloads = client.mget(
+                [f"{generation}:{kind}:{key}" for key in primary_ids]
+            )
             if any(payload is None for payload in payloads):
                 raise CorruptQueryProjection(
                     f"{kind} index references a missing payload"
                 )
-            return [self._decode(kind, payload) for payload in payloads]
+            decoded = {}
+            expected: set[str] = set()
+            for key, payload in zip(primary_ids, payloads, strict=True):
+                value = self._decode(kind, payload, expected_id=key)
+                decoded[key] = value
+                value_field = (
+                    value.get(field)
+                    if isinstance(value, dict)
+                    else getattr(value, field, None)
+                )
+                if not isinstance(value_field, str):
+                    raise CorruptQueryProjection(
+                        f"cached {kind} has an invalid {field}"
+                    )
+                if self._index_token(value_field) == index_token:
+                    expected.add(key)
+            if set(ids) != expected:
+                raise CorruptQueryProjection(f"{kind} secondary index mismatch")
+            return [decoded[key] for key in ids]
 
         return self._cached(read, fallback)
 
@@ -1157,6 +1216,7 @@ class RedisQueryProjection:
             "asset",
             lambda: self._fallback.get_assets_by_name(name),
             index=f"asset-name:{self._index_token(name)}",
+            field="name",
         )
 
     def get_assets_by_definition(self, definition_hash: str) -> list:
@@ -1164,6 +1224,7 @@ class RedisQueryProjection:
             "asset",
             lambda: self._fallback.get_assets_by_definition(definition_hash),
             index=f"asset-definition:{self._index_token(definition_hash)}",
+            field="definition_hash",
         )
 
     def get_all_assets(self) -> list:
@@ -1191,7 +1252,7 @@ class RedisQueryProjection:
             batch = ids[start : start + _MAX_FILTER_SCRIPT_ROWS]
             values = client.mget([f"{generation}:assertion:{key}" for key in batch])
             for key, payload in zip(batch, values, strict=True):
-                value = self._decode("assertion", payload)
+                value = self._decode("assertion", payload, expected_id=key)
                 keys, proof = self._assertion_proof(generation, key, payload, value)
                 if proof not in proofs:
                     raise CorruptQueryProjection("invalid assertion proof")
