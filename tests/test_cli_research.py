@@ -54,11 +54,14 @@ def _configured_workspace(
         "PYTHONPATH",
         os.pathsep.join(item for item in (test_root, pythonpath) if item),
     )
-    if os.environ.get("AIGINEERING_COLLABORATION") == "redis":
-        url = os.environ.get("AIGINEERING_REDIS_URL", "")
-        if not url:
+    configured_mode = os.environ.get("AIGINEERING_COLLABORATION")
+    redis_url = os.environ.get("AIG_REDIS_TEST_URL")
+    if configured_mode == "redis":
+        if not os.environ.get("AIGINEERING_REDIS_URL") and redis_url:
+            monkeypatch.setenv("AIGINEERING_REDIS_URL", redis_url)
+        if not os.environ.get("AIGINEERING_REDIS_URL"):
             raise AssertionError("redis mode requires an explicit loopback endpoint")
-    elif redis_url := os.environ.get("AIG_REDIS_TEST_URL"):
+    elif redis_url:
         monkeypatch.setenv("AIGINEERING_REDIS_URL", redis_url)
     else:
         monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
