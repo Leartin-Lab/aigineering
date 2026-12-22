@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 
 from click.testing import CliRunner
 import pytest
@@ -21,10 +22,12 @@ from aigineering.agent.worker import WorkerExecutionError
 from aigineering.application import collaboration_backend
 from aigineering.asset_provenance import asset_production
 from aigineering.cli.main import cli
+from aigineering.core.actor_facts import load_effective_actor_keys
 from aigineering.core.causal_allowance import (
     allowance_available,
     fold_raw_allowance_records,
 )
+from aigineering.core.commitment import CandidateCommitter
 from aigineering.core.control_plane import build_control_plane_asset
 from aigineering.core.domain import load_genesis
 from aigineering.core.integrity import check_store_integrity
@@ -658,6 +661,77 @@ def _assert_allowance_conservation(store, contracts, rows, root):
     return totals
 
 
+def _golden_state(store, root_id):
+    rows = tuple(store.scan_runtime_records())
+    records = tuple(record for _revision, record in rows)
+    contracts = tuple(store.get_all_contracts())
+    contracts_by_id = {contract.id: contract for contract in contracts}
+    root = contracts_by_id[root_id]
+    allowance = {}
+    for contract in contracts:
+        raw = fold_raw_allowance_records(contract.id, records)
+        assert raw is not None
+        allowance[contract.id] = (
+            raw.grant_count,
+            raw.granted_total,
+            raw.reserved_total,
+            raw.returned_in_total,
+            raw.returned_out_total,
+            raw.extinguished_total,
+        )
+    status = project_task_status(root, store)
+    selected = selected_output_assets(root, store)
+    assets = tuple(store.get_all_assets())
+    return {
+        "revision": store.get_runtime_revision(),
+        "record_count": len(records),
+        "record_ids": tuple(sorted(record.id for record in records)),
+        "asset_ids": tuple(sorted(asset.id for asset in assets)),
+        "contract_ids": tuple(sorted(contract.id for contract in contracts)),
+        "digest": store.runtime_materialization_digest(),
+        "allowance": allowance,
+        "status": {
+            "status": status["status"],
+            "terminal": status["terminal"],
+            "ok": status["ok"],
+            "outputs_satisfied": status["outputs_satisfied"],
+            "outputs": dict(status["outputs"]),
+            "rejection_count": status["rejection_count"],
+            "recovery_count": status["recovery_count"],
+        },
+        "selected_outputs": {name: asset.id for name, asset in selected.items()},
+        "tool_observations": tuple(
+            sorted(
+                (asset.id, asset.content_hash)
+                for asset in assets
+                if asset.name.startswith("tool_observation_")
+            )
+        ),
+        "failed_invocations": sum(
+            1 for record in records if record.record_type == "worker.invocation_failed"
+        ),
+        "tool_execution_contracts": sum(
+            1
+            for contract in contracts
+            if "tool-execution" in contract.worker_capabilities
+        ),
+        "attestations": sum(
+            1 for record in records if record.record_type == "asset.attested"
+        ),
+        "qualifications": sum(
+            1 for record in records if record.record_type == "output.qualified"
+        ),
+    }
+
+
+def _golden_business_state(state):
+    return {
+        key: value
+        for key, value in state.items()
+        if key not in {"revision", "record_count", "record_ids", "digest"}
+    }
+
+
 def _publish_sealed_control(store, workspace, monkeypatch, sealed_marker):
     sealed = replace(
         build_control_plane_asset(
@@ -721,12 +795,42 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
         include_verifier=True,
     )
     assert not marker.exists()
-    result = _run_configured(workspace, config, timeout=60)
+    captured_commits = []
+    captured_lock = threading.Lock()
+    original_commit = CandidateCommitter.commit
+
+    def capture_commit(self, candidate, genesis=None, **kwargs):
+        decision = original_commit(self, candidate, genesis, **kwargs)
+        if decision.accepted and not decision.replayed:
+            with captured_lock:
+                captured_commits.append((candidate, decision))
+        return decision
+
+    with monkeypatch.context() as capture_context:
+        capture_context.setattr(CandidateCommitter, "commit", capture_commit)
+        result = _run_configured(workspace, config, timeout=60)
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     root_id = payload["contract_id"]
     assert payload["completed"] is True
     assert payload["status"] == "complete"
+    acceptance_commits = [
+        (candidate, decision)
+        for candidate, decision in captured_commits
+        if any(effect.effect_type == "asset.attest" for effect in candidate.effects)
+    ]
+    assert len(acceptance_commits) == 1
+    replayed_candidate, replay_original_decision = acceptance_commits[0]
+    assert replay_original_decision.accepted is True
+    assert replay_original_decision.replayed is False
+    assert replayed_candidate.actor_id == "measurement-verifier"
+    assert replayed_candidate.claim_binding is not None
+    assert tuple(effect.effect_type for effect in replayed_candidate.effects) == (
+        "asset.content.publish",
+        "asset.definition.publish",
+        "asset.assert",
+        "asset.attest",
+    )
 
     store_path = workspace / ".aig" / "store.db"
     aig_dir = store_path.parent
@@ -1302,6 +1406,187 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
     baseline_sha = sha256_file(store_path)
     assert baseline_sha == post_sealed_sha
 
+    # 9a. Exact authenticated Candidate replay on an independent Store copy.
+    replay_original_sha = sha256_file(store_path)
+    replay_copy_path = tmp_path / "golden-replay-copy.sqlite"
+    shutil.copyfile(store_path, replay_copy_path)
+    replay_copy_sha = sha256_file(replay_copy_path)
+    with SQLiteStore(str(replay_copy_path)) as replay_store:
+        replay_genesis = load_genesis(replay_store)
+        assert replay_genesis.id == genesis.id
+        replay_before = _golden_state(replay_store, root_id)
+        publication_before = replay_store.read_candidate_publication(
+            replayed_candidate.id
+        )
+        assert publication_before
+        original_receipts = [
+            record
+            for record in publication_before
+            if record.record_type == "candidate.received"
+        ]
+        original_heads = [
+            record
+            for record in publication_before
+            if record.record_type == "candidate.committed"
+        ]
+        assert len(original_receipts) == 1
+        assert len(original_heads) == 1
+        original_receipt = original_receipts[0]
+        original_head = original_heads[0]
+        assert original_receipt.payload["candidate_id"] == replayed_candidate.id
+        assert original_receipt.payload["actor_id"] == replayed_candidate.actor_id
+        assert original_receipt.payload["key_id"] == replayed_candidate.key_id
+        assert original_receipt.payload["signature"] == (replayed_candidate.signature)
+        assert original_head.payload["candidate_id"] == replayed_candidate.id
+        original_member_ids = tuple(original_head.payload["committed_record_ids"])
+        assert len(original_member_ids) >= 4
+        assert publication_before[0] == original_receipt
+        assert publication_before[-1] == original_head
+        effective_keys = load_effective_actor_keys(replay_store, replay_genesis)
+        current_key = next(
+            key
+            for key in effective_keys
+            if key.actor_id == replayed_candidate.actor_id
+            and key.key_id == replayed_candidate.key_id
+        )
+        assert current_key.revoked is False
+        assert current_key.kind == replayed_candidate.signature_kind
+        assert "worker.submit" in current_key.capabilities
+        registration = replay_store.get_worker_registration(replayed_candidate.actor_id)
+        assert registration is not None and registration.enabled
+        assert registration.key_id == replayed_candidate.key_id
+
+        def forbid_fresh_predicate():
+            raise AssertionError(
+                "authenticated replay must not evaluate a fresh-action predicate"
+            )
+
+        replay_decision = CandidateCommitter(replay_store, replay_store).commit(
+            replayed_candidate,
+            replay_genesis,
+            validate_fresh=forbid_fresh_predicate,
+        )
+        replay_after = _golden_state(replay_store, root_id)
+    replay_original_sha_after = sha256_file(store_path)
+    replay_copy_sha_after = sha256_file(replay_copy_path)
+    assert replay_decision.accepted is True
+    assert replay_decision.replayed is True
+    assert replay_decision.candidate_id == replayed_candidate.id
+    assert replay_decision.runtime_records == publication_before
+    replay_receipts = [
+        record
+        for record in replay_decision.runtime_records
+        if record.record_type == "candidate.received"
+    ]
+    replay_heads = [
+        record
+        for record in replay_decision.runtime_records
+        if record.record_type == "candidate.committed"
+    ]
+    assert replay_receipts == [original_receipt]
+    assert replay_heads == [original_head]
+    assert replay_decision.runtime_records[0] == publication_before[0]
+    assert replay_decision.runtime_records[-1] == publication_before[-1]
+    replay_member_ids = tuple(
+        record.id for record in replay_decision.runtime_records[1:-1]
+    )
+    assert replay_member_ids == original_member_ids
+    assert all(
+        replayed == original
+        for replayed, original in zip(
+            replay_decision.runtime_records,
+            publication_before,
+            strict=True,
+        )
+    )
+    assert {
+        "asset.attested",
+        "output.qualified",
+        "asset.committed",
+        "claim.submitted",
+    } <= {record.record_type for record in replay_decision.runtime_records}
+    assert replay_after == replay_before
+    assert replay_after["revision"] == replay_before["revision"]
+    assert replay_after["record_count"] == replay_before["record_count"]
+    assert replay_after["record_ids"] == replay_before["record_ids"]
+    assert replay_after["digest"] == replay_before["digest"]
+    assert replay_after["allowance"] == replay_before["allowance"]
+    assert replay_after["status"] == replay_before["status"]
+    assert replay_after["selected_outputs"] == replay_before["selected_outputs"]
+    assert replay_after["tool_observations"] == replay_before["tool_observations"]
+    assert replay_after["failed_invocations"] == replay_before["failed_invocations"]
+    assert replay_original_sha_after == replay_original_sha == baseline_sha
+    assert replay_copy_sha_after == replay_copy_sha
+
+    # 9b. Cheap negative: tampered signature must be audit-only, no effect.
+    negative_path = tmp_path / "golden-replay-negative.sqlite"
+    shutil.copyfile(store_path, negative_path)
+    with SQLiteStore(str(negative_path)) as negative_store:
+        negative_genesis = load_genesis(negative_store)
+        negative_before = _golden_state(negative_store, root_id)
+        prefix, _, signature_body = replayed_candidate.signature.partition(":")
+        assert prefix == "ed25519" and signature_body
+        replacement = "A" if signature_body[0] != "A" else "B"
+        tampered_candidate = replace(
+            replayed_candidate,
+            signature=f"{prefix}:{replacement}{signature_body[1:]}",
+        )
+        assert tampered_candidate.id == replayed_candidate.id
+        assert tampered_candidate.signature != replayed_candidate.signature
+        negative_decision = CandidateCommitter(negative_store, negative_store).commit(
+            tampered_candidate, negative_genesis
+        )
+        negative_after = _golden_state(negative_store, root_id)
+        negative_records = tuple(
+            record for _, record in negative_store.scan_runtime_records()
+        )
+    assert negative_decision.accepted is False
+    assert negative_decision.replayed is False
+    assert negative_decision.assets == ()
+    assert negative_decision.contracts == ()
+    rejection_records = [
+        record
+        for record in negative_decision.runtime_records
+        if record.record_type == "candidate.authentication_rejected"
+    ]
+    assert len(rejection_records) == 1
+    assert "signature" in str(rejection_records[0].payload["reason"]).lower()
+    assert {record.record_type for record in negative_decision.runtime_records} <= {
+        "candidate.authentication_rejected",
+        "trace.recorded",
+    }
+    assert _golden_business_state(negative_after) == _golden_business_state(
+        negative_before
+    )
+    negative_before_ids = set(negative_before["record_ids"])
+    new_negative_records = [
+        record for record in negative_records if record.id not in negative_before_ids
+    ]
+    assert new_negative_records
+    assert {record.record_type for record in new_negative_records} <= {
+        "candidate.authentication_rejected",
+        "trace.recorded",
+    }
+    assert (
+        sum(
+            1
+            for record in negative_records
+            if record.record_type == "candidate.received"
+            and record.payload.get("candidate_id") == replayed_candidate.id
+        )
+        == 1
+    )
+    assert (
+        sum(
+            1
+            for record in negative_records
+            if record.record_type == "candidate.committed"
+            and record.payload.get("candidate_id") == replayed_candidate.id
+        )
+        == 1
+    )
+    assert sha256_file(store_path) == baseline_sha
+
     audit_result = runner.invoke(
         cli, ["-C", str(workspace), "task", "audit", root_id, "--json"]
     )
@@ -1509,9 +1794,38 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
             "replay_exit_code": replay_result.exit_code,
             "replay_output": replay_payload,
             "replay_configured_run": (
-                "unmet: aig run --config writes no .aig/sessions manifest or "
-                "trace JSONL export; aig replay --all returns [] (exit 0)"
+                "diagnostic-only session replay: aig run --config writes no "
+                ".aig/sessions manifest or trace JSONL export; aig replay --all "
+                "returns [] (exit 0); authenticated Candidate replay is asserted "
+                "separately on an independent Store copy"
             ),
+            "authenticated_replay": {
+                "candidate_id": replayed_candidate.id,
+                "actor_id": replayed_candidate.actor_id,
+                "effect_types": [
+                    effect.effect_type for effect in replayed_candidate.effects
+                ],
+                "replayed": replay_decision.replayed,
+                "accepted": replay_decision.accepted,
+                "receipt_id": original_receipt.id,
+                "head_id": original_head.id,
+                "member_count": len(original_member_ids),
+                "receipt_head_members_equal": (
+                    replay_decision.runtime_records == publication_before
+                ),
+                "revision_before": replay_before["revision"],
+                "revision_after": replay_after["revision"],
+                "fact_count_before": replay_before["record_count"],
+                "fact_count_after": replay_after["record_count"],
+                "original_store_sha_before": replay_original_sha,
+                "original_store_sha_after": replay_original_sha_after,
+                "copy_sha_before": replay_copy_sha,
+                "copy_sha_after": replay_copy_sha_after,
+                "negative_accepted": negative_decision.accepted,
+                "negative_record_types": sorted(
+                    {record.record_type for record in new_negative_records}
+                ),
+            },
             "export_transient_sidecars": transient_after_export,
             "audit_transient_sidecars": extras,
             "phases": list(phases) + ["read_only_audit_reopen_replay_rebuild"],
