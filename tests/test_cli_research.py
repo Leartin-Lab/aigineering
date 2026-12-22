@@ -1506,6 +1506,8 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
             "expected_revision": expected_revision,
             "expected_digest": expected_digest,
             "trace_record_count": trace_record_count,
+            "replay_exit_code": replay_result.exit_code,
+            "replay_output": replay_payload,
             "replay_configured_run": (
                 "unmet: aig run --config writes no .aig/sessions manifest or "
                 "trace JSONL export; aig replay --all returns [] (exit 0)"
