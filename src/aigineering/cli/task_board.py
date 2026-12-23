@@ -22,6 +22,7 @@ from aigineering.cli._common import (
 from aigineering.cli.task_acceptance import acceptance_guidance
 from aigineering.cli._retry_result import emit_retry_error, emit_retry_success
 from aigineering.cli._task_batch import (
+    BatchCollection,
     collect_task_batch,
     emit_batch,
     new_batch_key_base,
@@ -31,6 +32,7 @@ from aigineering.cli._task_batch import (
 )
 from aigineering.core.domain import load_genesis
 from aigineering.core.output_satisfaction import selected_output_assets
+from aigineering.protocol.wire import contract_to_dict
 from aigineering.runtime_services import RedisSyncPending
 from aigineering.task_publication import (
     RetryPublicationRejected,
@@ -109,10 +111,9 @@ def _retry_batch_context():
     try:
         load_genesis(store)
         collaboration_service(store).sync()
-        return store, load_task_view_query_context(store)
-    except Exception:
+        return load_task_view_query_context(store)
+    finally:
         store.close()
-        raise
 
 
 def _emit_success(data, revision: int, as_json: bool) -> None:
@@ -837,6 +838,102 @@ def _cancel_rejection_human_message(data: object, message: str) -> str:
     return message
 
 
+_RETRY_SNAPSHOT_CONFLICT_MESSAGE = (
+    "Task retry snapshot unavailable (TaskViewQueryMismatch)"
+)
+
+
+class _RetrySnapshotConflict(Exception):
+    """One batch retry target no longer matches its frozen snapshot row."""
+
+    def __init__(self, revision: int):
+        super().__init__(_RETRY_SNAPSHOT_CONFLICT_MESSAGE)
+        self.revision = revision
+
+
+def _retry_contract_matches(live, frozen) -> bool:
+    """Compare complete serialized Contract values, not object identity."""
+    return contract_to_dict(live) == contract_to_dict(frozen)
+
+
+def _retry_batch_rejection_result(exc):
+    """Map expected batch rejection types to the shared per-item row shape."""
+    if isinstance(exc, _RetrySnapshotConflict):
+        return None, exc.revision
+    return exc.data, exc.revision
+
+
+def _is_retry_snapshot_conflict_row(row) -> bool:
+    """Recognize only the placeholder row emitted for a snapshot conflict."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("ok") is not False or row.get("outcome") != "rejected":
+        return False
+    if row.get("candidate_accepted") is not None:
+        return False
+    if row.get("command_attempted") is not False:
+        return False
+    missing_conflict_keys = (
+        "data" not in row
+        and "facts_retained" not in row
+        and "fact_ids" not in row
+        and "candidate_id" not in row
+        and "idempotency_key" not in row
+        and "relay_pending" not in row
+    )
+    if not missing_conflict_keys:
+        return False
+    error = row.get("error")
+    return (
+        isinstance(error, dict)
+        and error.get("code") == "rejected"
+        and error.get("message") == _RETRY_SNAPSHOT_CONFLICT_MESSAGE
+    )
+
+
+def _normalize_retry_batch_collection(
+    collection: BatchCollection, revision: int
+) -> BatchCollection:
+    """Rewrite conflict placeholders and recompute exact batch counts."""
+    results = []
+    normalized = False
+    for row in collection.data.get("results", ()):
+        if _is_retry_snapshot_conflict_row(row):
+            normalized = True
+            results.append(
+                {
+                    "contract_id": row["contract_id"],
+                    "ok": False,
+                    "outcome": "not_attempted",
+                    "candidate_accepted": None,
+                    "command_attempted": False,
+                    "error": {
+                        "code": "query_unavailable",
+                        "message": _RETRY_SNAPSHOT_CONFLICT_MESSAGE,
+                    },
+                    "revision": revision,
+                }
+            )
+        else:
+            results.append(row)
+    if not normalized:
+        return collection
+    succeeded = sum(row.get("outcome") == "accepted" for row in results)
+    pending = sum(row.get("outcome") == "redis_sync_pending" for row in results)
+    unknown = sum(row.get("outcome") == "outcome_unknown" for row in results)
+    not_attempted = sum(row.get("outcome") == "not_attempted" for row in results)
+    data = dict(collection.data)
+    data.update(
+        results=results,
+        success_count=succeeded,
+        failed_count=len(results) - succeeded,
+        pending_count=pending,
+        unknown_count=unknown,
+        not_attempted_count=not_attempted,
+    )
+    return BatchCollection(data, collection.revision, collection.unexpected)
+
+
 @click.command("retry")
 @click.argument("contract_ids", nargs=-1, required=True)
 @click.option("--json", "as_json", is_flag=True, help="Output a JSON envelope.")
@@ -850,13 +947,23 @@ def task_retry(contract_ids: tuple[str, ...], as_json: bool) -> None:
     query_context = None
     try:
         store, query_context = _retry_snapshot_context()
-        if query_context.get_contract(contract_id) is None:
+        frozen = query_context.get_contract(contract_id)
+        if frozen is None:
             raise LookupError(f"Contract {contract_id!r} does not exist")
         if store.get_runtime_revision() != query_context.revision:
             raise TaskViewQueryMismatch(
                 "retry Store revision changed since the frozen snapshot"
             )
-        data, revision = retry_local_task_result(store, contract_id)
+        live = store.get_contract(contract_id)
+        if live is None:
+            raise LookupError(f"Contract '{contract_id}' not found")
+        if not _retry_contract_matches(live, frozen):
+            raise TaskViewQueryMismatch(
+                "retry target Contract differs from frozen snapshot"
+            )
+        data, revision = retry_local_task_result(
+            store, contract_id, frozen_contract=frozen
+        )
     except TaskViewQueryMismatch as exc:
         _emit_failure(
             _safe_error("Task retry snapshot unavailable", exc),
@@ -879,9 +986,8 @@ def _task_retry_batch(contract_ids: tuple[str, ...], as_json: bool) -> None:
         _emit_failure(str(exc), None, as_json, code="invalid_input")
         return
     correlation_id = new_batch_key_base("retry-correlation")
-    context = None
     try:
-        context = _retry_batch_context()
+        query_context = _retry_batch_context()
     except FileNotFoundError:
         _emit_failure(
             "Initialize this workspace before retrying tasks.",
@@ -902,17 +1008,57 @@ def _task_retry_batch(contract_ids: tuple[str, ...], as_json: bool) -> None:
         _emit_internal_error(
             _safe_error("Task batch preflight failed", exc), exc, None, as_json
         )
-    snapshot, query_context = context
+    publication_store = None
     try:
+        try:
+            publication_store = persistent_store()
+            if publication_store.get_runtime_revision() != query_context.revision:
+                raise TaskViewQueryMismatch(
+                    "retry Store revision changed since the frozen snapshot"
+                )
+        except TaskViewQueryMismatch as exc:
+            _emit_failure(
+                _safe_error("Task retry snapshot unavailable", exc),
+                query_context.revision,
+                as_json,
+                code="query_unavailable",
+            )
+        except FileNotFoundError:
+            _emit_failure(
+                "Initialize this workspace before retrying tasks.",
+                None,
+                as_json,
+                code="workspace_not_initialized",
+            )
+        except (RedisSyncPending, QueryProjectionUnavailable):
+            _emit_failure(
+                "Required Redis collaboration is unavailable.",
+                None,
+                as_json,
+                code="redis_unavailable",
+            )
+        except Exception as exc:
+            _emit_internal_error(
+                _safe_error("Task batch preflight failed", exc), exc, None, as_json
+            )
 
         def invoke(contract_id: str, _key: str | None) -> tuple[dict, int]:
-            if query_context.get_contract(contract_id) is None:
+            frozen = query_context.get_contract(contract_id)
+            if frozen is None:
                 raise LookupError(f"Contract {contract_id!r} does not exist")
-            store = persistent_store()
+            live = publication_store.get_contract(contract_id)
+            if live is None:
+                raise LookupError(f"Contract '{contract_id}' not found")
             try:
-                return retry_local_task_result(store, contract_id)
-            finally:
-                store.close()
+                if not _retry_contract_matches(live, frozen):
+                    raise TaskViewQueryMismatch(
+                        "retry target Contract differs from frozen snapshot"
+                    )
+                return retry_local_task_result(
+                    publication_store, contract_id, frozen_contract=frozen
+                )
+            except TaskViewQueryMismatch as exc:
+                raise _RetrySnapshotConflict(query_context.revision) from exc
 
         collection = collect_task_batch(
             ids,
@@ -920,13 +1066,18 @@ def _task_retry_batch(contract_ids: tuple[str, ...], as_json: bool) -> None:
             batch_key_base=correlation_id,
             key_for_target=lambda _contract_id: None,
             invoke=invoke,
-            expected_rejection_types=(RetryPublicationRejected,),
-            rejection_result=lambda exc: (exc.data, exc.revision),
+            expected_rejection_types=(
+                RetryPublicationRejected,
+                _RetrySnapshotConflict,
+            ),
+            rejection_result=_retry_batch_rejection_result,
             include_operation_revision=True,
             batch_field="batch_correlation_id",
         )
     finally:
-        snapshot.close()
+        if publication_store is not None:
+            publication_store.close()
+    collection = _normalize_retry_batch_collection(collection, query_context.revision)
     emit_batch(collection, as_json=as_json, emit_json=_output_json)
 
 

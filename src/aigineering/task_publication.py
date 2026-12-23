@@ -240,10 +240,12 @@ def _funded_recovery_rejection_result(store, decision, key):
     )
 
 
-def retry_local_task_result(store, contract_id: str) -> tuple[dict, int]:
+def retry_local_task_result(
+    store, contract_id: str, *, frozen_contract: Contract | None = None
+) -> tuple[dict, int]:
     """Publish a deterministic retry and return the exact signed result view."""
     _original, _proposed, data, revision = _retry_local_task_operation(
-        store, contract_id
+        store, contract_id, frozen_contract=frozen_contract
     )
     return data, revision
 
@@ -256,10 +258,17 @@ def retry_local_task(store, contract_id: str) -> tuple[Contract, Contract]:
     return original, proposed
 
 
-def _retry_local_task_operation(store, contract_id: str):
-    original = store.get_contract(contract_id)
-    if original is None:
-        raise LookupError(f"Contract '{contract_id}' not found")
+def _retry_local_task_operation(
+    store, contract_id: str, *, frozen_contract: Contract | None = None
+):
+    if frozen_contract is None:
+        original = store.get_contract(contract_id)
+        if original is None:
+            raise LookupError(f"Contract '{contract_id}' not found")
+    else:
+        if frozen_contract.id != contract_id:
+            raise ValueError("frozen contract ID does not match target contract_id")
+        original = frozen_contract
     proposed = retry_contract(original)
     key = f"retry:{original.id}:{proposed.id}"
     effect = contract_declaration_effect(proposed)
