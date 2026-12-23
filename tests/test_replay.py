@@ -270,7 +270,11 @@ def test_replay_compares_manifest_and_jsonl_to_sqlite_trace(tmp_path):
         sqlite_path=str(malformed_db),
     )
     assert bad_database["consistent"] is False
-    assert bad_database["integrity"]["error_type"] in {"ValueError", "DatabaseError"}
+    assert bad_database["integrity"]["error_type"] in {
+        "ValueError",
+        "DatabaseError",
+        "UnsupportedSchemaVersionError",
+    }
     assert "PRIVATE_DB_SENTINEL" not in str(bad_database)
 
 

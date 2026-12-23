@@ -219,9 +219,9 @@ def _connection_scope(method):
 def _readonly_connect_target(source_path: Path) -> tuple[str, str | None]:
     """Return a read-only connect URI that never writes into source_path's dir.
 
-    A clean Store opens with ``immutable=1``. Pending WAL with existing
-    sidecars keeps ``mode=ro`` so live writer updates remain visible without
-    creating files. Pending WAL without ``-shm`` uses a private temporary copy
+    A clean Store opens with ``immutable=1``. Existing WAL sidecars keep
+    ``mode=ro`` so SQLite joins the live WAL/SHM lock protocol without creating
+    files. Pending WAL without ``-shm`` uses a private temporary db+WAL copy
     because ``mode=ro`` would create ``-shm`` next to the source.
     """
     if not _has_pending_wal(source_path):

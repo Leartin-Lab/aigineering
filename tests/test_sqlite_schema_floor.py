@@ -546,3 +546,41 @@ def test_read_only_audit_with_pending_wal_leaves_source_directory_untouched(
     assert _entries(path) == before_entries
     assert not Path(f"{path}-shm").exists()
     assert list(private.iterdir()) == []
+
+
+def test_live_wal_with_shm_precheck_uses_live_mode_ro_without_copying_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aigineering.core.sqlite_migrations import read_schema_version_readonly
+
+    path = tmp_path / "live.db"
+    _native_store(path)
+    private = _private_temp_directory(tmp_path, monkeypatch)
+    writer = SQLiteStore(str(path))
+    try:
+        writer.add_contract(Contract(id="live-contract", name="live-contract"))
+        assert Path(f"{path}-wal").stat().st_size > 0
+        before_entries = _entries(path)
+        before_sha = _sha256(path)
+        calls: list[object] = []
+        original = sqlite3.connect
+
+        def record(*args, **kwargs):
+            calls.append(args[0] if args else kwargs.get("database"))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", record)
+        assert read_schema_version_readonly(path) == 24
+        readonly_uris = [
+            str(uri) for uri in calls if isinstance(uri, str) and "mode=ro" in uri
+        ]
+        assert readonly_uris
+        assert all("immutable=1" not in uri for uri in readonly_uris)
+        assert all(str(path.resolve().as_uri()) in uri for uri in readonly_uris)
+        assert _entries(path) == before_entries
+        assert _sha256(path) == before_sha
+        assert list(private.iterdir()) == []
+    finally:
+        writer.close()
+    with SQLiteStore(str(path)) as reader:
+        assert reader.get_contract("live-contract").name == "live-contract"

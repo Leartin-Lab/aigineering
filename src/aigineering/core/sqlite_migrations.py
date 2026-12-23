@@ -137,12 +137,20 @@ def _has_pending_wal(path: Path) -> bool:
 
 
 def _copy_database_for_readonly(path: Path, destination: Path) -> Path:
+    """Copy db + WAL only; never open/copy ``-shm`` in-process.
+
+    SQLite WAL locks live on the ``-shm`` inode. Reading or copying that file
+    through a plain fd and closing it can drop this process's POSIX record
+    locks, letting another connection checkpoint and delete a live WAL. The
+    copy is only used when no ``-shm`` exists (so no live SQLite WAL
+    connection can be attached), and SQLite rebuilds a private shm for the
+    copy from the copied db + WAL.
+    """
     copy = destination / path.name
     shutil.copyfile(path, copy)
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{path}{suffix}")
-        if sidecar.is_file():
-            shutil.copyfile(sidecar, Path(f"{copy}{suffix}"))
+    wal = Path(f"{path}-wal")
+    if wal.is_file():
+        shutil.copyfile(wal, Path(f"{copy}-wal"))
     return copy
 
 
@@ -152,14 +160,17 @@ def safe_readonly_connection(db_path: str | Path) -> Iterator[sqlite3.Connection
 
     A clean Store (no non-empty ``-wal``) opens the original with
     ``immutable=1``; that creates no sidecars and is safe because no pending
-    WAL frames exist. When a non-empty ``-wal`` is present, ``immutable=1``
-    would read stale data and ``mode=ro`` would create ``-shm`` next to the
-    source, so db + ``-wal`` (+ ``-shm`` if present) are copied into a private
-    temporary directory and read there. Only that pending-WAL case pays the
-    copy cost.
+    WAL frames exist. When live WAL sidecars exist, open the original with
+    ``mode=ro`` so SQLite participates in the existing WAL/SHM lock protocol
+    without creating files. Only a pending WAL without ``-shm`` (no live WAL
+    connection can exist) is copied into a private temporary directory.
     """
     path = Path(db_path)
-    if _has_pending_wal(path):
+    wal = Path(f"{path}-wal")
+    shm = Path(f"{path}-shm")
+    if shm.exists() and wal.exists():
+        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    elif _has_pending_wal(path):
         with tempfile.TemporaryDirectory(prefix="aigineering-readonly-") as tmp:
             copy = _copy_database_for_readonly(path, Path(tmp))
             connection = sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True)
@@ -168,9 +179,10 @@ def safe_readonly_connection(db_path: str | Path) -> Iterator[sqlite3.Connection
             finally:
                 connection.close()
         return
-    connection = sqlite3.connect(
-        f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True
-    )
+    else:
+        connection = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True
+        )
     try:
         yield connection
     finally:
