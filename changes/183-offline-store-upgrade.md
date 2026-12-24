@@ -66,3 +66,14 @@ normally. An existing database with user schema objects but no valid
 on stale pre-lock observations. Historical migration steps remain available to
 that new-database initializer and the explicitly selected offline upgrade path;
 ordinary opening cannot use them to migrate an existing old Store.
+
+Platform qualification for this change is scoped to the Python/SQLite
+file-Store path: Windows local Store creation, reopen, audit, explicit offline
+upgrade and reconstruction without Redis; Linux container deployment and
+Redis-backed operation are validated separately from the Ubuntu CI runner.
+This scope does not qualify the POSIX-only Fleet service or real-time task-log
+process-group capture on Windows; those optional process-control surfaces retain
+their narrower platform requirements. A Windows CI runner alone does not prove
+behavior under every ordinary-user policy, including symlink privilege
+configuration. CI configuration and local runs are not remote runner evidence;
+the actual matrix results are recorded separately.
