@@ -464,10 +464,8 @@ def test_live_generation_stop_uses_metadata_request_not_pid_signal(tmp_path):
         os.close(lock_fd)
 
 
-@_requires_posix_fleet
 def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypatch):
-    service_dir = _service_dir(tmp_path)
-    state_path = service_dir / "state.json"
+    state_path = tmp_path / "state.json"
     generation = "e" * 32
     initial = {
         "schema": "aig-fleet-service-v1",
@@ -478,12 +476,20 @@ def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypa
         "registration_versions": [],
         "error_code": None,
     }
-    write_service_metadata(state_path, initial)
+    persisted_state = dict(initial)
+
+    def read_state(_path):
+        return dict(persisted_state)
+
+    def write_state(_path, payload):
+        persisted_state.clear()
+        persisted_state.update(payload)
+
+    monkeypatch.setattr(fleet_service_module, "read_service_metadata", read_state)
 
     ready_writer_entered = threading.Event()
     release_ready_writer = threading.Event()
     stop_writer_started = threading.Event()
-    original_write = fleet_service_module.write_service_metadata
 
     def pause_old_ready_write(path, payload):
         if (
@@ -492,7 +498,7 @@ def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypa
         ):
             ready_writer_entered.set()
             assert release_ready_writer.wait(timeout=2)
-        original_write(path, payload)
+        write_state(path, payload)
 
     monkeypatch.setattr(
         fleet_service_module, "write_service_metadata", pause_old_ready_write
@@ -527,16 +533,14 @@ def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypa
     assert not ready_writer.is_alive()
     assert not stopping_writer.is_alive()
 
-    state = read_service_metadata(state_path)
+    state = read_state(state_path)
     assert state is not None
     assert state["state"] == "stopping"
     assert state["active_slots"] == 1
 
 
-@_requires_posix_fleet
-def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
-    service_dir = _service_dir(tmp_path)
-    state_path = service_dir / "state.json"
+def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
     generation = "f" * 32
     initial = {
         "schema": "aig-fleet-service-v1",
@@ -547,13 +551,23 @@ def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
         "registration_versions": [],
         "error_code": None,
     }
-    write_service_metadata(state_path, initial)
+    persisted_state = dict(initial)
+    monkeypatch.setattr(
+        fleet_service_module,
+        "read_service_metadata",
+        lambda _path: dict(persisted_state),
+    )
+    monkeypatch.setattr(
+        fleet_service_module,
+        "write_service_metadata",
+        lambda _path, payload: persisted_state.update(payload),
+    )
 
     fleet_service_module._update_state(
         state_path, initial, state="ready", active_slots=0
     )
 
-    state = read_service_metadata(state_path)
+    state = dict(persisted_state)
     assert state is not None
     assert state["state"] == "stopping"
     # Late slot accounting remains observable without reopening admission.
@@ -568,12 +582,10 @@ def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
         ("degraded", 0, "degraded"),
     ],
 )
-@_requires_posix_fleet
 def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
-    tmp_path, terminal_state, active_slots, error_code
+    tmp_path, monkeypatch, terminal_state, active_slots, error_code
 ):
-    service_dir = _service_dir(tmp_path)
-    state_path = service_dir / "state.json"
+    state_path = tmp_path / "state.json"
     generation = "a" * 32
     terminal = {
         "schema": "aig-fleet-service-v1",
@@ -584,8 +596,21 @@ def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
         "registration_versions": ["registration-v1"],
         "error_code": error_code,
     }
-    write_service_metadata(state_path, terminal)
-    before = state_path.read_bytes()
+    persisted_state = dict(terminal)
+    writes = []
+    monkeypatch.setattr(
+        fleet_service_module,
+        "read_service_metadata",
+        lambda _path: dict(persisted_state),
+    )
+
+    def capture_write(_path, payload):
+        writes.append(dict(payload))
+        persisted_state.clear()
+        persisted_state.update(payload)
+
+    monkeypatch.setattr(fleet_service_module, "write_service_metadata", capture_write)
+    before = dict(persisted_state)
     gate = PullAdmissionGate()
 
     class ImmediateStopEvent:
@@ -608,7 +633,8 @@ def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
 
     assert gate.closed
     assert stop_event.was_set
-    assert state_path.read_bytes() == before
+    assert persisted_state == before
+    assert writes == []
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
