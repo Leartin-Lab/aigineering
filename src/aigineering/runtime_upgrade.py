@@ -66,6 +66,10 @@ _FAILURE_POLICIES: dict[str, tuple[str, tuple[str, ...]]] = {
         "Backup target already exists; refusing to overwrite it.",
         ("Keep the existing backup and choose a fresh backup directory.",),
     ),
+    "backup_directory_unsafe": (
+        "Backup directory permissions are too broad; refusing to use it.",
+        ("Use a private backup directory accessible only to its owner.",),
+    ),
     "backup_failed": (
         "Backup creation failed; no migration was started.",
         ("Check the backup location and available space.",),
@@ -112,7 +116,7 @@ def _annotate_failure(
     backup_name: str | None = None,
     cleanup_failed: bool = False,
 ) -> None:
-    meta = getattr(exc, _FAILURE_META_ATTR, None)
+    meta = _failure_metadata(exc)
     if not isinstance(meta, dict):
         meta = {}
     if explicit_reason in _FAILURE_POLICIES:
@@ -134,8 +138,23 @@ def _annotate_failure(
     setattr(exc, _FAILURE_META_ATTR, meta)
 
 
+def _failure_metadata(exc: BaseException) -> dict[str, object]:
+    """Read only our metadata from the base exception dictionary."""
+    try:
+        attributes = object.__getattribute__(exc, "__dict__")
+    except (AttributeError, TypeError):
+        return {}
+    if not isinstance(attributes, dict):
+        return {}
+    meta = attributes.get(_FAILURE_META_ATTR)
+    return meta if isinstance(meta, dict) else {}
+
+
 def _errno_failure_reason(exc: OSError) -> str | None:
-    code = getattr(exc, "errno", None)
+    try:
+        code = OSError.errno.__get__(exc, type(exc))
+    except (AttributeError, TypeError):
+        code = None
     if isinstance(code, int) and not isinstance(code, bool):
         return _ERRNO_REASONS.get(code)
     return None
@@ -148,9 +167,7 @@ def describe_upgrade_failure(exc: BaseException) -> dict[str, object]:
     metadata attached by this module, exception type and numeric ``errno``
     select the reason.
     """
-    meta = getattr(exc, _FAILURE_META_ATTR, None)
-    if not isinstance(meta, dict):
-        meta = {}
+    meta = _failure_metadata(exc)
 
     reason: str | None = None
     if isinstance(exc, OSError):
@@ -213,8 +230,15 @@ def _create_backup(source_path: Path, backup_dir: Path, schema_version: int) -> 
     backup_path = backup_dir / f"schema-{schema_version}-{time.time_ns()}.db"
     created_dir = not backup_dir.exists()
     backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if created_dir:
-        os.chmod(backup_dir, 0o700)
+    if backup_path.exists():
+        raise FileExistsError(errno.EEXIST, "backup target already exists")
+    if os.name != "nt":
+        if created_dir:
+            os.chmod(backup_dir, 0o700)
+        elif stat.S_IMODE(backup_dir.stat().st_mode) & 0o077:
+            error = PermissionError("backup directory permissions are too broad")
+            _annotate_failure(error, explicit_reason="backup_directory_unsafe")
+            raise error
     descriptor = os.open(
         backup_path,
         os.O_CREAT | os.O_EXCL | os.O_RDWR,

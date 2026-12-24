@@ -163,6 +163,23 @@ def test_current_schema_upgrade_is_noop_and_leaves_source_untouched(tmp_path):
     assert not Path(f"{database}-shm").exists()
 
 
+def test_default_current_schema_noop_keeps_directory_entries_unchanged(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    database, _ids = _signed_store(tmp_path / ".aig" / "store.db")
+    before_hash = _sha256(database)
+    before_entries = _entries(database.parent)
+
+    result = runtime_upgrade.upgrade_local_store()
+
+    assert result["backup"] is None
+    assert _sha256(database) == before_hash
+    assert _entries(database.parent) == before_entries
+    assert not Path(f"{database}-wal").exists()
+    assert not Path(f"{database}-shm").exists()
+
+
 def test_backup_is_restorable_and_restored_copy_replays_audits_rebuilds(
     tmp_path, monkeypatch
 ):
@@ -429,6 +446,38 @@ def test_existing_backup_target_is_refused_not_overwritten(tmp_path, monkeypatch
     _assert_no_secret_leak(result.output, str(tmp_path))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode-bit contract")
+def test_existing_broad_backup_directory_is_rejected_without_modification(
+    tmp_path,
+):
+    database, original_ids = _signed_store(tmp_path / ".aig" / "store.db")
+    old_version = CURRENT_SCHEMA_VERSION - 1
+    _set_schema_version(database, old_version)
+    backups_dir = database.parent / "backups"
+    backups_dir.mkdir(mode=0o777)
+    os.chmod(backups_dir, 0o777)
+    target = backups_dir / "preserve-me.db"
+    target.write_bytes(b"existing content")
+    before_mode = stat.S_IMODE(backups_dir.stat().st_mode)
+    before_entries = _entries(backups_dir)
+    before_source_hash = _sha256(database)
+
+    with pytest.raises(PermissionError) as info:
+        runtime_upgrade.upgrade_local_store(database)
+
+    failure = runtime_upgrade.describe_upgrade_failure(info.value)
+    assert failure["reason"] == "backup_directory_unsafe"
+    assert failure["message"] == (
+        "Backup directory permissions are too broad; refusing to use it."
+    )
+    assert stat.S_IMODE(backups_dir.stat().st_mode) == before_mode
+    assert _entries(backups_dir) == before_entries
+    assert target.read_bytes() == b"existing content"
+    assert _sha256(database) == before_source_hash
+    assert _schema_version(database) == old_version
+    assert _record_ids(database) == original_ids
+
+
 @pytest.mark.parametrize("as_json", [True, False], ids=["json", "text"])
 def test_cli_missing_store_is_rejected_before_creating_directories(
     tmp_path, monkeypatch, as_json
@@ -631,6 +680,30 @@ def test_cli_unexpected_exception_uses_fixed_upgrade_failed_without_leaking(
     _assert_no_secret_leak(text_result.output, str(tmp_path))
 
 
+def test_cli_unannotated_runtime_error_uses_fixed_message_without_leaking(
+    monkeypatch, tmp_path
+):
+    def fail_unexpectedly():
+        raise RuntimeError(
+            "PRIVATE_RAW_EXCEPTION /private/abs/path/store.db "
+            "SELECT * FROM sealed_values password=hunter2 sealed:SENTINEL"
+        )
+
+    monkeypatch.setattr("aigineering.cli.domain.upgrade_local_store", fail_unexpectedly)
+    runner = CliRunner()
+    json_result = runner.invoke(domain_group, ["upgrade", "--json"])
+    text_result = runner.invoke(domain_group, ["upgrade"])
+
+    assert json_result.exit_code == text_result.exit_code == 1
+    error = json.loads(json_result.output)["error"]
+    assert error["reason"] == "upgrade_failed"
+    assert error["message"] == "Offline Store upgrade failed."
+    assert "PRIVATE_RAW_EXCEPTION" not in json_result.output
+    assert "PRIVATE_RAW_EXCEPTION" not in text_result.output
+    _assert_no_secret_leak(json_result.output, str(tmp_path))
+    _assert_no_secret_leak(text_result.output, str(tmp_path))
+
+
 @pytest.mark.parametrize("as_json", [True, False], ids=["json", "text"])
 def test_cli_migration_failure_keeps_backup_allows_retry_and_never_leaks(
     tmp_path, monkeypatch, as_json
@@ -761,8 +834,9 @@ def test_domain_upgrade_help_requires_stopping_old_writers():
     assert result.exit_code == 0, result.output
     assert "existing local SQLite Store" in result.output
     lowered = result.output.lower()
-    assert "stop all old writers" in lowered
-    assert "quiescent" in lowered
+    assert "--json" in lowered
+    assert "stop old writers first" in lowered
+    assert "offline/quiescent" in lowered
 
 
 @pytest.mark.parametrize("exception_type", [KeyboardInterrupt, SystemExit])

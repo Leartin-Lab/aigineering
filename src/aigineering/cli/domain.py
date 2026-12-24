@@ -96,7 +96,12 @@ def domain_show(as_json: bool) -> None:
 
 
 @domain_group.command("upgrade")
-@click.option("--json", "as_json", is_flag=True)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Output JSON. Stop old writers first and keep the Store offline/quiescent.",
+)
 def domain_upgrade(as_json: bool) -> None:
     """Back up and migrate an existing local SQLite Store schema.
 
