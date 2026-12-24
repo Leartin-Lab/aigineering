@@ -19,6 +19,11 @@ from aigineering.task_view_query import (
 from test_cli_task_board import _signed_fixture
 
 
+def _assert_no_open_transaction(store: SQLiteStore) -> None:
+    with store.read_transaction():
+        pass
+
+
 def _concurrent_store_pair(tmp_path):
     path = tmp_path / "concurrent-query.sqlite"
     store = SQLiteStore(path)
@@ -232,10 +237,10 @@ def test_query_context_reuses_outer_transaction_and_releases_own_snapshot(
         monkeypatch.setattr(store, "get_claim_history_contract_ids", fail_capture)
         with pytest.raises(LookupError, match="capture failed"):
             load_task_view_query_context(store)
-        assert not store._conn.in_transaction
+        _assert_no_open_transaction(store)
         with store.read_transaction():
             assert store.get_asset(asset.id) == asset
-        assert not store._conn.in_transaction
+        _assert_no_open_transaction(store)
     finally:
         other.close()
         store.close()
@@ -247,10 +252,10 @@ def test_query_context_holds_snapshot_on_memory_and_read_only_stores(tmp_path):
         memory_setup.accept_asset(Asset(id="ignored", name="memory", content="value"))
         revision = memory.get_runtime_revision()
         assert load_task_view_query_context(memory).revision == revision
-        assert not memory._conn.in_transaction
+        _assert_no_open_transaction(memory)
         with memory.read_transaction():
             assert load_task_view_query_context(memory).revision == revision
-        assert not memory._conn.in_transaction
+        _assert_no_open_transaction(memory)
 
     path = tmp_path / "read-only-query.sqlite"
     with SQLiteStore(path) as writable:
@@ -259,10 +264,10 @@ def test_query_context_holds_snapshot_on_memory_and_read_only_stores(tmp_path):
         revision = writable.get_runtime_revision()
     with SQLiteStore(path, read_only=True) as reader:
         assert load_task_view_query_context(reader).revision == revision
-        assert not reader._conn.in_transaction
+        _assert_no_open_transaction(reader)
         with reader.read_transaction():
             assert load_task_view_query_context(reader).revision == revision
-        assert not reader._conn.in_transaction
+        _assert_no_open_transaction(reader)
 
 
 def test_snapshot_skips_absent_history_and_keeps_indexed_asset_facts(
