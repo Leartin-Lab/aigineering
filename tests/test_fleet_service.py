@@ -130,6 +130,7 @@ def test_redis_preflight_failure_writes_no_registration_then_recovers(
     assert stop_service(tmp_path, wait_timeout=10).state == "stopped"
 
 
+@_requires_posix_fleet
 def test_start_rejects_llm_without_configured_environment_credential_before_setup(
     tmp_path, monkeypatch
 ):

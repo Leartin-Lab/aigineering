@@ -6,14 +6,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_shared_task_views_do_not_import_cli_or_publish_effects():
-    source = (ROOT / "src/aigineering/task_views.py").read_text()
+    source = (ROOT / "src/aigineering/task_views.py").read_text(encoding="utf-8")
     assert "from aigineering.cli" not in source
     assert "commit_local_effect" not in source
     assert "append_runtime_record(" not in source
 
 
 def test_redis_relay_uses_records_and_never_decides_claims():
-    source = (ROOT / "src/aigineering/redis_collaboration.py").read_text()
+    source = (ROOT / "src/aigineering/redis_collaboration.py").read_text(
+        encoding="utf-8"
+    )
     assert "scan_runtime_records(" in source
     for forbidden in (
         "claim_next_package(",
@@ -25,7 +27,7 @@ def test_redis_relay_uses_records_and_never_decides_claims():
 
 
 def test_execution_entries_sync_after_commit_and_use_redis_wakes():
-    source = (ROOT / "src/aigineering/local_fleet.py").read_text()
+    source = (ROOT / "src/aigineering/local_fleet.py").read_text(encoding="utf-8")
     assert "sync_runtime(store)" in source
     assert "collaboration_service(store).wait(" in source
     assert "read_contract_tree(store, target_contract_id)" in source
@@ -35,15 +37,19 @@ def test_local_collaboration_is_read_only_and_backend_selection_is_central():
     import tomllib
 
     package = ROOT / "src/aigineering"
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
     assert all(not dep.startswith("redis") for dep in project["dependencies"])
     assert any(
         dep.startswith("redis") for dep in project["optional-dependencies"]["redis"]
     )
     for path in package.rglob("*.py"):
         if path != package / "application.py":
-            assert "AIGINEERING_COLLABORATION" not in path.read_text(), path
-    local = (package / "local_collaboration.py").read_text()
+            assert "AIGINEERING_COLLABORATION" not in path.read_text(
+                encoding="utf-8"
+            ), path
+    local = (package / "local_collaboration.py").read_text(encoding="utf-8")
     for forbidden in (
         "append_runtime_record(",
         "commit_ingress_batch(",

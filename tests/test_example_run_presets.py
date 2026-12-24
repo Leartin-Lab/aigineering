@@ -93,7 +93,9 @@ def test_published_example_presets_prepare_the_documented_root(
                 "review_instructions": "review-instructions.txt",
             }[asset.name]
         )
-        assert asset.content == source.read_text(encoding="utf-8")
+        assert asset.content.replace("\r\n", "\n") == source.read_text(
+            encoding="utf-8"
+        ).replace("\r\n", "\n")
         assert "ORACLE" not in asset.content
 
     if example == "claim-evidence-review":
