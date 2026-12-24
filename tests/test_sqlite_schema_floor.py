@@ -205,6 +205,29 @@ def test_existing_old_schema_rejected_without_modification(
     _assert_rejected_without_modification(path, read_only=True)
 
 
+def test_ordinary_open_rejects_old_schema_without_calling_migration_chain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aigineering.core.sqlite_migrations import SQLiteMigrator
+    from aigineering.core.sqlite_store import UnsupportedSchemaVersionError
+
+    path = tmp_path / "ordinary-old.db"
+    _native_store(path)
+    _set_version(path, 23)
+    before_sha = _sha256(path)
+    calls: list[int] = []
+
+    def record_migration(migrator: SQLiteMigrator, current: int) -> None:
+        calls.append(current)
+
+    monkeypatch.setattr(SQLiteMigrator, "run_migrations", record_migration)
+    with pytest.raises(UnsupportedSchemaVersionError, match="offline upgrade"):
+        SQLiteStore(str(path))
+
+    assert calls == []
+    assert _sha256(path) == before_sha
+
+
 @pytest.mark.parametrize("wal_mode", [True, False])
 def test_future_schema_rejected_without_modification(
     tmp_path: Path, wal_mode: bool

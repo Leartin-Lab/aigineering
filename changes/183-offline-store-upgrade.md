@@ -49,6 +49,13 @@ non-integer errno values and unexpected exceptions fall back to
 `upgrade_failed`. The direct Python API keeps its exception types and messages
 while attaching controlled safe metadata for CLI classification.
 
-This change covers the explicit offline upgrade path only. Normal runtime
-Store opening and schema migration policy are unchanged by this change; the
-offline entry remains `open_store_for_offline_upgrade`.
+Ordinary `SQLiteStore` opening does not migrate an existing Store below schema
+24. It rejects the old version before writable open/WAL changes and directs the
+caller to the explicit offline upgrade entry. Fresh databases initialize
+directly at schema 24; native and explicitly upgraded schema 24 Stores open
+normally. An existing database with user schema objects but no valid
+`schema_version` fails closed. Fresh initialization rechecks the schema under
+`BEGIN IMMEDIATE` before creating schema, so concurrent first opens do not act
+on stale pre-lock observations. Historical migration steps remain available to
+that new-database initializer and the explicitly selected offline upgrade path;
+ordinary opening cannot use them to migrate an existing old Store.
