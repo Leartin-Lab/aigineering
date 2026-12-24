@@ -10,6 +10,14 @@ the Redis extra from the same wheel for relay and reconstruction checks.
 Publication reuses that wheel
 and sdist after the complete reusable CI job succeeds.
 
+CI also runs a Windows Python 3.11 local/platform-applicable suite, the local
+golden case, and a local installed-wheel upgrade smoke using the schema-21
+wheel. This Windows job does not provide Redis or establish persistent Fleet
+service, POSIX file-lock, or POSIX private-mode behavior; those boundaries are
+reported by their platform-specific tests. Ubuntu runner results are runner
+evidence, not Linux Docker deployment evidence. Linux Docker validation is
+recorded separately and must not be inferred from the hosted Ubuntu job.
+
 ## Diagnose reconstruction without changing the source
 
 ```bash
