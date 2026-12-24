@@ -164,7 +164,13 @@ def export_bundle(
                 stream.write(data)
         output.mkdir(mode=0o700)
         reserved = True
-        # Rename over our own empty directory, never a preexisting user path.
+        # Windows does not permit replacing an existing directory, even when
+        # this call created the empty destination exclusively above.
+        if os.name == "nt":
+            output.rmdir()
+            reserved = False
+        # Rename into our exclusively reserved destination (or its just-removed
+        # Windows reservation); replace still refuses a concurrent new path.
         staging.replace(output)
         reserved = False
     finally:
