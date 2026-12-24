@@ -129,7 +129,7 @@ class TestDirectWriteBan:
             if any(rel.endswith(allowed) for allowed in self._ALLOWED):
                 continue
 
-            source = py_file.read_text()
+            source = py_file.read_text(encoding="utf-8")
             tree = ast.parse(source)
 
             # Check for direct attribute access: something.add_asset(...)

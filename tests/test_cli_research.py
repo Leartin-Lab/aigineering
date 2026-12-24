@@ -850,7 +850,12 @@ def test_dual_mode_golden_research_chain(tmp_path, monkeypatch, golden_backend):
         assert sample.signed_by == "human:owner"
         assert sample.disclosure_view == "original"
         assert sample.promptable is True
-        assert sample.content == (workers_path.parent / "sample.json").read_text()
+        sample_source = (workers_path.parent / "sample.json").read_text(
+            encoding="utf-8"
+        )
+        assert sample.content.replace("\r\n", "\n") == sample_source.replace(
+            "\r\n", "\n"
+        )
         assert json.loads(sample.content) == {
             "dataset": "synthetic-temperature-sample-v1",
             "unit": "C",

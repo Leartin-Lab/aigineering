@@ -26,6 +26,11 @@ import aigineering.task_logs as task_logs_module
 from aigineering.agent.llm import LLMWorker, ProviderError
 from aigineering.protocol.types import Contract
 
+_requires_posix_capture_lock = pytest.mark.skipif(
+    task_logs_module.fcntl is None,
+    reason="Worker capture quota locking currently requires POSIX flock",
+)
+
 
 def _binding():
     return {
@@ -40,6 +45,7 @@ def _binding():
     }
 
 
+@_requires_posix_capture_lock
 def test_writer_page_cursor_and_store_adjacent_root(tmp_path):
     database = tmp_path / "custom" / "runtime.sqlite"
     database.parent.mkdir()
@@ -85,6 +91,7 @@ def test_writer_page_cursor_and_store_adjacent_root(tmp_path):
         read_capture(root, {**binding, "claim_id": "foreign"}, cursor=token)
 
 
+@_requires_posix_capture_lock
 def test_event_allowlist_rejects_raw_body_and_bool_integer(tmp_path):
     binding = _binding()
     writer = CaptureWriter(tmp_path / "store.sqlite", binding)
@@ -113,6 +120,7 @@ def test_event_allowlist_rejects_raw_body_and_bool_integer(tmp_path):
     assert marker not in second_raw
 
 
+@_requires_posix_capture_lock
 def test_cursor_binds_verified_prefix_and_rejects_tampering(tmp_path):
     root = store_log_root(tmp_path / "store.sqlite")
     binding = _binding()
@@ -130,6 +138,7 @@ def test_cursor_binds_verified_prefix_and_rejects_tampering(tmp_path):
         read_capture(root, binding, limit=1, cursor=token)
 
 
+@_requires_posix_capture_lock
 def test_recomputed_hash_does_not_make_invalid_header_or_bool_sequence_valid(tmp_path):
     root = store_log_root(tmp_path / "store.sqlite")
     binding = _binding()
@@ -183,6 +192,7 @@ def test_recomputed_hash_does_not_make_invalid_header_or_bool_sequence_valid(tmp
         read_capture(second_root, {**binding, "claim_id": "claim-second"})
 
 
+@_requires_posix_capture_lock
 def test_partial_tail_and_bounded_growth_fail_closed(tmp_path, monkeypatch):
     root = store_log_root(tmp_path / "store.sqlite")
     binding = _binding()
@@ -247,6 +257,7 @@ def test_observer_is_invocation_scoped_and_not_shared_between_threads():
     assert current_observer() is None
 
 
+@_requires_posix_capture_lock
 def test_real_llm_retry_branch_emits_only_typed_safe_metadata(tmp_path):
     marker = "PRIVATE_PROVIDER_RESPONSE_MARKER"
     calls = 0
@@ -283,6 +294,7 @@ def test_real_llm_retry_branch_emits_only_typed_safe_metadata(tmp_path):
     assert marker not in json.dumps(result)
 
 
+@_requires_posix_capture_lock
 def test_event_and_file_caps_report_truncated_capture(tmp_path, monkeypatch):
     monkeypatch.setattr(task_logs_module, "_MAX_CAPTURE_EVENTS", 3)
     binding = _binding()
@@ -298,6 +310,7 @@ def test_event_and_file_caps_report_truncated_capture(tmp_path, monkeypatch):
     assert result["data"]["warnings"] == ["capture_truncated"]
 
 
+@_requires_posix_capture_lock
 def test_zero_byte_os_write_stops_capture_without_spinning(tmp_path, monkeypatch):
     binding = _binding()
     writer = CaptureWriter(tmp_path / "store.sqlite", binding)
@@ -307,6 +320,7 @@ def test_zero_byte_os_write_stops_capture_without_spinning(tmp_path, monkeypatch
     writer.close()
 
 
+@_requires_posix_capture_lock
 def test_reader_permission_failure_is_unavailable_not_corrupt(tmp_path, monkeypatch):
     binding = _binding()
     writer = CaptureWriter(tmp_path / "store.sqlite", binding)
@@ -326,6 +340,7 @@ def test_reader_permission_failure_is_unavailable_not_corrupt(tmp_path, monkeypa
     assert error.value.code == "capture_unavailable"
 
 
+@_requires_posix_capture_lock
 def test_cli_static_json_and_follow_emit_compact_jsonl(tmp_path, monkeypatch):
     database = tmp_path / "custom" / "runtime.sqlite"
     database.parent.mkdir()

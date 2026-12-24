@@ -42,7 +42,7 @@ def test_only_reviewed_handoff_feature_requests_new_return_consequences():
     callers = set()
     constructors = set()
     for path in (ROOT / "src/aigineering").rglob("*.py"):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
                 continue

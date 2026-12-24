@@ -591,6 +591,11 @@ def _native_redis_url() -> str:
     configured = os.getenv("AIG_REDIS_TEST_URL")
     if configured:
         return configured
+    if os.name == "nt":
+        pytest.skip(
+            "native Redis integration requires AIG_REDIS_TEST_URL on Windows; "
+            "Docker provisioning is Linux-only"
+        )
     with _NATIVE_REDIS_LOCK:
         cached = _NATIVE_REDIS_STATE["url"]
         if cached is not None:

@@ -1533,7 +1533,7 @@ def test_no_push_semantics():
             if not fname.endswith(".py"):
                 continue
             fpath = os.path.join(root, fname)
-            with open(fpath, "r") as f:
+            with open(fpath, "r", encoding="utf-8") as f:
                 content = f.read()
             for term in forbidden:
                 assert term not in content, f"Found push semantic '{term}' in {fpath}"

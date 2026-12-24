@@ -16,7 +16,9 @@ from aigineering.protocol.wire import contract_from_dict, contract_to_dict
 
 def test_public_exact_input_binding_identities():
     vectors = json.loads(
-        Path("conformance/v0.5.13/input-binding-vectors.json").read_text()
+        Path("conformance/v0.5.13/input-binding-vectors.json").read_text(
+            encoding="utf-8"
+        )
     )
     for item in vectors["contract_identity_vectors"]:
         contract = contract_from_dict(item["value"])

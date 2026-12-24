@@ -30,6 +30,11 @@ from aigineering.fleet_service import (
 from aigineering.cli.main import cli
 import aigineering.fleet_service as fleet_service_module
 
+_requires_posix_fleet = pytest.mark.skipif(
+    os.name != "posix",
+    reason="Fleet process service and private mode-bit state are POSIX-only",
+)
+
 
 def _enable_fixture_factory_import(monkeypatch):
     """Expose this test tree to both adapter preflight and its child process."""
@@ -51,6 +56,7 @@ def test_service_requires_the_selected_workspace_default_store(tmp_path):
         canonical_service_store_path(tmp_path, ":memory:")
 
 
+@_requires_posix_fleet
 def test_start_rejects_custom_store_before_service_setup(tmp_path):
     config = tmp_path / "fleet.toml"
     config.write_text(
@@ -63,6 +69,7 @@ def test_start_rejects_custom_store_before_service_setup(tmp_path):
     assert not (tmp_path / ".aig" / "fleet-service").exists()
 
 
+@_requires_posix_fleet
 def test_start_requires_existing_default_store_before_registration(tmp_path):
     config = tmp_path / "fleet.toml"
     config.write_text(
@@ -151,6 +158,7 @@ def test_start_rejects_llm_without_configured_environment_credential_before_setu
 
 
 @pytest.mark.parametrize("state_kind", ["malformed", "symlink"])
+@_requires_posix_fleet
 def test_start_rejects_corrupt_or_unsafe_state_before_launch(
     tmp_path, monkeypatch, state_kind
 ):
@@ -269,6 +277,7 @@ def test_parent_does_not_overwrite_child_state_after_process_launch(
         assert result.worker_ids == ("service-worker",)
 
 
+@_requires_posix_fleet
 def test_adapters_are_constructed_before_process_launch(tmp_path, monkeypatch):
     from aigineering.core.sqlite_store import SQLiteStore
     from aigineering.local_identity import ensure_local_domain
@@ -314,6 +323,7 @@ def test_pull_gate_stops_new_admissions_but_preserves_admitted_call():
     assert gate.drained
 
 
+@_requires_posix_fleet
 def test_service_metadata_is_private_and_contains_no_task_state(tmp_path):
     path = tmp_path / ".aig" / "fleet-service" / "state.json"
     state = {
@@ -392,6 +402,7 @@ def test_local_controls_are_useful_offline_and_do_not_initialize_workspace(
         assert not Path(".aig").exists()
 
 
+@_requires_posix_fleet
 def test_corrupt_service_metadata_fails_closed(tmp_path):
     service_dir = _service_dir(tmp_path)
     path = service_dir / "state.json"
@@ -452,6 +463,7 @@ def test_live_generation_stop_uses_metadata_request_not_pid_signal(tmp_path):
         os.close(lock_fd)
 
 
+@_requires_posix_fleet
 def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypatch):
     service_dir = _service_dir(tmp_path)
     state_path = service_dir / "state.json"
@@ -520,6 +532,7 @@ def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypa
     assert state["active_slots"] == 1
 
 
+@_requires_posix_fleet
 def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
     service_dir = _service_dir(tmp_path)
     state_path = service_dir / "state.json"
@@ -554,6 +567,7 @@ def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
         ("degraded", 0, "degraded"),
     ],
 )
+@_requires_posix_fleet
 def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
     tmp_path, terminal_state, active_slots, error_code
 ):
