@@ -131,7 +131,8 @@ def installed_task_attachment_smoke(
         module = Path(origin["module"]).resolve()
         if (
             prefix != python.parent.parent.resolve()
-            or aig.parent.resolve() != prefix / "bin"
+            or aig.parent.resolve()
+            != prefix / ("Scripts" if os.name == "nt" else "bin")
             or not module.is_relative_to(prefix)
             or "site-packages" not in str(module)
         ):

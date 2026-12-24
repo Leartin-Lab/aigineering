@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
-import fcntl
+import os
+
+if os.name == "posix":
+    import fcntl
+else:
+    fcntl = None
 from pathlib import Path
 import threading
 
@@ -84,6 +89,7 @@ def _observe_publication_window(monkeypatch, state_path, *, fail_initial_write=F
     )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="tests POSIX flock publication window")
 def test_concurrent_public_start_waits_for_initial_metadata_publication(
     tmp_path, monkeypatch
 ):
@@ -136,6 +142,7 @@ def test_concurrent_public_start_waits_for_initial_metadata_publication(
 
 
 @pytest.mark.parametrize("readiness_timeout", [0.05, 0.0, float("nan"), float("inf")])
+@pytest.mark.skipif(os.name != "posix", reason="tests POSIX flock publication window")
 def test_missing_metadata_contention_stays_bounded(
     tmp_path, monkeypatch, readiness_timeout
 ):
@@ -167,6 +174,7 @@ def test_missing_metadata_contention_stays_bounded(
             stop_service(tmp_path, wait_timeout=10)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="tests POSIX flock publication window")
 def test_invalid_metadata_during_contention_fails_closed_immediately(
     tmp_path, monkeypatch
 ):
@@ -199,6 +207,7 @@ def test_invalid_metadata_during_contention_fails_closed_immediately(
             stop_service(tmp_path, wait_timeout=10)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="tests POSIX flock publication window")
 def test_failed_initial_metadata_publication_releases_lock_for_waiting_start(
     tmp_path, monkeypatch
 ):

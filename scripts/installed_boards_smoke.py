@@ -479,7 +479,8 @@ print(json.dumps({
         module = Path(origin.get("module", "")).resolve()
         if (
             prefix != python.parent.parent.resolve()
-            or aig.parent.resolve() != prefix / "bin"
+            or aig.parent.resolve()
+            != prefix / ("Scripts" if os.name == "nt" else "bin")
             or prefix not in module.parents
         ):
             raise RuntimeError(

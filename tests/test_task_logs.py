@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import pytest
 from click import Group
@@ -60,8 +61,9 @@ def test_writer_page_cursor_and_store_adjacent_root(tmp_path):
 
     capture = capture_path(root, binding["domain_id"], binding["claim_id"])
     assert capture.is_file()
-    assert capture.stat().st_mode & 0o777 == 0o600
-    assert root.stat().st_mode & 0o777 == 0o700
+    if os.name != "nt":
+        assert capture.stat().st_mode & 0o777 == 0o600
+        assert root.stat().st_mode & 0o777 == 0o700
 
     first = read_capture(root, binding, limit=2)
     assert first["ok"] is True
@@ -210,7 +212,10 @@ def test_symlink_spool_root_is_unavailable_without_writing_target(tmp_path):
     target.mkdir()
     root = tmp_path / "store" / "worker-logs"
     root.parent.mkdir()
-    root.symlink_to(target, target_is_directory=True)
+    try:
+        root.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlink creation is not supported: {exc.__class__.__name__}")
     writer = CaptureWriter(tmp_path / "store" / "runtime.sqlite", _binding())
     assert writer.warning == "capture_unavailable"
     writer.close()

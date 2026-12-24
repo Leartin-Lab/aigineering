@@ -88,7 +88,7 @@ def test_corrupt_or_unsupported_registry_fails_without_repair(tmp_path, body):
     assert path.read_bytes() == body
 
 
-def test_oversized_and_symlink_registry_fail_closed(tmp_path):
+def test_oversized_registry_fail_closed(tmp_path):
     directory = tmp_path / ".aig"
     directory.mkdir()
     path = directory / "boards.json"
@@ -97,10 +97,17 @@ def test_oversized_and_symlink_registry_fail_closed(tmp_path):
     with pytest.raises(BoardRegistryError, match="size"):
         read_registry(tmp_path)
 
-    path.unlink()
+
+def test_symlink_registry_fails_closed_when_supported(tmp_path):
+    directory = tmp_path / ".aig"
+    directory.mkdir()
+    path = directory / "boards.json"
     outside = tmp_path / "outside.json"
     outside.write_text('{"schema":"aig-local-boards-v1","selected":null,"boards":[]}')
-    path.symlink_to(outside)
+    try:
+        path.symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"symlink creation is not supported: {exc.__class__.__name__}")
     with pytest.raises(BoardRegistryError, match="symlink"):
         read_registry(tmp_path)
 
@@ -110,7 +117,10 @@ def test_create_board_rejects_store_database_symlink(tmp_path):
     (root / ".aig").mkdir(parents=True)
     target = tmp_path / "external.db"
     target.write_bytes(b"not a board store")
-    (root / ".aig" / "store.db").symlink_to(target)
+    try:
+        (root / ".aig" / "store.db").symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlink creation is not supported: {exc.__class__.__name__}")
 
     with pytest.raises(BoardRegistryError, match="Store path.*symlink"):
         create_board(tmp_path, "linked", workspace=root)
@@ -130,16 +140,31 @@ def test_managed_board_creation_rejects_symlink_components(
     boards_root.mkdir()
     if link_name == "boards":
         boards_root.rmdir()
-        boards_root.symlink_to(outside, target_is_directory=True)
+        try:
+            boards_root.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink creation is not supported: {exc.__class__.__name__}")
     else:
         target = boards_root / "linked"
         target.mkdir()
         if link_name == "board-name":
             target.rmdir()
-            target.symlink_to(outside, target_is_directory=True)
+            try:
+                target.symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                pytest.skip(
+                    f"symlink creation is not supported: {exc.__class__.__name__}"
+                )
         else:
             (target / ".aig").mkdir()
-            (target / ".aig" / "identity").symlink_to(outside, target_is_directory=True)
+            try:
+                (target / ".aig" / "identity").symlink_to(
+                    outside, target_is_directory=True
+                )
+            except OSError as exc:
+                pytest.skip(
+                    f"symlink creation is not supported: {exc.__class__.__name__}"
+                )
     monkeypatch.setattr(boards, "sync_runtime", lambda *_args, **_kwargs: None)
     with pytest.raises(BoardRegistryError, match="symlink"):
         create_board(root, "linked")
@@ -247,6 +272,7 @@ def test_registry_replace_failure_before_publish_retries_create(tmp_path, monkey
     assert read_registry(tmp_path).by_name("retry-before") is None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="directory fsync is POSIX-only")
 def test_directory_fsync_failure_resumes_exact_registered_board(tmp_path, monkeypatch):
     import aigineering.local_boards as boards
 

@@ -5,7 +5,11 @@ import hashlib
 import os
 import stat
 import threading
-import fcntl
+
+if os.name == "posix":
+    import fcntl
+else:
+    fcntl = None
 from pathlib import Path
 
 import pytest
@@ -206,6 +210,7 @@ def test_start_rejects_corrupt_or_unsafe_state_before_launch(
 
 
 @pytest.mark.parametrize("child_state", ["failed", "ready"])
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_parent_does_not_overwrite_child_state_after_process_launch(
     tmp_path, monkeypatch, child_state
 ):
@@ -325,7 +330,8 @@ def test_service_metadata_is_private_and_contains_no_task_state(tmp_path):
         "safe_error": None,
     }
     write_service_metadata(path, state)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     persisted = json.loads(path.read_text())
     assert persisted == state
     assert not any(
@@ -409,6 +415,7 @@ def test_corrupt_service_metadata_fails_closed(tmp_path):
         status_service(tmp_path)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_live_generation_stop_uses_metadata_request_not_pid_signal(tmp_path):
     service_dir = _service_dir(tmp_path)
     lock_fd = _open_lock(service_dir / "owner.lock")
@@ -589,6 +596,7 @@ def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
     assert state_path.read_bytes() == before
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_persistent_service_claims_domain_tasks_and_drains_without_reset(
     tmp_path, monkeypatch
 ):
@@ -709,6 +717,7 @@ def test_persistent_service_claims_domain_tasks_and_drains_without_reset(
         final.close()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_duplicate_start_and_restart_keep_exact_generation(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -762,6 +771,7 @@ def test_duplicate_start_and_restart_keep_exact_generation(tmp_path, monkeypatch
     assert stop_service(tmp_path, wait_timeout=10).state == "stopped"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_stop_gate_drains_admitted_invocation_and_blocks_later_claims(
     tmp_path, monkeypatch
 ):
@@ -853,6 +863,7 @@ def test_stop_gate_drains_admitted_invocation_and_blocks_later_claims(
         assert store.get_contract(tasks[1].id) is not None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_process_crash_preserves_active_claim_across_service_restart(
     tmp_path, monkeypatch
 ):

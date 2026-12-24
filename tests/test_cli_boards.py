@@ -226,24 +226,31 @@ def test_explicit_initialized_workspace_can_be_adopted_without_new_genesis(tmp_p
         unrelated = tmp_path / "unrelated-managed-target"
         unrelated.mkdir()
         (Path(".aig") / "boards").mkdir(parents=True, exist_ok=True)
-        (Path(".aig") / "boards" / "adopted").symlink_to(
-            unrelated, target_is_directory=True
-        )
-        resumed_external = json.loads(
-            _invoke(
-                runner,
-                [
-                    "board",
-                    "create",
-                    "adopted",
-                    "--workspace",
-                    str(external),
-                    "--resume",
-                    "--json",
-                ],
-            ).output
-        )
-        assert resumed_external["data"]["domain_id"] == initialized["domain_id"]
+        try:
+            (Path(".aig") / "boards" / "adopted").symlink_to(
+                unrelated, target_is_directory=True
+            )
+        except OSError:
+            # Windows without symlink privilege still executes the surrounding
+            # adoption and routing assertions; only this symlink attack case is
+            # unavailable on that host.
+            pass
+        else:
+            resumed_external = json.loads(
+                _invoke(
+                    runner,
+                    [
+                        "board",
+                        "create",
+                        "adopted",
+                        "--workspace",
+                        str(external),
+                        "--resume",
+                        "--json",
+                    ],
+                ).output
+            )
+            assert resumed_external["data"]["domain_id"] == initialized["domain_id"]
         assert Path.cwd() == root
 
         duplicate = runner.invoke(

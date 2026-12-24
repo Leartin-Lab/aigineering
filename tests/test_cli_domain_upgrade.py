@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -108,7 +109,8 @@ def test_upgrade_preserves_signed_facts_and_current_rerun_is_noop(
     assert result["to_version"] == CURRENT_SCHEMA_VERSION
     backup_path = Path(str(result["backup"]))
     assert backup_path.is_file()
-    assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
     assert _schema_version(backup_path) == old_version
 
     after = SQLiteStore.snapshot_from_path(database)
