@@ -3515,6 +3515,22 @@ class SQLiteStore:
                 self._read_snapshot = None
                 self._conn.rollback()
 
+    @contextmanager
+    def read_snapshot(self):
+        """Join an active transaction or hold one read snapshot for this interval."""
+        with self._conn.mutex:
+            if self._conn.in_transaction:
+                yield
+                return
+            self._conn.execute("BEGIN")
+            if self._read_only:
+                self._read_snapshot = object()
+            try:
+                yield
+            finally:
+                self._read_snapshot = None
+                self._conn.rollback()
+
     @_connection_scope
     def pinned_read_snapshot(self):
         """An opaque identity valid only inside this read-only transaction."""
