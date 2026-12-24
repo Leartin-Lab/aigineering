@@ -669,25 +669,62 @@ def _supported_schema_version(migrator: SQLiteMigrator) -> int:
     return current
 
 
-def initialize_sqlite_schema(connection: sqlite3.Connection, store) -> None:
-    """Create or upgrade the Store in one transaction, including projections."""
+def _has_user_schema_objects(connection: sqlite3.Connection) -> bool:
+    """Return whether any non-internal SQLite schema object already exists.
+
+    GLOB is case-sensitive and treats ``_`` literally, so only SQLite's own
+    lowercase ``sqlite_*`` internal objects (including autoindexes and
+    ``sqlite_sequence``) are ignored.
+    """
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE name IS NOT NULL "
+        "AND name NOT GLOB 'sqlite_*' LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
+def _initialize_schema_locked(connection: sqlite3.Connection, store) -> None:
+    """Decide and apply schema initialization under the writer lock."""
     migrator = SQLiteMigrator(connection, store)
     version_table = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
     ).fetchone()
-    current = _supported_schema_version(migrator) if version_table is not None else 0
+    if version_table is None:
+        if _has_user_schema_objects(connection):
+            raise _missing_schema_version_error()
+        current = 0
+        connection.execute(DDL_CREATE_SCHEMA_VERSION)
+    else:
+        current = _strict_schema_version(connection)
+        if current > CURRENT_SCHEMA_VERSION:
+            raise _future_schema_version_error(current)
+        if current < 1:
+            raise _missing_schema_version_error()
+        if current < MIN_SUPPORTED_SCHEMA_VERSION and not getattr(
+            store, "_allow_offline_upgrade", False
+        ):
+            raise _old_schema_version_error(current)
     if current == CURRENT_SCHEMA_VERSION:
         migrator.create_tables()
         return
+    migrator.create_tables()
+    migrator.run_migrations(current)
+    store._rebuild_asset_graph_projection()
 
+
+def initialize_sqlite_schema(connection: sqlite3.Connection, store) -> None:
+    """Create or upgrade the Store in one writer transaction."""
+    migrator = SQLiteMigrator(connection, store)
+    version_table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+    ).fetchone()
+    if version_table is not None:
+        # Advisory pre-lock validation for an existing version table; the
+        # writer transaction below re-reads all schema state before deciding.
+        _supported_schema_version(migrator)
     with connection:
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute(DDL_CREATE_SCHEMA_VERSION)
-        current = _supported_schema_version(migrator)
-        if current < CURRENT_SCHEMA_VERSION:
-            migrator.create_tables()
-            migrator.run_migrations(current)
-            store._rebuild_asset_graph_projection()
+        _initialize_schema_locked(connection, store)
 
 
 def current_schema_version(connection: sqlite3.Connection) -> int:

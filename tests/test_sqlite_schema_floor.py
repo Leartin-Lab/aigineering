@@ -6,7 +6,9 @@ import hashlib
 import shutil
 import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -584,3 +586,468 @@ def test_live_wal_with_shm_precheck_uses_live_mode_ro_without_copying_sidecars(
         writer.close()
     with SQLiteStore(str(path)) as reader:
         assert reader.get_contract("live-contract").name == "live-contract"
+
+
+class _SchemaStoreProbe:
+    """Minimal Store collaborator for direct schema-initialization checks."""
+
+    def __init__(self, *, allow_offline_upgrade: bool = False) -> None:
+        self._allow_offline_upgrade = allow_offline_upgrade
+        self.rebuilds = 0
+
+    def get_all_contracts(self):
+        return ()
+
+    def get_all_assets(self):
+        return ()
+
+    def get_all(self):
+        return ()
+
+    def get_worker_registrations(self):
+        return ()
+
+    def scan_runtime_records(self, record_type=None):
+        return ()
+
+    def _rebuild_asset_graph_projection(self) -> None:
+        self.rebuilds += 1
+
+
+class _PeerCommitBeforeLockConnection(sqlite3.Connection):
+    """Run a peer transaction immediately before BEGIN IMMEDIATE."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.peer_before_lock = None
+        self.before_lock_calls = 0
+
+    def execute(self, sql, parameters=(), /):
+        if sql == "BEGIN IMMEDIATE" and self.peer_before_lock is not None:
+            peer = self.peer_before_lock
+            self.peer_before_lock = None
+            self.before_lock_calls += 1
+            peer()
+        return super().execute(sql, parameters)
+
+
+def _peer_interleaved_connection(path: Path, peer) -> sqlite3.Connection:
+    connection = sqlite3.connect(str(path), factory=_PeerCommitBeforeLockConnection)
+    connection.row_factory = sqlite3.Row
+    connection.peer_before_lock = peer
+    return connection
+
+
+def _peer_commit(path: Path, statements: tuple[str, ...]) -> None:
+    peer = sqlite3.connect(str(path))
+    try:
+        for statement in statements:
+            peer.execute(statement)
+        peer.commit()
+    finally:
+        peer.close()
+
+
+def _sqlite_master_rows(connection: sqlite3.Connection) -> list[tuple]:
+    return [
+        tuple(row)
+        for row in connection.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+        )
+    ]
+
+
+_USER_OBJECT_STATEMENTS = [
+    pytest.param(
+        (
+            "CREATE TABLE legacy_facts (id TEXT PRIMARY KEY, body TEXT)",
+            "INSERT INTO legacy_facts (id, body) VALUES ('f1', 'kept')",
+        ),
+        id="user-table",
+    ),
+    pytest.param(
+        ("CREATE VIEW legacy_view AS SELECT 1 AS value",),
+        id="user-view",
+    ),
+    pytest.param(
+        (
+            "CREATE TABLE sqliteFacts (body TEXT)",
+            "INSERT INTO sqliteFacts (body) VALUES ('kept')",
+        ),
+        id="sqlite-prefix-table",
+    ),
+    pytest.param(
+        ("CREATE VIEW SQLiteView AS SELECT 1 AS value",),
+        id="uppercase-prefix-view",
+    ),
+    pytest.param(
+        (
+            "CREATE TABLE SQLiteItems (body TEXT)",
+            "INSERT INTO SQLiteItems (body) VALUES ('kept')",
+            "CREATE INDEX sqliteIdx ON SQLiteItems (body)",
+        ),
+        id="user-index",
+    ),
+    pytest.param(
+        (
+            "CREATE TABLE sqliteLog (body TEXT)",
+            "INSERT INTO sqliteLog (body) VALUES ('kept')",
+            "CREATE TRIGGER sqliteLogTrigger AFTER INSERT ON sqliteLog "
+            "BEGIN SELECT 1; END",
+        ),
+        id="user-trigger",
+    ),
+]
+
+
+@pytest.mark.parametrize("statements", _USER_OBJECT_STATEMENTS)
+def test_non_empty_database_without_version_table_rejected_unchanged(
+    tmp_path: Path, statements: tuple[str, ...]
+) -> None:
+    path = tmp_path / "no-version.db"
+    _execute(path, tuple((statement, ()) for statement in statements))
+    _assert_rejected_without_modification(
+        path, message="missing or non-integer schema version"
+    )
+    _assert_rejected_without_modification(
+        path, read_only=True, message="missing or non-integer schema version"
+    )
+
+
+@pytest.mark.parametrize("statements", _USER_OBJECT_STATEMENTS)
+def test_initialize_sqlite_schema_rejects_user_objects_without_version_table(
+    statements: tuple[str, ...],
+) -> None:
+    from aigineering.core.sqlite_migrations import (
+        UnsupportedSchemaVersionError as MigrationUnsupportedSchemaVersionError,
+        initialize_sqlite_schema,
+    )
+
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    try:
+        for statement in statements:
+            connection.execute(statement)
+        connection.commit()
+        before = _sqlite_master_rows(connection)
+        with pytest.raises(
+            MigrationUnsupportedSchemaVersionError,
+            match="missing or non-integer schema version",
+        ):
+            initialize_sqlite_schema(connection, _SchemaStoreProbe())
+        assert _sqlite_master_rows(connection) == before
+        assert (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'schema_version'"
+            ).fetchone()
+            is None
+        )
+    finally:
+        connection.close()
+
+
+def test_internal_only_database_initializes_as_fresh() -> None:
+    from aigineering.core.sqlite_migrations import initialize_sqlite_schema
+
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("CREATE TABLE auto (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+        connection.execute("DROP TABLE auto")
+        connection.commit()
+        internal_names = [
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        ]
+        assert internal_names == ["sqlite_sequence"]
+        probe = _SchemaStoreProbe()
+        initialize_sqlite_schema(connection, probe)
+        rows = connection.execute("SELECT version FROM schema_version").fetchall()
+        assert [row["version"] for row in rows] == [CURRENT_SCHEMA_VERSION]
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert {"assets", "contracts", "runtime_records"} <= tables
+        assert probe.rebuilds == 1
+    finally:
+        connection.close()
+
+
+def test_initialize_rechecks_user_objects_committed_before_writer_lock(
+    tmp_path: Path,
+) -> None:
+    from aigineering.core.sqlite_migrations import (
+        UnsupportedSchemaVersionError as MigrationUnsupportedSchemaVersionError,
+        initialize_sqlite_schema,
+    )
+
+    path = tmp_path / "race-user-object.db"
+
+    def peer() -> None:
+        _peer_commit(
+            path,
+            (
+                "CREATE TABLE legacy_facts (id TEXT PRIMARY KEY, body TEXT)",
+                "INSERT INTO legacy_facts (id, body) VALUES ('f1', 'kept')",
+            ),
+        )
+
+    connection = _peer_interleaved_connection(path, peer)
+    try:
+        with pytest.raises(
+            MigrationUnsupportedSchemaVersionError,
+            match="missing or non-integer schema version",
+        ):
+            initialize_sqlite_schema(connection, _SchemaStoreProbe())
+        assert connection.before_lock_calls == 1
+        assert (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'schema_version'"
+            ).fetchone()
+            is None
+        )
+        tables = [
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            )
+        ]
+        assert tables == ["legacy_facts"]
+        rows = connection.execute("SELECT id, body FROM legacy_facts").fetchall()
+        assert [tuple(row) for row in rows] == [("f1", "kept")]
+    finally:
+        connection.close()
+
+
+def test_initialize_rechecks_old_schema_committed_before_writer_lock(
+    tmp_path: Path,
+) -> None:
+    from aigineering.core.sqlite_migrations import (
+        UnsupportedSchemaVersionError as MigrationUnsupportedSchemaVersionError,
+        initialize_sqlite_schema,
+    )
+
+    path = tmp_path / "race-old-version.db"
+
+    def peer() -> None:
+        _peer_commit(
+            path,
+            (
+                "CREATE TABLE schema_version "
+                "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+                "INSERT INTO schema_version (version, applied_at) "
+                "VALUES (23, 'legacy')",
+                "CREATE TABLE legacy_facts (id TEXT PRIMARY KEY, body TEXT)",
+                "INSERT INTO legacy_facts (id, body) VALUES ('f1', 'kept')",
+            ),
+        )
+
+    connection = _peer_interleaved_connection(path, peer)
+    try:
+        with pytest.raises(
+            MigrationUnsupportedSchemaVersionError,
+            match="older than the supported minimum",
+        ):
+            initialize_sqlite_schema(
+                connection, _SchemaStoreProbe(allow_offline_upgrade=False)
+            )
+        assert connection.before_lock_calls == 1
+        versions = [
+            row["version"]
+            for row in connection.execute("SELECT version FROM schema_version")
+        ]
+        assert versions == [23]
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "asset_contents" not in tables
+        assert "asset_definitions" not in tables
+        rows = connection.execute("SELECT id, body FROM legacy_facts").fetchall()
+        assert [tuple(row) for row in rows] == [("f1", "kept")]
+    finally:
+        connection.close()
+
+
+def test_initialize_migrates_marked_offline_old_schema_committed_before_lock(
+    tmp_path: Path,
+) -> None:
+    from aigineering.core.sqlite_migrations import initialize_sqlite_schema
+
+    path = tmp_path / "race-marked-old-version.db"
+
+    def peer() -> None:
+        _peer_commit(
+            path,
+            (
+                "CREATE TABLE schema_version "
+                "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+                "INSERT INTO schema_version (version, applied_at) "
+                "VALUES (23, 'legacy')",
+                "CREATE TABLE legacy_facts (id TEXT PRIMARY KEY, body TEXT)",
+                "INSERT INTO legacy_facts (id, body) VALUES ('f1', 'kept')",
+            ),
+        )
+
+    probe = _SchemaStoreProbe(allow_offline_upgrade=True)
+    connection = _peer_interleaved_connection(path, peer)
+    try:
+        initialize_sqlite_schema(connection, probe)
+        assert connection.before_lock_calls == 1
+        versions = [
+            row["version"]
+            for row in connection.execute("SELECT version FROM schema_version")
+        ]
+        assert versions == [CURRENT_SCHEMA_VERSION]
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert {"assets", "contracts", "runtime_records"} <= tables
+        rows = connection.execute("SELECT id, body FROM legacy_facts").fetchall()
+        assert [tuple(row) for row in rows] == [("f1", "kept")]
+        assert probe.rebuilds == 1
+    finally:
+        connection.close()
+
+
+def test_initialize_accepts_current_schema_committed_before_lock_without_restamp(
+    tmp_path: Path,
+) -> None:
+    from aigineering.core.sqlite_migrations import initialize_sqlite_schema
+
+    path = tmp_path / "race-current-version.db"
+
+    def peer() -> None:
+        _peer_commit(
+            path,
+            (
+                "CREATE TABLE schema_version "
+                "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+                "INSERT INTO schema_version (version, applied_at) "
+                "VALUES (24, 'original')",
+                "CREATE TABLE legacy_facts (id TEXT PRIMARY KEY, body TEXT)",
+                "INSERT INTO legacy_facts (id, body) VALUES ('f1', 'kept')",
+            ),
+        )
+
+    probe = _SchemaStoreProbe()
+    connection = _peer_interleaved_connection(path, peer)
+    try:
+        initialize_sqlite_schema(connection, probe)
+        assert connection.before_lock_calls == 1
+        rows = connection.execute(
+            "SELECT version, applied_at FROM schema_version"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [(CURRENT_SCHEMA_VERSION, "original")]
+        facts = connection.execute("SELECT id, body FROM legacy_facts").fetchall()
+        assert [tuple(row) for row in facts] == [("f1", "kept")]
+        assert probe.rebuilds == 0
+    finally:
+        connection.close()
+
+
+def test_concurrent_first_open_same_new_database_initializes_once(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "concurrent-new.db"
+    workers = 4
+    barrier = Barrier(workers)
+
+    def open_and_write(index: int) -> int:
+        barrier.wait(timeout=5)
+        with SQLiteStore(str(path)) as store:
+            store.add_contract(Contract(id=f"contract-{index}", name="concurrent"))
+            return store.schema_version
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        versions = list(executor.map(open_and_write, range(workers)))
+    assert versions == [CURRENT_SCHEMA_VERSION] * workers
+    with SQLiteStore(str(path)) as reopened:
+        assert sorted(contract.id for contract in reopened.get_all_contracts()) == [
+            f"contract-{index}" for index in range(workers)
+        ]
+
+
+def test_concurrent_offline_upgrade_opens_same_old_database_migrates_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aigineering.core.sqlite_migrations import SQLiteMigrator
+    from aigineering.core.sqlite_store import open_store_for_offline_upgrade
+
+    path = tmp_path / "concurrent-old.db"
+    with SQLiteStore(str(path)) as store:
+        store.add_contract(Contract(id="kept-contract", name="kept"))
+    old_version = 21
+    _set_version(path, old_version)
+
+    migrated: list[int] = []
+    original = SQLiteMigrator.run_migrations
+
+    def record(migrator, current):
+        migrated.append(current)
+        return original(migrator, current)
+
+    monkeypatch.setattr(SQLiteMigrator, "run_migrations", record)
+    workers = 4
+    barrier = Barrier(workers)
+
+    def open_offline(_index: int) -> tuple[int, str]:
+        barrier.wait(timeout=5)
+        with open_store_for_offline_upgrade(path) as store:
+            return store.schema_version, store.get_contract("kept-contract").name
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(open_offline, range(workers)))
+    assert results == [(CURRENT_SCHEMA_VERSION, "kept")] * workers
+    assert migrated == [old_version]
+
+
+def test_active_empty_wal_with_shm_precheck_reads_original_in_ro_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aigineering.core.sqlite_migrations import read_schema_version_readonly
+
+    path = tmp_path / "empty-wal.db"
+    _native_store(path)
+    private = _private_temp_directory(tmp_path, monkeypatch)
+    writer = SQLiteStore(str(path))
+    try:
+        writer.add_contract(Contract(id="empty-wal-contract", name="empty-wal"))
+        writer._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        wal = Path(f"{path}-wal")
+        assert wal.exists() and wal.stat().st_size == 0
+        assert Path(f"{path}-shm").exists()
+        before_entries = _entries(path)
+        before_sha = _sha256(path)
+        calls: list[object] = []
+        original = sqlite3.connect
+
+        def record(*args, **kwargs):
+            calls.append(args[0] if args else kwargs.get("database"))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", record)
+        assert read_schema_version_readonly(path) == CURRENT_SCHEMA_VERSION
+        readonly_uris = [
+            str(uri) for uri in calls if isinstance(uri, str) and "mode=ro" in uri
+        ]
+        assert readonly_uris
+        assert all("immutable=1" not in uri for uri in readonly_uris)
+        assert all(str(path.resolve().as_uri()) in uri for uri in readonly_uris)
+        assert _entries(path) == before_entries
+        assert _sha256(path) == before_sha
+        assert list(private.iterdir()) == []
+    finally:
+        writer.close()

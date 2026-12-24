@@ -15,6 +15,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import time
 from contextlib import contextmanager, nullcontext
 from functools import wraps
 from threading import RLock, get_ident
@@ -242,6 +243,39 @@ def _readonly_connect_target(source_path: Path) -> tuple[str, str | None]:
     return f"{copy.resolve().as_uri()}?mode=ro", temp_dir
 
 
+def _enable_wal_mode(connection: sqlite3.Connection) -> None:
+    """Enable WAL, retrying the brief concurrent first-open mode race."""
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _is_empty_uninitialized_database(path: Path) -> bool:
+    """Whether the file has no version table and no user schema objects yet.
+
+    A concurrent first open may observe the file created by the winning
+    initializer before its write transaction commits. Empty files and
+    internal-only SQLite objects are still safe to initialize under the
+    writer lock; a version table or any user object stays fail-closed.
+    """
+    try:
+        with safe_readonly_connection(path) as connection:
+            found = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name IS NOT NULL "
+                "AND (name = 'schema_version' OR name NOT GLOB 'sqlite_*') "
+                "LIMIT 1"
+            ).fetchone()
+    except sqlite3.Error:
+        return False
+    return found is None
+
+
 def _precheck_existing_database(path: Path, *, offline_upgrade: bool) -> None:
     """Validate an existing database before mkdir, connect, WAL or migration."""
     if not path.is_file():
@@ -250,7 +284,12 @@ def _precheck_existing_database(path: Path, *, offline_upgrade: bool) -> None:
             "back up the Store and verify the path before using the explicit "
             "offline upgrade entry."
         )
-    version = read_schema_version_readonly(path)
+    try:
+        version = read_schema_version_readonly(path)
+    except UnsupportedSchemaVersionError:
+        if not _is_empty_uninitialized_database(path):
+            raise
+        return
     if offline_upgrade:
         _ensure_offline_upgrade_schema_version(version)
     else:
@@ -278,6 +317,7 @@ class SQLiteStore:
         self._allowance_checkpoint_mode = allowance_checkpoint_mode
         self._db_path = db_path
         self._read_only = read_only
+        self._allow_offline_upgrade = _allow_offline_upgrade
         self._read_snapshot = None
         self._readonly_source_path: Path | None = None
         self._readonly_temp_dir: str | None = None
@@ -321,7 +361,7 @@ class SQLiteStore:
 
         # WAL only applies to file-backed databases; :memory: uses "memory" journal
         if not read_only and db_path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            _enable_wal_mode(self._conn)
 
         try:
             if read_only:
