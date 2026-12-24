@@ -79,6 +79,16 @@ _FAILURE_POLICIES: dict[str, tuple[str, tuple[str, ...]]] = {
         "pre-upgrade backup was kept.",
         ("Keep the pre-upgrade backup, resolve the condition, and retry.",),
     ),
+    "post_upgrade_verification_failed": (
+        "Schema migration completed, but post-upgrade verification failed; "
+        "the pre-upgrade backup was kept.",
+        ("Inspect the Store and retain the pre-upgrade backup for recovery.",),
+    ),
+    "post_upgrade_close_failed": (
+        "Schema migration completed, but closing the Store failed; "
+        "the pre-upgrade backup was kept.",
+        ("Inspect the Store and retain the pre-upgrade backup for recovery.",),
+    ),
     "permission_denied": (
         "Permission denied while accessing the Store or backup location.",
         ("Fix file or directory permissions.",),
@@ -106,6 +116,7 @@ _FAILURE_POLICIES: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 _CLEANUP_WARNING = "backup_cleanup_failed"
+_SAFE_WARNINGS = {_CLEANUP_WARNING, "store_close_failed"}
 
 
 def _annotate_failure(
@@ -115,6 +126,7 @@ def _annotate_failure(
     fallback_reason: str | None = None,
     backup_name: str | None = None,
     cleanup_failed: bool = False,
+    warning: str | None = None,
 ) -> None:
     meta = _failure_metadata(exc)
     if not isinstance(meta, dict):
@@ -134,7 +146,19 @@ def _annotate_failure(
     ):
         meta["backup_name"] = backup_name
     if cleanup_failed:
-        meta["cleanup_failed"] = True
+        warnings = meta.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = []
+        if _CLEANUP_WARNING not in warnings:
+            warnings.append(_CLEANUP_WARNING)
+        meta["warnings"] = warnings
+    if warning in _SAFE_WARNINGS:
+        warnings = meta.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = []
+        if warning not in warnings:
+            warnings.append(warning)
+        meta["warnings"] = warnings
     setattr(exc, _FAILURE_META_ATTR, meta)
 
 
@@ -170,15 +194,15 @@ def describe_upgrade_failure(exc: BaseException) -> dict[str, object]:
     meta = _failure_metadata(exc)
 
     reason: str | None = None
+    explicit = meta.get("explicit_reason")
     if isinstance(exc, OSError):
-        reason = _errno_failure_reason(exc)
-        explicit = meta.get("explicit_reason")
-        if reason is None and explicit in _FAILURE_POLICIES:
+        if explicit in _FAILURE_POLICIES:
             reason = explicit
+        else:
+            reason = _errno_failure_reason(exc)
         if reason is None:
             reason = "upgrade_failed"
     else:
-        explicit = meta.get("explicit_reason")
         if explicit in _FAILURE_POLICIES:
             reason = explicit
         else:
@@ -197,8 +221,11 @@ def describe_upgrade_failure(exc: BaseException) -> dict[str, object]:
     backup_name = meta.get("backup_name")
     if isinstance(backup_name, str) and _BACKUP_NAME_PATTERN.fullmatch(backup_name):
         failure["backup"] = backup_name
-    if meta.get("cleanup_failed") is True:
-        failure["warnings"] = [_CLEANUP_WARNING]
+    warnings = meta.get("warnings")
+    if isinstance(warnings, list):
+        safe_warnings = [warning for warning in warnings if warning in _SAFE_WARNINGS]
+        if safe_warnings:
+            failure["warnings"] = safe_warnings
     return failure
 
 
@@ -350,10 +377,13 @@ def upgrade_local_store(
         if isinstance(exc, Exception):
             _annotate_failure(
                 exc,
-                fallback_reason="migration_failed",
+                explicit_reason="migration_failed",
                 backup_name=backup_path.name,
             )
         raise
+    verification_error: BaseException | None = None
+    to_version: int | None = None
+    revision: int | None = None
     try:
         to_version = store.schema_version
         if to_version != CURRENT_SCHEMA_VERSION:
@@ -363,7 +393,7 @@ def upgrade_local_store(
             )
             _annotate_failure(
                 error,
-                fallback_reason="migration_failed",
+                explicit_reason="post_upgrade_verification_failed",
                 backup_name=backup_path.name,
             )
             raise error
@@ -372,12 +402,34 @@ def upgrade_local_store(
         if isinstance(exc, Exception):
             _annotate_failure(
                 exc,
-                fallback_reason="migration_failed",
+                explicit_reason="post_upgrade_verification_failed",
                 backup_name=backup_path.name,
             )
-        raise
-    finally:
+        verification_error = exc
+
+    try:
         store.close()
+    except BaseException as close_error:
+        if verification_error is not None:
+            if isinstance(verification_error, Exception):
+                _annotate_failure(
+                    verification_error,
+                    backup_name=backup_path.name,
+                    warning="store_close_failed",
+                )
+        else:
+            if isinstance(close_error, Exception):
+                _annotate_failure(
+                    close_error,
+                    explicit_reason="post_upgrade_close_failed",
+                    backup_name=backup_path.name,
+                )
+            verification_error = close_error
+
+    if verification_error is not None:
+        raise verification_error
+    assert to_version is not None
+    assert revision is not None
     return {
         "from_version": from_version,
         "to_version": to_version,

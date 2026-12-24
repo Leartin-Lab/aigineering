@@ -395,6 +395,105 @@ def test_backup_cleanup_failure_preserves_main_error_and_reports_safe_warning(
     assert _record_ids(database) == original_ids
 
 
+def test_post_migration_revision_failure_reports_committed_schema_and_backup(
+    tmp_path, monkeypatch
+):
+    database, original_ids = _signed_store(tmp_path / ".aig" / "store.db")
+    old_version = CURRENT_SCHEMA_VERSION - 1
+    _set_schema_version(database, old_version)
+    monkeypatch.chdir(tmp_path)
+
+    def fail_revision(_store):
+        raise RuntimeError(
+            "PRIVATE_RAW_EXCEPTION /private/abs/path/store.db "
+            "SELECT * FROM sealed_values password=hunter2 sealed:SENTINEL"
+        )
+
+    monkeypatch.setattr(SQLiteStore, "get_runtime_revision", fail_revision)
+    runner = CliRunner()
+    result = runner.invoke(domain_group, ["upgrade", "--json"])
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    error = payload["error"]
+    assert error["reason"] == "post_upgrade_verification_failed"
+    assert error["message"] == (
+        "Schema migration completed, but post-upgrade verification failed; "
+        "the pre-upgrade backup was kept."
+    )
+    assert "rolled back" not in error["message"].lower()
+    assert BACKUP_NAME.fullmatch(error["backup"])
+    backup = database.parent / "backups" / error["backup"]
+    assert _schema_version(backup) == old_version
+    assert _schema_version(database) == CURRENT_SCHEMA_VERSION
+    assert _record_ids(database) == original_ids
+    _assert_no_secret_leak(result.output, str(tmp_path))
+
+
+def test_store_close_failure_reports_committed_schema_and_backup(tmp_path, monkeypatch):
+    database, original_ids = _signed_store(tmp_path / ".aig" / "store.db")
+    old_version = CURRENT_SCHEMA_VERSION - 1
+    _set_schema_version(database, old_version)
+    original_close = SQLiteStore.close
+    close_calls = 0
+
+    def fail_close(store):
+        nonlocal close_calls
+        close_calls += 1
+        original_close(store)
+        if close_calls == 1:
+            raise RuntimeError(
+                "PRIVATE_RAW_EXCEPTION /private/abs/path/store.db "
+                "password=hunter2 sealed:SENTINEL"
+            )
+
+    monkeypatch.setattr(SQLiteStore, "close", fail_close)
+    with pytest.raises(RuntimeError) as info:
+        runtime_upgrade.upgrade_local_store(database)
+
+    failure = runtime_upgrade.describe_upgrade_failure(info.value)
+    assert failure["reason"] == "post_upgrade_close_failed"
+    assert failure["message"] == (
+        "Schema migration completed, but closing the Store failed; "
+        "the pre-upgrade backup was kept."
+    )
+    assert BACKUP_NAME.fullmatch(str(failure["backup"]))
+    backup = database.parent / "backups" / str(failure["backup"])
+    assert _schema_version(backup) == old_version
+    assert _schema_version(database) == CURRENT_SCHEMA_VERSION
+    assert _record_ids(database) == original_ids
+
+
+def test_revision_failure_remains_primary_when_store_close_also_fails(
+    tmp_path, monkeypatch
+):
+    database, original_ids = _signed_store(tmp_path / ".aig" / "store.db")
+    old_version = CURRENT_SCHEMA_VERSION - 1
+    _set_schema_version(database, old_version)
+    original_close = SQLiteStore.close
+
+    def fail_revision(_store):
+        raise RuntimeError("primary revision failure secret")
+
+    def close_and_fail(store):
+        original_close(store)
+        raise RuntimeError("secondary close failure secret")
+
+    monkeypatch.setattr(SQLiteStore, "get_runtime_revision", fail_revision)
+    monkeypatch.setattr(SQLiteStore, "close", close_and_fail)
+    with pytest.raises(RuntimeError, match="primary revision failure secret") as info:
+        runtime_upgrade.upgrade_local_store(database)
+
+    failure = runtime_upgrade.describe_upgrade_failure(info.value)
+    assert failure["reason"] == "post_upgrade_verification_failed"
+    assert failure["warnings"] == ["store_close_failed"]
+    assert BACKUP_NAME.fullmatch(str(failure["backup"]))
+    backup = database.parent / "backups" / str(failure["backup"])
+    assert _schema_version(backup) == old_version
+    assert _schema_version(database) == CURRENT_SCHEMA_VERSION
+    assert _record_ids(database) == original_ids
+
+
 def test_existing_backup_target_is_refused_not_overwritten(tmp_path, monkeypatch):
     database, original_ids = _signed_store(tmp_path / ".aig" / "store.db")
     old_version = CURRENT_SCHEMA_VERSION - 1

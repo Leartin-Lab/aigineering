@@ -26,12 +26,19 @@ bits and uses the platform's available permission behavior.
 A backup failure starts no migration and leaves the source untouched. Any
 incomplete backup created by the attempt is removed; if removal fails, the
 main error is preserved and a fixed `backup_cleanup_failed` warning is
-reported. A migration failure rolls back the schema transaction, keeping the
-original schema version and facts while retaining the completed pre-upgrade
-backup for recovery and retry. After migration the schema version is checked,
-and a backup restored to an independent path can be upgraded explicitly and
-verified with the current runtime through replay, read-only audit, integrity
-checks, materialization rebuild and reconstruction verification.
+reported. An exception raised by `open_store_for_offline_upgrade` during
+migration rolls back the schema transaction, keeping the original schema
+version and facts while retaining the completed pre-upgrade backup for recovery
+and retry. Once that call returns, the migration transaction has ended; a later
+schema/revision verification failure does not claim rollback and instead
+reports that post-upgrade verification failed, includes the validated backup
+basename, and keeps the backup. A Store close failure is classified separately
+with the same backup location. If close also fails while a verification
+exception is already active, the verification failure remains primary and a
+fixed `store_close_failed` warning is added. A backup restored to an
+independent path can be upgraded explicitly and verified with the current
+runtime through replay, read-only audit, integrity checks, materialization
+rebuild and reconstruction verification.
 
 CLI success exits 0 and keeps the existing JSON (`{"ok": true, "data": ...}`)
 and text output contract. Failures exit 1. JSON errors keep the
