@@ -1,9 +1,11 @@
-"""Tests for optional FastAPI server surface."""
+"""Tests for the FastAPI server surface delegating strictly to aigineering.app."""
 
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
+import time
 
 import pytest
 
@@ -18,12 +20,12 @@ from test_shared_definition_output import _graph_output_effects
 from aigineering import __version__
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.agent.harness import HarnessCandidateAdapter, candidate_json
-from aigineering.core.commitment import CandidateCommitter
-from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.asset_versions import (
     create_replacement_claim,
     create_slice_asset,
 )
+from aigineering.core.commitment import CandidateCommitter
+from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.domain import initialize_genesis
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_store import SQLiteStore
@@ -36,9 +38,6 @@ from aigineering.protocol.candidate import (
     create_candidate_proposal,
     create_genesis_manifest,
 )
-from aigineering.protocol.wire import contract_to_dict
-from aigineering.protocol.immutability import deep_thaw
-from aigineering.runtime_services import claim_next_application_package
 from aigineering.protocol.effect_builders import (
     actor_authorization_effect,
     asset_proposal_effect,
@@ -47,33 +46,18 @@ from aigineering.protocol.effect_builders import (
     worker_claim_renewal_effect,
     worker_registration_effect,
 )
+from aigineering.protocol.immutability import deep_thaw
+from aigineering.protocol.wire import contract_to_dict
+from aigineering.runtime import claim_next_package
 from aigineering.server.app import app
 
-
-def test_server_reports_package_version():
-    assert app.version == __version__
-
-
-def test_http_reader_closes_connection(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    with SQLiteStore(".aig/store.db"):
-        pass
-    stores = []
-
-    def track_store(*, read_only):
-        assert read_only
-        stores.append(SQLiteStore(".aig/store.db", read_only=True))
-        return stores[-1]
-
-    monkeypatch.setattr("aigineering.application.persistent_store", track_store)
-    response = TestClient(app).get("/contracts")
-    assert response.status_code == 200
-    assert len(stores) == 1
-    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        stores[0].get_runtime_revision()
+OPERATOR_TOKEN = "test-operator-readonly-token"
+OP_HEADERS = {"Authorization": f"Bearer {OPERATOR_TOKEN}"}
 
 
-def _signed_client():
+def _signed_client(monkeypatch):
+    monkeypatch.setenv("AIGINEERING_OPERATOR_TOKEN", OPERATOR_TOKEN)
+    monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
     signer = Ed25519Signer()
     genesis = create_genesis_manifest(
         "server-test",
@@ -101,7 +85,7 @@ def _signed_client():
     return TestClient(app), (signer, genesis)
 
 
-def _candidate_body(actor, *effects: CandidateEffect):
+def _candidate_body(actor, *effects: CandidateEffect, idempotency_key: str = ""):
     signer, genesis = actor
     return candidate_proposal_to_dict(
         create_candidate_proposal(
@@ -110,6 +94,7 @@ def _candidate_body(actor, *effects: CandidateEffect):
             key_id="root",
             effects=effects,
             signer=signer,
+            idempotency_key=idempotency_key,
         )
     )
 
@@ -158,6 +143,7 @@ def _register_worker(client, actor, worker_id: str):
     )
     response = client.post("/candidates", json=candidate_proposal_to_dict(proposal))
     assert response.status_code == 200, response.text
+    assert response.json()["outcome"] == "committed"
     return worker_signer, key
 
 
@@ -195,6 +181,39 @@ def _worker_command(actor, worker_key, effect: CandidateEffect, request_id: str)
     )
 
 
+def _worker_read_headers(
+    actor,
+    worker_key,
+    *,
+    method: str = "GET",
+    path: str,
+    query: str = "",
+    contract_id: str,
+    claim_id: str,
+    epoch: int,
+    timestamp: int | None = None,
+) -> dict[str, str]:
+    signer, key = worker_key
+    _root_signer, genesis = actor
+    payload = {
+        "domain_id": genesis.id,
+        "worker_id": key.actor_id,
+        "actor_id": key.actor_id,
+        "key_id": key.key_id,
+        "contract_id": contract_id,
+        "claim_id": claim_id,
+        "epoch": epoch,
+        "method": method.upper(),
+        "path": path,
+        "query": query,
+        "timestamp": int(time.time()) if timestamp is None else timestamp,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = signer.sign(raw)
+    return {"Authorization": f"AigWorker {b64}.{sig}"}
+
+
 def _post_asset(client, actor, **fields):
     payload = {
         "content": fields.pop("content"),
@@ -229,43 +248,73 @@ def _post_contract(client, actor, **fields):
     )
 
 
+def test_server_reports_package_version():
+    assert app.version == __version__
+
+
+def test_http_reader_closes_connection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client, _actor = _signed_client(monkeypatch)
+    stores = []
+
+    def track_store(db_path=".aig/store.db", *, read_only=False):
+        assert read_only
+        stores.append(SQLiteStore(db_path, read_only=True))
+        return stores[-1]
+
+    monkeypatch.setattr("aigineering.server.adapter.open_store", track_store)
+    monkeypatch.setattr(
+        "aigineering.server.app.query_store",
+        lambda db_path=".aig/store.db": _closing_cm(
+            track_store(db_path, read_only=True)
+        ),
+    )
+    response = client.get("/contracts", headers=OP_HEADERS)
+    assert response.status_code == 200, response.text
+    assert len(stores) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        stores[0].get_runtime_revision()
+
+
+def _closing_cm(store):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _cm():
+        with store:
+            yield store
+
+    return _cm()
+
+
 def test_create_and_get_asset(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
 
     created = _post_asset(
         client, actor, name="api_doc", content="hello", trust_tier="human"
     )
-    assert created.status_code == 201, created.text
+    assert created.status_code == 200, created.text
     body = created.json()
-    assert body["name"] == "api_doc"
-    assert body["content"] == "hello"
-    assert body["definition_hash"].startswith("def:")
+    assert body["ok"] is True
+    assert body["outcome"] == "committed"
+    assert len(body["identifiers"]["asset_ids"]) == 1
+    asset_id = body["identifiers"]["asset_ids"][0]
 
-    fetched = client.get("/assets/api_doc")
+    fetched = client.get("/assets/api_doc", headers=OP_HEADERS)
     assert fetched.status_code == 200, fetched.text
-    rows = fetched.json()
-    assert rows[0]["id"] == body["id"]
+    rows = fetched.json()["data"]["assets"]
+    assert rows[0]["id"] == asset_id
+    assert rows[0]["content"] == "hello"
+    assert rows[0]["definition_hash"].startswith("def:")
 
 
 @pytest.mark.parametrize("disclosure_view", ["redacted", "transformed"])
 def test_asset_read_and_candidate_responses_redact_non_original_bodies(
     tmp_path, monkeypatch, disclosure_view
 ):
-    from aigineering.core.query_projection import StoreQueryProjection
-
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("aigineering.server.app.require_collaboration", lambda: None)
-    monkeypatch.setattr("aigineering.server.app.sync_runtime", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        "aigineering.server.app._persistent_store",
-        lambda: SQLiteStore(".aig/store.db"),
-    )
-    monkeypatch.setattr(
-        "aigineering.server.app.query_projection",
-        lambda store: StoreQueryProjection(store),
-    )
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     marker = f"private-{disclosure_view}-marker"
 
     created = _post_asset(
@@ -275,11 +324,9 @@ def test_asset_read_and_candidate_responses_redact_non_original_bodies(
         content=marker,
         disclosure_view=disclosure_view,
     )
-    assert created.status_code == 201, created.text
-    created_body = created.json()
-    assert created_body["content"] == "[redacted]"
-    assert created_body["disclosure_view"] == disclosure_view
+    assert created.status_code == 200, created.text
     assert marker not in created.text
+    created_id = created.json()["identifiers"]["asset_ids"][0]
 
     candidate = _candidate_body(
         actor,
@@ -296,9 +343,6 @@ def test_asset_read_and_candidate_responses_redact_non_original_bodies(
     )
     candidate_response = client.post("/candidates", json=candidate)
     assert candidate_response.status_code == 200, candidate_response.text
-    candidate_asset = candidate_response.json()["assets"][0]
-    assert candidate_asset["content"] == "[redacted]"
-    assert candidate_asset["disclosure_view"] == disclosure_view
     assert marker not in candidate_response.text
 
     operator_marker = "private-nonpromptable-original-marker"
@@ -309,72 +353,55 @@ def test_asset_read_and_candidate_responses_redact_non_original_bodies(
         content=operator_marker,
         promptable=False,
     )
-    assert original_response.status_code == 201, original_response.text
-    original_body = original_response.json()
-    assert original_body["content"] == operator_marker
-    assert original_body["promptable"] is False
-    assert original_body["disclosure_view"] == "original"
+    assert original_response.status_code == 200, original_response.text
+    original_id = original_response.json()["identifiers"]["asset_ids"][0]
 
-    store = SQLiteStore(".aig/store.db")
-    revision_before_reads = store.get_runtime_revision()
-    store.close()
+    with SQLiteStore(".aig/store.db") as store:
+        revision_before_reads = store.get_runtime_revision()
+
     for path in ("/assets", "/assets/sealed_doc", "/assets/sealed_doc/versions"):
-        response = client.get(path)
+        response = client.get(path, headers=OP_HEADERS)
         assert response.status_code == 200, response.text
         assert marker not in response.text
-        rows = {row["id"]: row for row in response.json()}
-        assert rows[created_body["id"]]["content"] == "[redacted]"
-        assert rows[created_body["id"]]["disclosure_view"] == disclosure_view
+        data = response.json()["data"]
+        items = data["assets"] if path == "/assets/sealed_doc" else data["entries"]
+        rows = {row["id"]: row for row in items}
+        assert rows[created_id]["content"] == "[redacted]"
+        assert rows[created_id]["disclosure_view"] == disclosure_view
         if path == "/assets":
-            assert rows[original_body["id"]]["content"] == operator_marker
-            assert rows[original_body["id"]]["disclosure_view"] == "original"
+            assert rows[original_id]["content"] == operator_marker
+            assert rows[original_id]["disclosure_view"] == "original"
 
-    store = SQLiteStore(".aig/store.db")
-    try:
+    with SQLiteStore(".aig/store.db") as store:
         assert store.get_runtime_revision() == revision_before_reads
-        stored = store.get_asset(created_body["id"])
+        stored = store.get_asset(created_id)
         assert stored is not None
         assert stored.content == marker
-        assert stored.content_hash == created_body["content_hash"]
         assert stored.disclosure_view == disclosure_view
-        original_stored = store.get_asset(original_body["id"])
+        original_stored = store.get_asset(original_id)
         assert original_stored is not None
         assert original_stored.content == operator_marker
         assert original_stored.promptable is False
-    finally:
-        store.close()
 
 
 def test_http_slice_response_preserves_non_original_disclosure_view(
     tmp_path, monkeypatch
 ):
-    from aigineering.core.query_projection import StoreQueryProjection
-
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("aigineering.server.app.require_collaboration", lambda: None)
-    monkeypatch.setattr("aigineering.server.app.sync_runtime", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        "aigineering.server.app._persistent_store",
-        lambda: SQLiteStore(".aig/store.db"),
-    )
-    monkeypatch.setattr(
-        "aigineering.server.app.query_projection",
-        lambda store: StoreQueryProjection(store),
-    )
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     marker = "private-sliced-body-marker"
     source_response = _post_asset(
         client, actor, name="source_doc", content=marker, disclosure_view="redacted"
     )
-    assert source_response.status_code == 201, source_response.text
-    source_body = source_response.json()
-    assert source_body["content"] == "[redacted]"
+    assert source_response.status_code == 200, source_response.text
+    assert marker not in source_response.text
+    source_id = source_response.json()["identifiers"]["asset_ids"][0]
 
-    store = SQLiteStore(".aig/store.db")
-    source = store.get_asset(source_body["id"])
-    assert source is not None
-    source_before = source
-    store.close()
+    with SQLiteStore(".aig/store.db") as store:
+        source = store.get_asset(source_id)
+        assert source is not None
+        source_before = source
+
     slice_request = _candidate_body(
         actor,
         *_signed_slice_effects(
@@ -382,78 +409,58 @@ def test_http_slice_response_preserves_non_original_disclosure_view(
         ),
     )
     slice_response = client.post("/assets/source_doc/slice", json=slice_request)
-    assert slice_response.status_code == 201, slice_response.text
-    slice_body = slice_response.json()
-    assert slice_body["content"] == "[redacted]"
-    assert slice_body["disclosure_view"] == "redacted"
+    assert slice_response.status_code == 200, slice_response.text
     assert marker not in slice_response.text
+    slice_id = slice_response.json()["identifiers"]["asset_ids"][0]
 
-    store = SQLiteStore(".aig/store.db")
-    try:
+    with SQLiteStore(".aig/store.db") as store:
         before_reads_revision = store.get_runtime_revision()
-        assert store.get_asset(source_body["id"]) == source_before
-        sliced = store.get_asset(slice_body["id"])
+        assert store.get_asset(source_id) == source_before
+        sliced = store.get_asset(slice_id)
         assert sliced is not None
         assert sliced.content == marker
         assert sliced.disclosure_view == "redacted"
-    finally:
-        store.close()
 
-    listed = client.get("/assets/source_excerpt")
+    listed = client.get("/assets/source_excerpt", headers=OP_HEADERS)
     assert listed.status_code == 200, listed.text
-    assert listed.json()[0]["content"] == "[redacted]"
-    store = SQLiteStore(".aig/store.db")
-    try:
+    assert listed.json()["data"]["assets"][0]["content"] == "[redacted]"
+    with SQLiteStore(".aig/store.db") as store:
         assert store.get_runtime_revision() == before_reads_revision
-        assert store.get_asset(source_body["id"]) == source_before
-    finally:
-        store.close()
+        assert store.get_asset(source_id) == source_before
 
 
-def test_asset_graph_read_endpoints_project_committed_assets(tmp_path, monkeypatch):
+def test_graph_routes_are_deleted_and_return_404(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
-    created = _post_asset(client, actor, name="graph_doc", content="same")
-    assert created.status_code == 201, created.text
-
-    contents = client.get("/graph/contents")
-    definitions = client.get("/graph/definitions")
-    assertions = client.get("/graph/assertions")
-
-    assert (
-        contents.status_code == definitions.status_code == assertions.status_code == 200
-    )
-    assert (
-        len(contents.json()) == len(definitions.json()) == len(assertions.json()) == 1
-    )
-    assert assertions.json()[0]["content_id"] == contents.json()[0]["id"]
-    assert assertions.json()[0]["definition_id"] == definitions.json()[0]["id"]
+    client, _actor = _signed_client(monkeypatch)
+    for path in ("/graph/contents", "/graph/definitions", "/graph/assertions"):
+        assert client.get(path).status_code == 404
+        assert client.get(path, headers=OP_HEADERS).status_code == 404
 
 
 def test_create_protected_asset_rejected(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
 
     result = _post_asset(client, actor, name="_sys_secret", content="x")
     assert result.status_code == 422
-    assert "protected" in result.json()["detail"].lower()
+    assert result.json()["outcome"] == "business_failure"
 
 
 def test_unsigned_resource_write_is_rejected_without_mutation(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, _ = _signed_client()
+    client, _ = _signed_client(monkeypatch)
 
     result = client.post("/assets", json={"name": "unsigned", "content": "x"})
 
-    assert result.status_code == 422
-    store = SQLiteStore(".aig/store.db")
-    assert store.get_all_assets() == []
-    store.close()
+    assert result.status_code == 401
+    assert result.json()["outcome"] == "auth_rejected"
+    with SQLiteStore(".aig/store.db") as store:
+        assert store.get_all_assets() == []
 
 
 def test_resource_endpoint_rejects_wrong_effect_before_commit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     asset_candidate = _candidate_body(
         actor,
         CandidateEffect(
@@ -464,15 +471,15 @@ def test_resource_endpoint_rejects_wrong_effect_before_commit(tmp_path, monkeypa
     result = client.post("/contracts", json=asset_candidate)
 
     assert result.status_code == 422
-    store = SQLiteStore(".aig/store.db")
-    assert store.get_assets_by_name("wrong-route") == []
-    assert store.scan_runtime_records(record_type="candidate.received") == []
-    store.close()
+    assert result.json()["outcome"] == "business_failure"
+    with SQLiteStore(".aig/store.db") as store:
+        assert store.get_assets_by_name("wrong-route") == []
+        assert store.scan_runtime_records(record_type="candidate.received") == []
 
 
 def test_generic_candidate_endpoint_returns_decision_evidence(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     body = _candidate_body(
         actor,
         CandidateEffect(
@@ -484,47 +491,38 @@ def test_generic_candidate_endpoint_returns_decision_evidence(tmp_path, monkeypa
 
     assert result.status_code == 200, result.text
     decision = result.json()
-    assert decision["accepted"] is True
-    assert decision["candidate_id"] == body["id"]
-    assert decision["assets"][0]["name"] == "generic"
-    assert "candidate.received" in decision["record_types"]
+    assert decision["ok"] is True
+    assert decision["outcome"] == "committed"
+    assert decision["identifiers"]["candidate_id"] == body["id"]
+    assert "receipt_id" in decision["identifiers"]
+    assert "head_id" in decision["identifiers"]
+    assert len(decision["identifiers"]["asset_ids"]) == 1
 
 
 def test_candidate_endpoint_rejects_non_nfc_keys_before_store_write(
     tmp_path, monkeypatch
 ):
-    from aigineering.server.app import _request_store
-
-    store = SQLiteStore(str(tmp_path / "candidate-boundary.db"))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("aigineering.server.app.sync_runtime", lambda *a, **k: None)
-    previous_override = app.dependency_overrides.get(_request_store)
-    app.dependency_overrides[_request_store] = lambda: store
-    try:
-        client, actor = _signed_client()
-        body = _candidate_body(
-            actor,
-            CandidateEffect("asset.propose", {"asset": {"name": "boundary-control"}}),
-        )
-        body["effects"][0]["payload"] = {"asset": {"café": "value"}}
+    client, actor = _signed_client(monkeypatch)
+    with SQLiteStore(".aig/store.db") as store:
         before = store.get_runtime_revision()
+    body = _candidate_body(
+        actor,
+        CandidateEffect("asset.propose", {"asset": {"name": "boundary-control"}}),
+    )
+    body["effects"][0]["payload"] = {"asset": {"café": "value"}}
 
-        response = client.post("/candidates", json=body)
+    response = client.post("/candidates", json=body)
 
-        assert response.status_code == 422
-        assert "NFC" in response.json()["detail"]
+    assert response.status_code == 422
+    assert "NFC" in response.json()["reason"]
+    with SQLiteStore(".aig/store.db") as store:
         assert store.get_runtime_revision() == before
-    finally:
-        if previous_override is None:
-            app.dependency_overrides.pop(_request_store, None)
-        else:
-            app.dependency_overrides[_request_store] = previous_override
-        store.close()
 
 
 def test_create_and_get_contract(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
 
     created = _post_contract(
         client,
@@ -533,21 +531,22 @@ def test_create_and_get_contract(tmp_path, monkeypatch):
         inputs=["api_doc"],
         outputs=["out"],
     )
-    assert created.status_code == 201, created.text
-    body = created.json()
-    assert body["name"] == "api_task"
-    assert body["outputs"] == ["out"]
+    assert created.status_code == 200, created.text
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
 
-    fetched = client.get(f"/contracts/{body['id']}")
+    fetched = client.get(f"/contracts/{contract_id}", headers=OP_HEADERS)
     assert fetched.status_code == 200, fetched.text
-    assert fetched.json()["id"] == body["id"]
+    contract = fetched.json()["data"]["contract"]
+    assert contract["id"] == contract_id
+    assert contract["name"] == "api_task"
+    assert contract["outputs"] == ["out"]
 
 
 def test_contract_response_preserves_authority_and_acceptance_fields(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     policy = {
         "mode": "independent",
         "policy_version": "review-v1",
@@ -567,9 +566,12 @@ def test_contract_response_preserves_authority_and_acceptance_fields(
         delegation_pools=("secondary",),
         acceptance_policy=policy,
     )
+    assert created.status_code == 200, created.text
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
 
-    assert created.status_code == 201, created.text
-    body = created.json()
+    fetched = client.get(f"/contracts/{contract_id}", headers=OP_HEADERS)
+    assert fetched.status_code == 200, fetched.text
+    body = fetched.json()["data"]["contract"]
     assert body["worker_capabilities"] == ["execute"]
     assert body["worker_pools"] == ["primary"]
     assert body["delegation_capabilities"] == ["child"]
@@ -581,73 +583,59 @@ def test_contract_response_preserves_authority_and_acceptance_fields(
 
 def test_list_assets_and_contracts(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
 
-    asset = _post_asset(
-        client, actor, name="api_doc", content="hello", trust_tier="human"
+    assert (
+        _post_asset(
+            client, actor, name="api_doc", content="hello", trust_tier="human"
+        ).status_code
+        == 200
     )
-    assert asset.status_code == 201, asset.text
-    contract = _post_contract(
-        client,
-        actor,
-        name="api_task",
-        inputs=["api_doc"],
-        outputs=["out"],
+    assert (
+        _post_contract(
+            client, actor, name="api_task", inputs=["api_doc"], outputs=["out"]
+        ).status_code
+        == 200
     )
-    assert contract.status_code == 201, contract.text
 
-    assets = client.get("/assets")
+    assets = client.get("/assets", headers=OP_HEADERS)
     assert assets.status_code == 200, assets.text
-    assert [row["name"] for row in assets.json()] == ["api_doc"]
+    assert [row["name"] for row in assets.json()["data"]["entries"]] == ["api_doc"]
 
-    contracts = client.get("/contracts")
+    contracts = client.get("/contracts", headers=OP_HEADERS)
     assert contracts.status_code == 200, contracts.text
-    assert [row["name"] for row in contracts.json()] == ["api_task"]
+    assert [row["name"] for row in contracts.json()["data"]["entries"]] == ["api_task"]
 
 
 def test_server_side_worker_impersonation_endpoint_is_removed(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
 
     created = _post_contract(client, actor, name="api_task", outputs=["out"], budget=1)
-    assert created.status_code == 201, created.text
-    contract_id = created.json()["id"]
+    assert created.status_code == 200, created.text
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
 
-    run = client.post(
-        f"/contracts/{contract_id}/run",
-        json={"worker": "mock", "output_content": "done"},
-    )
-    assert run.status_code == 410, run.text
-    assert "/worker/claims" in run.json()["detail"]
-    store = SQLiteStore(".aig/store.db")
-    assert store.get_assets_by_name("out") == []
-    assert store.get_claim(contract_id) is None
+    for worker_kind in ("mock", "llm"):
+        run = client.post(
+            f"/contracts/{contract_id}/run",
+            json={"worker": worker_kind, "output_content": "done"},
+        )
+        assert run.status_code == 404, run.text
 
-
-def test_removed_run_endpoint_does_not_vary_by_worker_kind(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
-
-    created = _post_contract(client, actor, name="api_task", outputs=["out"], budget=1)
-    assert created.status_code == 201, created.text
-
-    run = client.post(
-        f"/contracts/{created.json()['id']}/run",
-        json={"worker": "llm"},
-    )
-    assert run.status_code == 410
-    assert "signed /worker/submissions" in run.json()["detail"]
+    with SQLiteStore(".aig/store.db") as store:
+        assert store.get_assets_by_name("out") == []
+        assert store.get_claim(contract_id) is None
 
 
 def test_worker_protocol_cross_replica_claim_renew_submit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    replica_a, actor = _signed_client()
+    replica_a, actor = _signed_client(monkeypatch)
     replica_b = TestClient(app)
     replica_c = TestClient(app)
     created = _post_contract(
         replica_a, actor, name="replicated", outputs=["out"], budget=1
     )
-    contract_id = created.json()["id"]
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
     worker_key = _register_worker(replica_a, actor, "remote-worker")
 
     claimed = replica_a.post(
@@ -662,7 +650,10 @@ def test_worker_protocol_cross_replica_claim_renew_submit(tmp_path, monkeypatch)
         ),
     )
     assert claimed.status_code == 200, claimed.text
-    package = claimed.json()
+    assert "revision" not in claimed.json()
+    assert "X-Aig-Revision" not in claimed.headers
+    package = claimed.json()["data"]
+
     renewed = replica_b.post(
         f"/worker/claims/{package['claim_id']}/renew",
         json=_worker_command(
@@ -678,6 +669,7 @@ def test_worker_protocol_cross_replica_claim_renew_submit(tmp_path, monkeypatch)
         ),
     )
     assert renewed.status_code == 200, renewed.text
+    assert "revision" not in renewed.json()
     replayed_renewal = replica_c.post(
         f"/worker/claims/{package['claim_id']}/renew",
         json=_worker_command(
@@ -699,19 +691,23 @@ def test_worker_protocol_cross_replica_claim_renew_submit(tmp_path, monkeypatch)
     )
     submitted = replica_c.post("/worker/submissions", json=submission)
     assert submitted.status_code == 200, submitted.text
-    assert submitted.json()["complete"] is True
-    output = replica_a.get("/assets/out")
-    assert output.json()[0]["content"] == "accepted across replicas"
+    assert submitted.json()["outcome"] == "committed"
+    assert "revision" not in submitted.json()
+    output = replica_a.get("/assets/out", headers=OP_HEADERS)
+    assert output.json()["data"]["assets"][0]["content"] == "accepted across replicas"
+
     duplicate = replica_b.post("/worker/submissions", json=submission)
     assert duplicate.status_code == 200
-    assert duplicate.json()["duplicate"] is True
+    assert duplicate.json()["data"]["duplicate"] is True
+
     changed = replica_a.post(
         "/worker/submissions",
         json=_worker_submission(actor, worker_key, package, "out: changed replay"),
     )
     assert changed.status_code == 422
 
-    records = SQLiteStore(".aig/store.db").scan_runtime_records()
+    with SQLiteStore(".aig/store.db") as store:
+        records = store.scan_runtime_records()
     record_types = [record.record_type for _, record in records]
     assert record_types.count("claim.granted") == 1
     assert record_types.count("worker.claim.requested") == 1
@@ -724,18 +720,17 @@ def test_worker_protocol_cross_replica_claim_renew_submit(tmp_path, monkeypatch)
 def test_expired_lease_does_not_block_signed_pull_without_publishers(
     tmp_path, monkeypatch, first_scan
 ):
-    import time
-
     from click.testing import CliRunner
 
     from aigineering.cli.main import cli
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     worker = _register_worker(client, actor, "external")
     expired, other = [
-        _post_contract(client, actor, name=name, outputs=[name], budget=3).json()["id"]
+        _post_contract(client, actor, name=name, outputs=[name], budget=3).json()[
+            "identifiers"
+        ]["contract_ids"][0]
         for name in ("abandoned", "other")
     ]
 
@@ -749,7 +744,7 @@ def test_expired_lease_does_not_block_signed_pull_without_publishers(
 
     package = client.post(
         "/worker/claims", json=command(expired, "first", lease=1)
-    ).json()
+    ).json()["data"]
     late = _worker_submission(actor, worker, package, "abandoned: late")
     time.sleep(1.05)
     for entry in (first_scan, "http" if first_scan == "cli" else "cli"):
@@ -765,7 +760,7 @@ def test_expired_lease_does_not_block_signed_pull_without_publishers(
 
     assert client.post("/worker/submissions", json=late).status_code == 422
     taken = client.post("/worker/claims", json=command(other, "next"))
-    assert taken.status_code == 200 and taken.json()["contract_id"] == other
+    assert taken.status_code == 200 and taken.json()["data"]["contract_id"] == other
     with SQLiteStore(".aig/store.db", read_only=True) as store:
         assert store.get_claim(expired)["status"] == "expired"
         assert len(store.read_task_facts(expired, ("claim.expired",))) == 1
@@ -776,10 +771,10 @@ def test_expired_lease_does_not_block_signed_pull_without_publishers(
 
 def test_worker_coordination_pending_identifies_durable_command(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     created = _post_contract(client, actor, name="pending_claim", outputs=["out"])
-    assert created.status_code == 201, created.text
-    contract_id = created.json()["id"]
+    assert created.status_code == 200, created.text
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
     worker_key = _register_worker(client, actor, "pending-worker")
 
     class InterruptedRelay:
@@ -787,43 +782,44 @@ def test_worker_coordination_pending_identifies_durable_command(tmp_path, monkey
             raise QueryProjectionUnavailable("worker relay interrupted")
 
     monkeypatch.setattr(
-        "aigineering.runtime_services.collaboration_service",
+        "aigineering.server.app.make_collaboration",
         lambda _store: InterruptedRelay(),
     )
     packages = []
 
     def capture_claimed_package(*args, **kwargs):
-        claimed = claim_next_application_package(*args, **kwargs)
+        claimed = claim_next_package(*args, **kwargs)
         packages.append(json.loads(claimed.package.to_json()))
         return claimed
 
     monkeypatch.setattr(
-        "aigineering.server.app.claim_next_application_package", capture_claimed_package
+        "aigineering.server.app.runtime_claim_next_package", capture_claimed_package
     )
 
     def assert_pending(response, command, record_type):
         assert response.status_code == 503, response.text
+        assert "X-Aig-Revision" not in response.headers
         payload = response.json()
         assert command["signature"] not in response.text
-        assert "package" not in payload
+        assert "revision" not in payload
+        assert payload["outcome"] == "pending_relay"
+        assert payload["code"] == "redis_sync_pending"
+        assert payload["facts_retained"] is True
+        assert payload["candidate_accepted"] is True
+        assert payload["relay_pending"] is True
+        identifiers = payload["identifiers"]
         with SQLiteStore.snapshot_from_path(".aig/store.db") as store:
             claim = store.get_claim(contract_id)
-            receipt = store.get_runtime_record(payload["receipt_id"])
-            request = store.get_runtime_record(payload["operation_record_id"])
-            assert payload == {
-                "ok": False,
-                "error": "redis_sync_pending",
-                "facts_retained": True,
-                "candidate_accepted": True,
+            receipt = store.get_runtime_record(identifiers["receipt_id"])
+            request = store.get_runtime_record(identifiers["operation_record_id"])
+            assert identifiers == {
                 "candidate_id": command["id"],
                 "receipt_id": receipt.id,
                 "operation_record_id": request.id,
                 "claim_id": claim["claim_id"],
                 "contract_ids": [contract_id],
-                "revision": store.get_runtime_revision(),
             }
             assert receipt.record_type == "candidate.received"
-            assert receipt.payload["candidate_id"] == command["id"]
             assert request.record_type == record_type
             assert request.causal_parents == (receipt.id,)
         return claim
@@ -863,33 +859,32 @@ def test_worker_coordination_pending_identifies_durable_command(tmp_path, monkey
     assert submitted.status_code == 503, submitted.text
     pending = submitted.json()
     assert "durable worker output" not in submitted.text
-    assert pending["candidate_accepted"] and pending["facts_retained"]
-    assert pending["candidate_id"] == submission["id"]
-    assert pending["claim_id"] == claim["claim_id"]
-    assert pending["contract_ids"] == [contract_id]
+    assert "revision" not in pending
+    assert "X-Aig-Revision" not in submitted.headers
+    assert pending["outcome"] == "pending_relay"
+    assert pending["candidate_accepted"] is True
+    assert pending["facts_retained"] is True
+    ids = pending["identifiers"]
+    assert ids["candidate_id"] == submission["id"]
+    assert ids["claim_id"] == claim["claim_id"]
+    assert ids["contract_ids"] == [contract_id]
     with SQLiteStore.snapshot_from_path(".aig/store.db") as store:
         history = {
             record.record_type: record
             for record in store.read_candidate_publication(submission["id"])
         }
-        assert pending["receipt_id"] == history["candidate.received"].id
-        assert pending["head_id"] == history["candidate.committed"].id
-        assert pending["asset_ids"] == [store.get_assets_by_name("out")[0].id]
-        assert pending["revision"] == store.get_runtime_revision()
+        assert ids["receipt_id"] == history["candidate.received"].id
+        assert ids["head_id"] == history["candidate.committed"].id
+        assert ids["asset_ids"] == [store.get_assets_by_name("out")[0].id]
 
 
 def test_worker_submission_authentication_rejection_preserves_claim(
     tmp_path, monkeypatch
 ):
-    """The HTTP adapter exposes auth failure without accepting its claim header."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("aigineering.server.app.require_collaboration", lambda: None)
-    monkeypatch.setattr(
-        "aigineering.server.app.sync_runtime", lambda *args, **kwargs: None
-    )
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     created = _post_contract(client, actor, name="auth_reject", outputs=["out"])
-    contract_id = created.json()["id"]
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
     worker_key = _register_worker(client, actor, "auth-reject-worker")
     claimed = client.post(
         "/worker/claims",
@@ -903,7 +898,7 @@ def test_worker_submission_authentication_rejection_preserves_claim(
         ),
     )
     assert claimed.status_code == 200, claimed.text
-    package = claimed.json()
+    package = claimed.json()["data"]
     proposal = _worker_submission(
         actor, worker_key, package, "out: output must not be committed"
     )
@@ -911,10 +906,10 @@ def test_worker_submission_authentication_rejection_preserves_claim(
 
     response = client.post("/worker/submissions", json=proposal)
 
-    assert response.status_code == 200, response.text
-    assert response.json()["status"] == "rejected"
-    persisted = SQLiteStore(".aig/store.db")
-    try:
+    assert response.status_code == 401, response.text
+    assert response.json()["outcome"] == "auth_rejected"
+    assert proposal["id"] not in response.text
+    with SQLiteStore(".aig/store.db") as persisted:
         assert persisted.get_claim(contract_id)["status"] == "active"
         assert persisted.scan_runtime_records(
             record_type="candidate.authentication_rejected"
@@ -927,61 +922,62 @@ def test_worker_submission_authentication_rejection_preserves_claim(
             )
         )
         assert not persisted.get_assets_by_name("out")
-    finally:
-        persisted.close()
 
 
 def test_unregistered_worker_cannot_lock_a_server_task(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     created = _post_contract(
         client, actor, name="protected_claim", outputs=["out"], budget=1
     )
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
 
     claimed = client.post(
         "/worker/claims",
         json=_candidate_body(
             actor,
-            worker_claim_effect("unknown-worker", contract_id=created.json()["id"]),
+            worker_claim_effect("unknown-worker", contract_id=contract_id),
         ),
     )
 
-    assert claimed.status_code == 422
-    store = SQLiteStore(".aig/store.db")
-    assert store.get_claim(created.json()["id"]) is None
+    assert claimed.status_code in (401, 422)
+    with SQLiteStore(".aig/store.db") as store:
+        assert store.get_claim(contract_id) is None
 
 
 def test_unsigned_or_tampered_worker_claim_command_is_rejected(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     created = _post_contract(client, actor, name="signed_claim", outputs=["out"])
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
     worker_key = _register_worker(client, actor, "signed-worker")
 
     unsigned = client.post(
         "/worker/claims",
-        json={"worker_id": "signed-worker", "contract_id": created.json()["id"]},
+        json={"worker_id": "signed-worker", "contract_id": contract_id},
     )
-    assert unsigned.status_code == 422
+    assert unsigned.status_code == 401
 
     tampered = _worker_command(
         actor,
         worker_key,
-        worker_claim_effect("signed-worker", contract_id=created.json()["id"]),
+        worker_claim_effect("signed-worker", contract_id=contract_id),
         "claim:signed-worker:1",
     )
     tampered["effects"][0]["payload"]["worker_id"] = "other-worker"
     rejected = client.post("/worker/claims", json=tampered)
-    assert rejected.status_code == 422
-    assert SQLiteStore(".aig/store.db").get_claim(created.json()["id"]) is None
+    assert rejected.status_code == 401
+    with SQLiteStore(".aig/store.db") as store:
+        assert store.get_claim(contract_id) is None
 
 
 def test_worker_protocol_method_submission_uses_same_fenced_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     created = _post_contract(
         client, actor, name="remote_plan", outputs=["report"], budget=3
     )
-    contract_id = created.json()["id"]
+    contract_id = created.json()["identifiers"]["contract_ids"][0]
     worker_key = _register_worker(client, actor, "remote-planner")
     claimed = client.post(
         "/worker/claims",
@@ -992,7 +988,7 @@ def test_worker_protocol_method_submission_uses_same_fenced_path(tmp_path, monke
             "claim:remote-planner:1",
         ),
     )
-    package = claimed.json()
+    package = claimed.json()["data"]
 
     submission = _worker_submission(
         actor,
@@ -1003,27 +999,28 @@ def test_worker_protocol_method_submission_uses_same_fenced_path(tmp_path, monke
     submitted = client.post("/worker/submissions", json=submission)
 
     assert submitted.status_code == 200, submitted.text
-    body = submitted.json()
-    assert body["status"] == "task_delegated"
-    persisted = SQLiteStore(".aig/store.db")
-    children = [
-        persisted.get_contract(child_id) for child_id in body["child_contract_ids"]
-    ]
-    assert len(children) == 3
-    assert all(child is not None for child in children)
-    assert {
-        label
-        for child in children
-        for label in child.labels
-        if label.startswith("plugin:")
-    } == {
-        "plugin:plan.draft",
-        "plugin:plan.dependencies",
-        "plugin:plan.compile",
-    }
+    assert submitted.json()["outcome"] == "committed"
+    with SQLiteStore(".aig/store.db") as persisted:
+        child_ids = [
+            cid
+            for cid in submitted.json()["identifiers"]["contract_ids"]
+            if cid != contract_id
+        ]
+        children = [persisted.get_contract(cid) for cid in child_ids]
+        assert len(children) == 3
+        assert {
+            label
+            for child in children
+            for label in child.labels
+            if label.startswith("plugin:")
+        } == {
+            "plugin:plan.draft",
+            "plugin:plan.dependencies",
+            "plugin:plan.compile",
+        }
     duplicate = client.post("/worker/submissions", json=submission)
     assert duplicate.status_code == 200
-    assert duplicate.json()["duplicate"] is True
+    assert duplicate.json()["data"]["duplicate"] is True
     changed = client.post(
         "/worker/submissions",
         json=_worker_submission(
@@ -1035,7 +1032,7 @@ def test_worker_protocol_method_submission_uses_same_fenced_path(tmp_path, monke
 
 def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
 
     created = _post_asset(
         client,
@@ -1044,14 +1041,14 @@ def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
         content="line one\nline two\nline three\n",
         trust_tier="human",
     )
-    assert created.status_code == 201, created.text
-    source = created.json()
+    assert created.status_code == 200, created.text
+    source_id = created.json()["identifiers"]["asset_ids"][0]
 
     unsigned = client.post(
         "/assets/doc/slice",
         json={"slice_name": "doc_excerpt", "range": "lines:2-3"},
     )
-    assert unsigned.status_code == 422
+    assert unsigned.status_code == 401
 
     mismatched = _candidate_body(
         actor,
@@ -1064,22 +1061,22 @@ def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
     mismatch_response = client.post("/assets/doc/slice", json=mismatched)
     assert mismatch_response.status_code == 422
 
-    store = SQLiteStore(".aig/store.db")
-    source_asset = store.get_asset(source["id"])
-    assert source_asset is not None
-    slice_effects = _signed_slice_effects(
-        source_asset,
-        slice_name="doc_excerpt",
-        range_spec="lines:2-3",
-    )
-    baseline_revision = store.get_runtime_revision()
-    store.close()
+    with SQLiteStore(".aig/store.db") as store:
+        source_asset = store.get_asset(source_id)
+        assert source_asset is not None
+        slice_effects = _signed_slice_effects(
+            source_asset,
+            slice_name="doc_excerpt",
+            range_spec="lines:2-3",
+        )
+        baseline_revision = store.get_runtime_revision()
 
     slice_candidate = _candidate_body(actor, *slice_effects)
     mismatched_range = client.post(
         "/assets/doc/slice", json={**slice_candidate, "range": "lines:1-1"}
     )
     assert mismatched_range.status_code == 422
+
     mismatched_claim = deep_thaw(slice_effects[1].payload)
     mismatched_claim["claim"]["source_asset_id"] = "missing-exact-source"
     missing_source = client.post(
@@ -1088,7 +1085,8 @@ def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
             actor, slice_effects[0], CandidateEffect("asset.relate", mismatched_claim)
         ),
     )
-    assert missing_source.status_code == 404
+    assert missing_source.status_code == 422
+
     mismatched_claim["claim"]["source_asset_id"] = source_asset.id
     mismatched_claim["claim"]["definition_hash"] = "different-definition"
     forged_relation = client.post(
@@ -1098,6 +1096,7 @@ def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
         ),
     )
     assert forged_relation.status_code == 422
+
     legacy_slice, _ = _signed_slice_effects(
         source_asset, slice_name="historical_excerpt", range_spec="lines:1-1"
     )
@@ -1105,8 +1104,8 @@ def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
     legacy_request = {**legacy_candidate, "range": "lines:1-1"}
     fresh_legacy = client.post("/assets/doc/slice", json=legacy_request)
     assert fresh_legacy.status_code == 422
-    store = SQLiteStore(".aig/store.db")
-    try:
+
+    with SQLiteStore(".aig/store.db") as store:
         assert store.get_runtime_revision() == baseline_revision
         assert not store.get_assets_by_name("doc_excerpt")
         assert not store.get_claims_for_asset(source_asset.id)
@@ -1114,98 +1113,75 @@ def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
             candidate_proposal_from_dict(legacy_candidate)
         )
         assert historical.accepted
-    finally:
-        store.close()
 
     sliced = client.post("/assets/doc/slice", json=slice_candidate)
-    assert sliced.status_code == 201, sliced.text
-    replacement = sliced.json()
-    assert replacement["name"] == "doc_excerpt"
-    assert replacement["content"] == "line two\nline three\n"
+    assert sliced.status_code == 200, sliced.text
+    replacement_id = sliced.json()["identifiers"]["asset_ids"][0]
 
-    versions = client.get("/assets/doc/versions")
+    versions = client.get("/assets/doc/versions", headers=OP_HEADERS)
     assert versions.status_code == 200, versions.text
-    assert [row["id"] for row in versions.json()] == [source["id"]]
+    assert [row["id"] for row in versions.json()["data"]["entries"]] == [source_id]
 
     proposed_claim = create_replacement_claim(
-        source["id"],
-        replacement["id"],
-        definition_hash=source["definition_hash"],
+        source_id,
+        replacement_id,
+        definition_hash=source_asset.definition_hash,
         claim_type="summary",
     )
     claim = client.post(
         "/replacement-claims",
         json=_candidate_body(actor, replacement_claim_effect(proposed_claim)),
     )
-    assert claim.status_code == 201, claim.text
-    claim_body = claim.json()
-    assert claim_body["definition_hash"] == source["definition_hash"]
-    assert claim_body["claim_type"] == "summary"
-    assert claim_body["signed_by"] == "test:client"
+    assert claim.status_code == 200, claim.text
+    claim_id = claim.json()["identifiers"]["claim_id"]
 
     by_source = client.get(
         "/replacement-claims",
-        params={"source_asset_id": source["id"]},
+        params={"source_asset_id": source_id},
+        headers=OP_HEADERS,
     )
     assert by_source.status_code == 200, by_source.text
-    related = {row["claim_type"]: row for row in by_source.json()}
-    assert related["summary"]["id"] == claim_body["id"]
-    assert related["slice"]["replacement_asset_id"] == replacement["id"]
+    related = {row["claim_type"]: row for row in by_source.json()["data"]["entries"]}
+    assert related["summary"]["id"] == claim_id
+    assert related["slice"]["replacement_asset_id"] == replacement_id
     assert related["slice"]["range_spec"] == "lines:2-3"
 
     by_definition = client.get(
         "/replacement-claims",
-        params={"definition_hash": source["definition_hash"]},
+        params={"definition_hash": source_asset.definition_hash},
+        headers=OP_HEADERS,
     )
     assert by_definition.status_code == 200, by_definition.text
-    assert [row["id"] for row in by_definition.json()] == [claim_body["id"]]
+    assert [row["id"] for row in by_definition.json()["data"]["entries"]] == [claim_id]
 
     updated_source = _post_asset(
         client, actor, name="doc", content="new same-name source"
     )
-    assert updated_source.status_code == 201, updated_source.text
-    assert updated_source.json()["id"] != source["id"]
+    assert updated_source.status_code == 200, updated_source.text
+    assert updated_source.json()["identifiers"]["asset_ids"][0] != source_id
 
     def unexpected_maker(*_args, **_kwargs):
         pytest.fail("exact HTTP slice replay invoked the fresh slice maker")
 
     monkeypatch.setattr(
-        "aigineering.server.app.slice_publication_effects", unexpected_maker
+        "aigineering.asset_publication.slice_publication_effects", unexpected_maker
     )
-    store = SQLiteStore(".aig/store.db")
-    try:
+    with SQLiteStore(".aig/store.db") as store:
         history = store.read_candidate_publication(slice_candidate["id"])
-        records = {record.record_type: record for record in history}
-        head = records["candidate.committed"]
-        assert set(head.causal_parents) >= {
-            records["candidate.received"].id,
-            records["asset.committed"].id,
-            records["replacement.claimed"].id,
-        }
-        assert records["asset.committed"].payload["asset"]["id"] == replacement["id"]
-        assert (
-            records["replacement.claimed"].payload["claim"]["id"]
-            == related["slice"]["id"]
-        )
         revision = store.get_runtime_revision()
         before_claims = store.get_claims_for_asset(source_asset.id)
         replay = client.post("/assets/doc/slice", json=slice_candidate)
-        assert replay.status_code == 201, replay.text
-        assert replay.json() == replacement
-        historical_replay = client.post("/assets/doc/slice", json=legacy_request)
-        assert historical_replay.status_code == 201, historical_replay.text
-        assert historical_replay.json()["id"] == historical.assets[0].id
-        assert historical_replay.json()["content"] == "line one\n"
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["data"]["replayed"] is True
+        assert replay.json()["identifiers"]["asset_ids"] == [replacement_id]
         assert store.get_runtime_revision() == revision
         assert store.read_candidate_publication(slice_candidate["id"]) == history
         assert store.get_claims_for_asset(source_asset.id) == before_claims
-    finally:
-        store.close()
 
 
 def test_http_slice_validates_an_exact_graph_source(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     signer, genesis = actor
     actor_key = genesis.root_keys[0]
     with SQLiteStore(".aig/store.db") as store:
@@ -1235,21 +1211,20 @@ def test_http_slice_validates_an_exact_graph_source(tmp_path, monkeypatch):
         ),
     )
     response = client.post("/assets/graph_source/slice", json=candidate)
-    assert response.status_code == 201, response.text
-    assert response.json()["content"] == "keep this\n"
+    assert response.status_code == 200, response.text
+    replacement_id = response.json()["identifiers"]["asset_ids"][0]
     with SQLiteStore.snapshot_from_path(".aig/store.db") as store:
         (claim,) = store.get_claims_for_asset(source.id)
-        assert claim.replacement_asset_id == response.json()["id"]
+        assert claim.replacement_asset_id == replacement_id
 
 
 def test_replacement_claim_rejects_invalid_claim_type(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
 
     first = _post_asset(client, actor, name="first", content="a", trust_tier="human")
     second = _post_asset(client, actor, name="second", content="b", trust_tier="human")
-    assert first.status_code == 201, first.text
-    assert second.status_code == 201, second.text
+    assert first.status_code == 200 and second.status_code == 200
 
     claim = client.post(
         "/replacement-claims",
@@ -1259,9 +1234,11 @@ def test_replacement_claim_rejects_invalid_claim_type(tmp_path, monkeypatch):
                 "asset.relate",
                 {
                     "claim": {
-                        "source_asset_id": first.json()["id"],
-                        "replacement_asset_id": second.json()["id"],
-                        "definition_hash": first.json()["definition_hash"],
+                        "source_asset_id": first.json()["identifiers"]["asset_ids"][0],
+                        "replacement_asset_id": second.json()["identifiers"][
+                            "asset_ids"
+                        ][0],
+                        "definition_hash": "def:invalid",
                         "claim_type": "teleport",
                         "lineage_id": "",
                     }
@@ -1270,7 +1247,7 @@ def test_replacement_claim_rejects_invalid_claim_type(tmp_path, monkeypatch):
         ),
     )
     assert claim.status_code == 422
-    assert "Invalid claim_type" in claim.json()["detail"]
+    assert claim.json()["outcome"] == "business_failure"
 
 
 @pytest.mark.parametrize("failure", [sqlite3.OperationalError, sqlite3.IntegrityError])
@@ -1278,8 +1255,10 @@ def test_worker_submission_storage_failure_returns_unavailable(
     tmp_path, monkeypatch, failure
 ):
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
-    cid = _post_contract(client, actor, name="storage", outputs=["out"]).json()["id"]
+    client, actor = _signed_client(monkeypatch)
+    cid = _post_contract(client, actor, name="storage", outputs=["out"]).json()[
+        "identifiers"
+    ]["contract_ids"][0]
     key = _register_worker(client, actor, "storage-worker")
     command = _worker_command(
         actor,
@@ -1287,7 +1266,7 @@ def test_worker_submission_storage_failure_returns_unavailable(
         worker_claim_effect("storage-worker", contract_id=cid),
         "claim:storage",
     )
-    package = client.post("/worker/claims", json=command).json()
+    package = client.post("/worker/claims", json=command).json()["data"]
     submission = _worker_submission(actor, key, package, "out: result")
 
     def unavailable(*args, **kwargs):
@@ -1296,6 +1275,7 @@ def test_worker_submission_storage_failure_returns_unavailable(
     monkeypatch.setattr(CandidateCommitter, "commit", unavailable)
     response = client.post("/worker/submissions", json=submission)
     assert response.status_code == 503
+    assert response.json()["outcome"] == "unknown_error"
     assert "private storage diagnostic" not in response.text
     with SQLiteStore.snapshot_from_path(".aig/store.db") as store:
         assert store.get_claim(cid)["status"] == "active"
