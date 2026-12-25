@@ -8,7 +8,7 @@ import time
 
 import click
 
-from aigineering.application import collaboration_service, persistent_store
+from aigineering.app.runtime_env import collaboration_service, persistent_store
 from aigineering.cli._common import _output_json, _persistent_snapshot
 from aigineering.task_views import read_contract_tree
 

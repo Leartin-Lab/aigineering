@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.redis_collaboration import RedisCollaborationUnavailable
 from aigineering.business import artifacts
 from aigineering.plugins.task_attachments import (

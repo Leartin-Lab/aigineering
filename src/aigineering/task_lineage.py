@@ -22,9 +22,9 @@ from aigineering.task_diagnostics import (
     task_recovery_source_binding,
     safe_recovery_reason,
 )
-from aigineering.task_publication import validate_retry_publication_relations
+from aigineering.app.task_ops import validate_retry_publication_relations
 from aigineering.plugins.successor_publications import validate_successor_publications
-from aigineering.task_view_query import (
+from aigineering.app.view_query import (
     TaskViewQueryMismatch,
     load_task_view_query_context,
 )

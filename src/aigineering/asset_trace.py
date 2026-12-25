@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from aigineering.asset_provenance import (
+from aigineering.app.acceptance import (
     asset_production,
     execution_claim,
     publication_rows,
@@ -17,7 +17,7 @@ from aigineering.core.publication_history import validate_published_member
 from aigineering.core.verification import verify_replacement_claims
 from aigineering.core.worker_routing import WorkerRegistration
 from aigineering.runtime import _build_worker_package
-from aigineering.task_acceptance import _read_acceptance
+from aigineering.app.acceptance import _read_acceptance
 
 
 def _disclosed(store, contract, grant):

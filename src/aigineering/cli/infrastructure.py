@@ -8,10 +8,10 @@ from functools import wraps
 import click
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import IncompatibleStoreSchema, require_collaboration
+from aigineering.app.runtime_env import IncompatibleStoreSchema, require_collaboration
 from aigineering.auto_collaboration import observe_relay
 from aigineering.cli._common import WORKSPACE_INIT_MESSAGE, _cli_failure, _output_json
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.app.runtime_env import RedisSyncPending
 
 _OFFLINE_READS = {
     ("task", "status"),

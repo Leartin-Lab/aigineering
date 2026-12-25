@@ -18,7 +18,7 @@ from aigineering.core.domain import load_genesis
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_domain import initialize_local_domain
 from aigineering.local_identity import actor_key_path
-from aigineering.runtime_services import sync_runtime
+from aigineering.app.runtime_env import sync_runtime
 
 SCHEMA = "aig-local-boards-v1"
 MAX_REGISTRY_BYTES = 1_048_576
@@ -520,7 +520,7 @@ def resume_board_setup(
         try:
             sync_runtime(store, accepted=None)
         except Exception as exc:
-            from aigineering.runtime_services import RedisSyncPending
+            from aigineering.app.runtime_env import RedisSyncPending
 
             if not isinstance(exc, RedisSyncPending):
                 raise
@@ -562,7 +562,7 @@ def _sync_for_board_setup(
     try:
         sync_runtime(store, accepted=None)
     except Exception as exc:
-        from aigineering.runtime_services import RedisSyncPending
+        from aigineering.app.runtime_env import RedisSyncPending
 
         if not isinstance(exc, RedisSyncPending):
             raise

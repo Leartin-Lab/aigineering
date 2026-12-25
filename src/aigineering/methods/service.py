@@ -44,7 +44,7 @@ from aigineering.protocol.identity import (
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.types import Candidate
 from aigineering.runtime import execute_claimed_package
-from aigineering.runtime_services import claim_next_application_package
+from aigineering.runtime import claim_next_package as claim_next_application_package
 
 
 class _AssessmentWorker:

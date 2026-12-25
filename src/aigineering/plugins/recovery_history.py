@@ -40,7 +40,7 @@ def capture_recovery_history(
 ) -> RecoveryHistorySnapshot:
     """Read recovery facts from a caller-owned snapshot or read transaction."""
     from aigineering.core.domain import load_genesis
-    from aigineering.task_view_query import (
+    from aigineering.app.view_query import (
         TaskViewQueryMismatch,
         load_task_view_query_context,
     )

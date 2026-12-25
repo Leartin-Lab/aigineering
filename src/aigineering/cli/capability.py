@@ -8,7 +8,7 @@ from typing import Any
 
 import click
 
-from aigineering.application import query_store
+from aigineering.app.runtime_env import query_store
 from aigineering.cli._asset_views import descriptor_content, emit_asset_list
 from aigineering.cli._common import _output_json, _persistent_store, _query_projection
 from aigineering.cli._candidate import publish_cli_asset

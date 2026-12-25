@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -78,8 +77,12 @@ def collaboration_status(
         }
         return AppResult(Outcome.COMMITTED, data=data, revision=revision)
 
-    mode = os.getenv("AIGINEERING_COLLABORATION", "").strip()
-    if mode not in ("", "local", "redis", "auto"):
+    from aigineering.app.runtime_env import collaboration_backend
+    from aigineering.redis_collaboration import RedisCollaborationUnavailable
+
+    try:
+        effective_mode = collaboration_backend()
+    except RedisCollaborationUnavailable:
         return AppResult(
             Outcome.COMMITTED,
             data={
@@ -94,9 +97,6 @@ def collaboration_status(
             },
             revision=revision,
         )
-    effective_mode = (
-        mode if mode else ("redis" if os.getenv("AIGINEERING_REDIS_URL") else "local")
-    )
     backend = "redis" if effective_mode == "redis" else "sqlite"
     data = {
         "mode": effective_mode,

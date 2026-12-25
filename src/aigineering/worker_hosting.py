@@ -85,7 +85,7 @@ def authorize_worker_host(
             tuple(effects),
             idempotency_key=f"worker-host:{worker.worker_id}:{identity}",
         )
-        from aigineering.runtime_services import sync_runtime
+        from aigineering.app.runtime_env import sync_runtime
 
         sync_runtime(authority.store, decision=decision)
         if not decision.accepted:

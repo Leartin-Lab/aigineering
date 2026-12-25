@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.protocol.immutability import deep_thaw
 
 

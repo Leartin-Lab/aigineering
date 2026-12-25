@@ -7,8 +7,8 @@ from pathlib import Path
 from dataclasses import replace
 
 from aigineering.core.capability_descriptors import create_tool_descriptor
-from aigineering.application import persistent_store, require_collaboration
-from aigineering.runtime_services import sync_runtime
+from aigineering.app.runtime_env import persistent_store, require_collaboration
+from aigineering.app.runtime_env import sync_runtime
 from aigineering.core.input_bindings import input_asset_bindings
 from aigineering.core.contract_admission import validate_task_declaration
 from aigineering.core.control_plane import (
@@ -25,7 +25,7 @@ from aigineering.local_identity import (
     ensure_local_runtime_publishers,
     ensure_local_worker_host,
 )
-from aigineering.local_publication import commit_local_effects, require_accepted
+from aigineering.local_signing import commit_local_effects, require_accepted
 from aigineering.protocol.effect_builders import (
     asset_proposal_effect,
     contract_declaration_effect,

@@ -8,7 +8,7 @@ from sqlite3 import Error as SQLiteError
 import click
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import (
+from aigineering.app.runtime_env import (
     collaboration_service,
     persistent_store,
     query_projection,
@@ -33,16 +33,14 @@ from aigineering.cli._task_batch import (
 from aigineering.core.domain import load_genesis
 from aigineering.core.output_satisfaction import selected_output_assets
 from aigineering.protocol.wire import contract_to_dict
-from aigineering.runtime_services import RedisSyncPending
-from aigineering.task_publication import (
-    RetryPublicationRejected,
-    retry_local_task_result,
-)
+from aigineering.app.runtime_env import RedisSyncPending
+from aigineering.app.task_ops import RetryPublicationRejected
+from aigineering.local_signing import retry_local_task_result
 from aigineering.task_views import (
     contract_tree_ids,
     project_task_status,
 )
-from aigineering.task_view_query import (
+from aigineering.app.view_query import (
     TaskViewQueryMismatch,
     load_task_view_query_context,
 )
@@ -667,10 +665,8 @@ def task_cancel(
 ) -> None:
     """Cancel unfinished tasks by publishing signed Candidates."""
     from aigineering.cli._common import _persistent_store
-    from aigineering.task_publication import (
-        CancelPublicationRejected,
-        publish_task_cancel,
-    )
+    from aigineering.app.task_ops import CancelPublicationRejected
+    from aigineering.local_signing import publish_task_cancel
 
     try:
         ids = validate_task_ids(contract_ids)

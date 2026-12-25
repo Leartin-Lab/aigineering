@@ -9,7 +9,7 @@ from collections.abc import Mapping
 
 import click
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.cli._declaration import POLICY_OPTIONS, declaration_options
 from aigineering.cli._common import (
     _cli_json_object_option as _parse_json_object,
@@ -23,7 +23,8 @@ from aigineering.core.session import runtime_record_contract_references
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.task_productivity import project_task_productivity
 from aigineering.protocol.wire import trace_entry_to_dict
-from aigineering.task_publication import prepare_task_contract, publish_task_contract
+from aigineering.app.task_ops import prepare_task_contract
+from aigineering.local_signing import publish_task_contract
 from aigineering.cli.task_diagnostics import register_task_diagnostic_commands
 from aigineering.cli.task_acceptance import (
     acceptance_guidance,

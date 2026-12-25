@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Mapping
-from pathlib import Path
 
-from aigineering.application import require_collaboration
+from aigineering.app.runtime_env import (
+    collaboration_service,
+    require_collaboration,
+    sync_runtime,
+)
 from aigineering.core.acceptance import (
     acceptance_policy_id,
     validate_asset_publication,
@@ -23,10 +26,6 @@ from aigineering.core.output_satisfaction import (
 from aigineering.core.projection_context import load_effect_projection_context
 from aigineering.core.projection_store_view import ProjectionStoreView
 from aigineering.core.signing import Ed25519Signer
-from aigineering.local_identity import (
-    ensure_local_plugin_publisher,
-    load_actor_signer,
-)
 from aigineering.plugins.task_review import (
     DECISION_RELATION,
     REQUEST_RELATION,
@@ -42,12 +41,15 @@ from aigineering.protocol.effect_builders import (
 from aigineering.protocol.identity import contract_from_fields
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.types import Asset
-from aigineering.runtime_services import sync_runtime
 
-_REQUEST_PLUGIN = "task.review.request.operator.v2"
-_REQUEST_CAPABILITIES = ("asset.publish", "contract.publish")
-_DECISION_PLUGIN = "task.review.decide.operator.v2"
-_DECISION_BASE_CAPABILITIES = ("asset.attest", "asset.publish", "verify.human")
+REQUEST_PLUGIN = "task.review.request.operator.v2"
+REQUEST_CAPABILITIES = ("asset.publish", "contract.publish")
+DECISION_PLUGIN = "task.review.decide.operator.v2"
+DECISION_BASE_CAPABILITIES = ("asset.attest", "asset.publish", "verify.human")
+_REQUEST_PLUGIN = REQUEST_PLUGIN
+_REQUEST_CAPABILITIES = REQUEST_CAPABILITIES
+_DECISION_PLUGIN = DECISION_PLUGIN
+_DECISION_BASE_CAPABILITIES = DECISION_BASE_CAPABILITIES
 _MAX_TEXT_BYTES = 64 * 1024
 
 
@@ -321,17 +323,21 @@ def _decision_target(store, request_asset_id, report_asset_id, verdict, reason):
     )
 
 
-def _decision_capabilities(policy_caps: tuple[str, ...]) -> tuple[str, ...]:
+def decision_capabilities(policy_caps: tuple[str, ...]) -> tuple[str, ...]:
+    """Return the complete capability set required for a review decision actor."""
     return tuple(sorted({*_DECISION_BASE_CAPABILITIES, *policy_caps}))
 
 
-def _validate_custom_identity(store, actor_id, key_id, key_file, required):
-    if not actor_id.strip() or not key_id.strip() or not str(key_file).strip():
-        raise ValueError(
-            "custom decision identity requires actor_id, key_id, and key_file"
-        )
+def _decision_capabilities(policy_caps: tuple[str, ...]) -> tuple[str, ...]:
+    return decision_capabilities(policy_caps)
+
+
+def _validate_custom_identity(store, actor_id, key_id, signer: Ed25519Signer, required):
+    if not actor_id.strip() or not key_id.strip():
+        raise ValueError("custom decision identity requires actor_id and key_id")
+    if signer is None:
+        raise ValueError("custom decision identity requires an explicit signer")
     genesis = load_genesis(store)
-    signer: Ed25519Signer = load_actor_signer(Path(key_file))
     from aigineering.core.actor_facts import load_effective_actor_keys
 
     key = next(
@@ -363,12 +369,12 @@ def validate_task_review_decision(
     idempotency_key: str | None = None,
     actor_id: str | None = None,
     key_id: str | None = None,
-    key_file: str | Path | None = None,
-) -> None:
-    supplied = (actor_id is not None, key_id is not None, key_file is not None)
+    signer: Ed25519Signer | None = None,
+) -> tuple[str, ...]:
+    supplied = (actor_id is not None, key_id is not None, signer is not None)
     if any(supplied) and not all(supplied):
         raise ValueError(
-            "custom decision identity requires actor_id, key_id, and key_file together"
+            "custom decision identity requires actor_id, key_id, and signer together"
         )
     _validate_key(idempotency_key)
     target = _decision_target(store, request_id, report_asset_id, verdict, reason)
@@ -380,7 +386,7 @@ def validate_task_review_decision(
         raise ValueError("acceptance policy verifier_capabilities must be strings")
     required = _decision_capabilities(tuple(caps))
     if all(supplied):
-        _validate_custom_identity(store, str(actor_id), str(key_id), key_file, required)
+        _validate_custom_identity(store, str(actor_id), str(key_id), signer, required)
     else:
         missing = set(required) - set(_DECISION_BASE_CAPABILITIES)
         if missing:
@@ -389,6 +395,7 @@ def validate_task_review_decision(
                 + ", ".join(sorted(missing))
                 + "; supply an already-authorized custom actor/key"
             )
+    return required
 
 
 def _record_view(
@@ -449,6 +456,7 @@ def publish_task_review_request(
     *,
     budget: int = 1,
     idempotency_key: str | None = None,
+    publisher: CandidatePublisher | None = None,
 ) -> tuple[dict, int]:
     require_collaboration()
     source, target, policy, rubric_ids, evidence_ids = _request_fields(
@@ -461,9 +469,8 @@ def publish_task_review_request(
         idempotency_key=idempotency_key,
     )
     key = idempotency_key or f"task-review-request:{uuid.uuid4().hex}"
-    publisher = ensure_local_plugin_publisher(
-        store, _REQUEST_PLUGIN, _REQUEST_CAPABILITIES
-    )
+    if publisher is None:
+        raise ValueError("review request requires an explicit CandidatePublisher")
     decision = _request_publication(
         store, publisher, source, target, policy, rubric_ids, evidence_ids, reason, key
     )
@@ -488,10 +495,11 @@ def publish_task_review_decision(
     idempotency_key: str | None = None,
     actor_id: str | None = None,
     key_id: str | None = None,
-    key_file: str | Path | None = None,
+    signer: Ed25519Signer | None = None,
+    publisher: CandidatePublisher | None = None,
 ) -> tuple[dict, int]:
     require_collaboration()
-    validate_task_review_decision(
+    required = validate_task_review_decision(
         store,
         request_id,
         report_asset_id,
@@ -500,7 +508,7 @@ def publish_task_review_decision(
         idempotency_key=idempotency_key,
         actor_id=actor_id,
         key_id=key_id,
-        key_file=key_file,
+        signer=signer,
     )
     (
         request_asset,
@@ -513,13 +521,12 @@ def publish_task_review_decision(
         rubric_ids,
         evidence_ids,
     ) = _decision_target(store, request_id, report_asset_id, verdict, reason)
-    caps = tuple(policy.get("verifier_capabilities", ()))
-    required = _decision_capabilities(caps)
     if actor_id is None:
-        publisher = ensure_local_plugin_publisher(store, _DECISION_PLUGIN, required)
+        if publisher is None:
+            raise ValueError("review decision requires an explicit CandidatePublisher")
     else:
         publisher = _validate_custom_identity(
-            store, str(actor_id), str(key_id), key_file, required
+            store, str(actor_id), str(key_id), signer, required
         )
     link_key = idempotency_key or f"task-review-decision:{uuid.uuid4().hex}"
     attestation = asset_attestation_effect(
@@ -576,7 +583,6 @@ def task_review_records(store, source_contract_id: str) -> tuple[list[dict], int
     require_collaboration()
     if store.get_contract(source_contract_id) is None:
         raise LookupError(f"unknown Contract {source_contract_id!r}")
-    from aigineering.application import collaboration_service
 
     collaboration_service(store).sync()
     pairs = store.scan_runtime_records()

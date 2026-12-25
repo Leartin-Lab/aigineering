@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.core.projection_context import load_effect_projection_context
 from aigineering.plugins.task_priority import (
     PRIORITY_FACT,

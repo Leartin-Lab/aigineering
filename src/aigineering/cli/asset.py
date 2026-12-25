@@ -7,8 +7,8 @@ from pathlib import Path
 
 import click
 
-from aigineering.asset_publication import slice_publication_effects
-from aigineering.application import query_store as _asset_reader
+from aigineering.app.operations import slice_publication_effects
+from aigineering.app.runtime_env import query_store as _asset_reader
 from aigineering.cli._asset_views import (
     emit_asset_details,
     emit_asset_list,

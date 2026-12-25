@@ -27,7 +27,7 @@ from aigineering.protocol.candidate import GenesisManifest
 from aigineering.protocol.runtime_record import RuntimeRecord
 from aigineering.protocol.types import Asset, Contract, ReplacementClaim
 from aigineering.protocol.wire import asset_to_dict, contract_to_dict
-from aigineering.task_acceptance import ContractNotFound, read_task_acceptance
+from aigineering.app.acceptance import ContractNotFound, read_task_acceptance
 
 ASSET_VERSION_SCAN_PAGE_SIZE = 64
 MAX_ASSET_VERSION_PAGE_SIZE = 500

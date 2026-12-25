@@ -1,6 +1,7 @@
 """Public application operations for local and remote adapters."""
 
 from aigineering.app.results import AppResult, Outcome
+from aigineering.app.acceptance import ContractNotFound
 from aigineering.app.operations import (
     CancellationDecision,
     CancellationPublisher,
@@ -14,7 +15,12 @@ from aigineering.app.operations import (
     publish_slice,
     renew_claim,
     retry_task,
+    slice_publication_effects,
     submit_candidate,
+)
+from aigineering.app.task_ops import (
+    prepare_task_contract,
+    validate_retry_publication_relations,
 )
 from aigineering.app.audit_export import (
     audit_workspace,
@@ -52,6 +58,7 @@ __all__ = [
     "AssetReadStore",
     "CancellationDecision",
     "CancellationPublisher",
+    "ContractNotFound",
     "ContractReadStore",
     "OperatorPrincipal",
     "Outcome",
@@ -82,9 +89,12 @@ __all__ = [
     "publish_contract",
     "publish_replacement_claim",
     "publish_slice",
+    "prepare_task_contract",
     "renew_claim",
     "retry_task",
+    "slice_publication_effects",
     "submit_candidate",
     "publish_candidate",
+    "validate_retry_publication_relations",
     "wait_events",
 ]

@@ -10,7 +10,7 @@ import time
 import click
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.cli._common import _output_json
 from aigineering.redis_collaboration import RedisCollaborationUnavailable
 from aigineering.task_logs import (

@@ -6,11 +6,11 @@ from pathlib import Path
 
 import click
 
-from aigineering.application import query_store
+from aigineering.app.runtime_env import query_store
 from aigineering.cli._candidate import commit_local_effects, require_accepted
 from aigineering.cli._common import _output_json, _persistent_store
 from aigineering.local_identity import ensure_local_plugin_publisher
-from aigineering.runtime_services import sync_runtime
+from aigineering.app.runtime_env import sync_runtime
 from aigineering.methods.packages import visible_asset
 from aigineering.methods.schema import MAX_PACKAGE_BYTES
 from aigineering.methods.service import MethodService

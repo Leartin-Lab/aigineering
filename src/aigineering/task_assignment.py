@@ -1,6 +1,6 @@
 """Read historical assignment metadata without changing Worker routing."""
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.core.claim_assignments import (
     ASSIGNMENT_FACT,
     assignment_context_from_projection,

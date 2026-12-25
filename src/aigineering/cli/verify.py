@@ -12,7 +12,7 @@ from aigineering.cli._common import (
     _existing_store,
     _output_json,
 )
-from aigineering.application import persistent_store, query_store
+from aigineering.app.runtime_env import persistent_store, query_store
 from aigineering.cli.task_acceptance import acceptance_command
 from aigineering.core.commitment import CandidateCommitRejected
 from aigineering.core.sufficiency import check_sufficiency
@@ -24,7 +24,7 @@ from aigineering.core.verification import (
 )
 from aigineering.protocol.effect_builders import asset_attestation_effect
 from aigineering.local_identity import ensure_local_plugin_publisher
-from aigineering.runtime_services import sync_runtime
+from aigineering.app.runtime_env import sync_runtime
 
 
 @click.group("verify")

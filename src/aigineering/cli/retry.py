@@ -6,7 +6,7 @@ import click
 
 from aigineering.cli._common import _persistent_store, json_output_option
 from aigineering.cli._retry_result import emit_retry_error, emit_retry_success
-from aigineering.task_publication import retry_local_task_result
+from aigineering.local_signing import retry_local_task_result
 
 
 @click.command("retry")

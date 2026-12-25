@@ -17,12 +17,9 @@ import math
 from typing import Any, TypeVar
 from uuid import uuid4
 
-from aigineering.application import collaboration_service, require_collaboration
-from aigineering.runtime_services import (
-    claim_next_application_package,
-    order_application_contract_ids,
-    sync_runtime,
-)
+from aigineering.app.runtime_env import collaboration_service, require_collaboration
+from aigineering.app.runtime_env import order_application_contract_ids, sync_runtime
+from aigineering.runtime import claim_next_package as claim_next_application_package
 from aigineering.run_failure_diagnostics import (
     dispatch_skipped_detail,
     format_worker_failure_detail as _format_worker_failure_detail,

@@ -194,7 +194,7 @@ def _with_task_view_query(snapshot, store):
             return RecoveryDisposition(None, "recovery_history_conflict")
         return snapshot
 
-    from aigineering.task_view_query import (
+    from aigineering.app.view_query import (
         TaskViewQueryMismatch,
         load_task_view_query_context,
     )

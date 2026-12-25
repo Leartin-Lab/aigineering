@@ -20,7 +20,7 @@ from aigineering.core.disclosure import (
     validate_disclosure_policy_in_pages,
 )
 from aigineering.core.domain import load_genesis
-from aigineering.task_acceptance import ContractNotFound
+from aigineering.app.acceptance import ContractNotFound
 from aigineering.task_lineage import TaskLineageError, task_lineage as _task_lineage
 from aigineering.task_views import project_task_status as _project_task_status
 

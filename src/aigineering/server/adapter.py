@@ -8,7 +8,6 @@ All task/asset/claim business logic lives in ``aigineering.app``.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,22 +15,17 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
-from aigineering.adapters.redis_query import (
-    QueryProjectionUnavailable,
-    redis_client,
-    redis_errors,
-)
+from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.app import AppResult, Outcome
-from aigineering.core.domain import load_genesis
+from aigineering.app import runtime_env
+from aigineering.app.runtime_env import (
+    IncompatibleStoreSchema,
+    collaboration_backend,
+    effective_redis_url as _effective_redis_url,
+)
 from aigineering.core.session import SessionStore, session_trace_path
-from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.trace import JsonLTraceStore
 from aigineering.local_collaboration import LocalCollaborationService
-from aigineering.redis_collaboration import (
-    DEFAULT_REDIS_URL,
-    RedisCollaborationService,
-    RedisCollaborationUnavailable,
-)
 from aigineering.runtime import claim_next_package as runtime_claim_next_package
 
 __all__ = [
@@ -67,55 +61,17 @@ _CONFLICT_CODES = frozenset(
 _UNAUTH_CODES = frozenset({"unauthenticated", "authentication_rejected"})
 
 
-class IncompatibleStoreSchema(Exception):
-    """The workspace Store schema is incompatible with this reader."""
-
-
-def _effective_redis_url(redis_url: str | None = None) -> str:
-    return redis_url or os.getenv("AIGINEERING_REDIS_URL") or DEFAULT_REDIS_URL
-
-
-def collaboration_backend(redis_url: str | None = None) -> str:
-    """Select the configured collaboration mode without mutating state."""
-    if redis_url is not None:
-        return "redis"
-    mode = os.getenv("AIGINEERING_COLLABORATION", "").strip()
-    if mode not in ("", "local", "redis", "auto"):
-        raise RedisCollaborationUnavailable(
-            "AIGINEERING_COLLABORATION must be local, redis or auto",
-            reason="invalid_configuration",
-        )
-    if mode:
-        return mode
-    return "redis" if os.getenv("AIGINEERING_REDIS_URL") else "local"
+def _redis_service(store: Any, *, redis_url: str | None = None):
+    if redis_url is None:
+        return runtime_env.redis_collaboration_service(store)
+    return runtime_env.redis_collaboration_service(store, redis_url=redis_url)
 
 
 def require_redis(redis_url: str | None = None):
-    """Verify Redis connectivity without disclosing connection details."""
-    selected_url = _effective_redis_url(redis_url)
-    try:
-        errors = redis_errors()
-    except (ImportError, RuntimeError, TypeError, ValueError) as exc:
-        raise RedisCollaborationUnavailable(
-            "Redis collaboration service unavailable; check Redis installation and health"
-        ) from exc
-    try:
-        client = redis_client(selected_url)
-        if not client.ping():
-            raise RedisCollaborationUnavailable(
-                "Redis collaboration service unavailable; check Redis health"
-            )
-        return client
-    except RedisCollaborationUnavailable:
-        raise
-    except errors as exc:
-        raise RedisCollaborationUnavailable(
-            "Redis collaboration service unavailable; check Redis installation and health"
-        ) from exc
-    except (RuntimeError, TypeError, ValueError) as exc:
-        raise RedisCollaborationUnavailable(
-            "Redis collaboration service unavailable; check Redis installation and health"
-        ) from exc
+    """Delegate Redis connectivity verification to ``aigineering.app.runtime_env``."""
+    if redis_url is None:
+        return runtime_env.require_redis()
+    return runtime_env.require_redis(redis_url)
 
 
 def require_collaboration() -> str:
@@ -145,7 +101,7 @@ def check_redis_health() -> dict[str, Any]:
 def open_store(db_path: str = ".aig/store.db", *, read_only: bool = False):
     """Open one operational or read-only Store handle for a single request."""
     try:
-        return SQLiteStore(db_path=db_path, read_only=read_only)
+        return runtime_env.persistent_store(db_path=db_path, read_only=read_only)
     except ValueError as exc:
         raise IncompatibleStoreSchema("incompatible_store_schema") from exc
 
@@ -156,21 +112,6 @@ def query_store(db_path: str = ".aig/store.db") -> Iterator[Any]:
     store = open_store(db_path=db_path, read_only=True)
     with store:
         yield store
-
-
-def _redis_service(store: Any, *, redis_url: str | None = None):
-    client = require_redis(redis_url)
-    try:
-        genesis = load_genesis(store)
-        domain_id = genesis.id
-    except (AttributeError, LookupError):
-        domain_id = None
-    return RedisCollaborationService(
-        store,
-        client,
-        domain_id=domain_id,
-        redis_errors=redis_errors(),
-    )
 
 
 class _AutoSyncAdapter:

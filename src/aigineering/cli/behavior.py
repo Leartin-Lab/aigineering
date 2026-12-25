@@ -11,7 +11,7 @@ from pathlib import Path
 
 import click
 
-from aigineering.application import query_store
+from aigineering.app.runtime_env import query_store
 from aigineering.cli._asset_views import (
     emit_asset_details,
     emit_asset_list,

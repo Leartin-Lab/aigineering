@@ -165,7 +165,7 @@ def ensure_local_worker_host(
     key_path: Path | None = None,
 ):
     """Bind one local Worker adapter to its immutable registration history."""
-    from aigineering.application import require_collaboration
+    from aigineering.app.runtime_env import require_collaboration
 
     require_collaboration()
     genesis, authority = _local_root_publisher(

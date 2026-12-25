@@ -1,6 +1,6 @@
 """Publish local CLI Candidates through the shared commitment owner."""
 
-from aigineering.local_publication import (
+from aigineering.local_signing import (
     commit_local_effect,
     commit_local_effects,
     require_accepted,

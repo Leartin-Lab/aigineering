@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import click
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.cli._common import _output_json, _persistent_snapshot
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.redis_collaboration import RedisCollaborationUnavailable

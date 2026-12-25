@@ -5,11 +5,9 @@ from __future__ import annotations
 import click
 
 from aigineering.cli._common import _output_json, _persistent_store
-from aigineering.runtime_services import RedisSyncPending
-from aigineering.task_publication import (
-    FundedRecoveryPublicationRejected,
-    funded_recovery_local_result,
-)
+from aigineering.app.runtime_env import RedisSyncPending
+from aigineering.app.task_ops import FundedRecoveryPublicationRejected
+from aigineering.local_signing import funded_recovery_local_result
 
 
 @click.command("fund-recovery")

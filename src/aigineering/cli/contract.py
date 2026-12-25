@@ -14,7 +14,8 @@ from aigineering.cli._common import (
     _query_projection,
 )
 from aigineering.core.domain import load_genesis
-from aigineering.task_publication import prepare_task_contract, publish_task_contract
+from aigineering.app.task_ops import prepare_task_contract
+from aigineering.local_signing import publish_task_contract
 
 
 @click.group("contract")

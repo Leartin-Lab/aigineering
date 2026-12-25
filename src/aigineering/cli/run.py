@@ -13,10 +13,10 @@ from typing import Optional
 
 import click
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.cli.task_acceptance import acceptance_guidance
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.runtime_services import (
+from aigineering.app.runtime_env import (
     sync_runtime,
 )
 
@@ -62,7 +62,8 @@ from aigineering.local_identity import (
     ensure_local_runtime_publishers,
     ensure_local_worker_host,
 )
-from aigineering.application import build_worker, validate_worker_id
+from aigineering.app.runtime_env import validate_worker_id
+from aigineering.cli._common import build_worker
 from aigineering.runtime import (
     WorkerInvocationError,
     run_runtime_maintenance_step,

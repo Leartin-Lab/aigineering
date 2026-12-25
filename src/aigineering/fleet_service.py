@@ -21,7 +21,7 @@ import time
 from uuid import uuid4
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import require_collaboration
+from aigineering.app.runtime_env import require_collaboration
 from aigineering.core.domain import load_genesis
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_fleet import (
@@ -34,7 +34,7 @@ from aigineering.local_identity import (
     ensure_local_worker_host,
 )
 from aigineering.run_config import prepare_fleet_resources
-from aigineering.runtime_services import sync_runtime
+from aigineering.app.runtime_env import sync_runtime
 from aigineering.runtime import run_runtime_maintenance_step
 from aigineering.fleet_config import load_fleet_config
 

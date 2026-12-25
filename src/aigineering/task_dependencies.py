@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.core.claim_constraints import claim_constraint_history
 
 

@@ -8,7 +8,7 @@ from typing import Optional
 
 import click
 
-from aigineering.application import validate_worker_id
+from aigineering.app.runtime_env import validate_worker_id
 from aigineering.cli._common import (
     json_output_option,
     _output_json,
@@ -22,11 +22,8 @@ from aigineering.runtime import (
     WorkerSubmissionCommitError,
     submit_worker_proposal_with_decision,
 )
-from aigineering.runtime_services import (
-    claim_next_application_package,
-    sync_runtime,
-    sync_worker_command,
-)
+from aigineering.app.runtime_env import sync_runtime, sync_worker_command
+from aigineering.runtime import claim_next_package as claim_next_application_package
 from aigineering.core.commitment import CandidateCommitRejected
 from aigineering.core.disclosure import DisclosurePolicyError, compute_disclosure
 from aigineering.core.actor_facts import load_effective_actor_keys

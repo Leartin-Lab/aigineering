@@ -11,8 +11,8 @@ import click
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.protocol.identity import canonical_json
-from aigineering.runtime_services import RedisSyncPending
-from aigineering.application import collaboration_service, require_collaboration
+from aigineering.app.runtime_env import RedisSyncPending
+from aigineering.app.runtime_env import collaboration_service, require_collaboration
 from aigineering.core.domain import load_genesis
 
 MAX_TASK_BATCH = 64

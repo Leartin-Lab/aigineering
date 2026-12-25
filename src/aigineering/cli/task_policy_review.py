@@ -3,18 +3,29 @@
 from __future__ import annotations
 
 from copy import copy
+from pathlib import Path
 
 import click
 
-from aigineering.application import collaboration_service, require_collaboration
+from aigineering.app.runtime_env import (
+    RedisSyncPending,
+    collaboration_service,
+    require_collaboration,
+)
 from aigineering.cli._common import (
     _output_json,
     _persistent_snapshot,
     _persistent_store,
 )
 from aigineering.core.domain import load_genesis
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.local_identity import (
+    ensure_local_plugin_publisher,
+    load_actor_signer,
+)
 from aigineering.task_policy_review import (
+    DECISION_PLUGIN,
+    REQUEST_CAPABILITIES,
+    REQUEST_PLUGIN,
     publish_task_review_decision,
     publish_task_review_request,
     task_review_records,
@@ -249,6 +260,9 @@ def task_request_review(
 
     store = _persistent_store()
     try:
+        publisher = ensure_local_plugin_publisher(
+            store, REQUEST_PLUGIN, REQUEST_CAPABILITIES
+        )
         data, revision = publish_task_review_request(
             store,
             source,
@@ -257,6 +271,7 @@ def task_request_review(
             reason,
             budget=budget,
             idempotency_key=idempotency_key,
+            publisher=publisher,
         )
     except LookupError as exc:
         _failure("not_found", str(exc), as_json)
@@ -360,8 +375,9 @@ def task_review_decide(
     require_collaboration()
     snapshot = _open_snapshot(as_json)
     try:
+        signer = load_actor_signer(Path(key_file)) if key_file is not None else None
         _preflight(snapshot, as_json)
-        validate_task_review_decision(
+        required = validate_task_review_decision(
             snapshot,
             request_id,
             report_asset_id,
@@ -370,7 +386,7 @@ def task_review_decide(
             idempotency_key=idempotency_key,
             actor_id=actor_id,
             key_id=key_id,
-            key_file=key_file,
+            signer=signer,
         )
     except LookupError as exc:
         _failure("not_found", str(exc), as_json)
@@ -387,6 +403,11 @@ def task_review_decide(
 
     store = _persistent_store()
     try:
+        publisher = (
+            ensure_local_plugin_publisher(store, DECISION_PLUGIN, required)
+            if actor_id is None
+            else None
+        )
         data, revision = publish_task_review_decision(
             store,
             request_id,
@@ -396,7 +417,8 @@ def task_review_decide(
             idempotency_key=idempotency_key,
             actor_id=actor_id,
             key_id=key_id,
-            key_file=key_file,
+            signer=signer,
+            publisher=publisher,
         )
     except LookupError as exc:
         _failure("not_found", str(exc), as_json)

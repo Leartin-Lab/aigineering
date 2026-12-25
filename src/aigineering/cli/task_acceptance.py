@@ -4,9 +4,9 @@ import shlex
 
 import click
 
-from aigineering.application import query_store
+from aigineering.app.runtime_env import query_store
 from aigineering.cli._common import _output_json
-from aigineering.task_acceptance import ContractNotFound, read_task_acceptance
+from aigineering.app.acceptance import ContractNotFound, read_task_acceptance
 
 
 def acceptance_command(contract_id):

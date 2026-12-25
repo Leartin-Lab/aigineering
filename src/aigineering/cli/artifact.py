@@ -10,7 +10,7 @@ from pathlib import Path
 
 import click
 
-from aigineering.application import query_store
+from aigineering.app.runtime_env import query_store
 from aigineering.business import artifacts
 from aigineering.business.document_tools import extract_pdf, extract_text
 from aigineering.business.export import export_bundle

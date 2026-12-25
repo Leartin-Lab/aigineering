@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import uuid
@@ -16,13 +17,12 @@ import click
 from aigineering.core.control_plane import build_control_plane_asset
 from aigineering.core.ids import contract_from_fields
 from aigineering.core.session import runtime_record_contract_references
-from aigineering.application import (
-    build_worker,
-    find_trace_for_session,
-    latest_session_file,
+from aigineering.app.runtime_env import (
     persistent_store,
     query_projection,
+    validate_worker_id,
 )
+from aigineering.core.session import SessionStore, session_trace_path
 from aigineering.cli._candidate import commit_local_effects, require_accepted
 from aigineering.local_identity import ensure_local_domain
 from aigineering.core.store import StoreProtocol
@@ -436,7 +436,7 @@ def _run_demo(
         ensure_local_worker_host,
     )
     from aigineering.task_views import project_task_status
-    from aigineering.runtime_services import sync_runtime
+    from aigineering.app.runtime_env import sync_runtime
     from aigineering.local_fleet import FleetHost, claim_fleet_slot
 
     host = ensure_local_worker_host(store, worker)
@@ -566,3 +566,98 @@ def _cli_internal_error(exc: Exception, as_json: bool) -> None:
         )
         raise click.exceptions.Exit(1) from exc
     raise click.ClickException(message) from exc
+
+
+def build_worker(
+    worker_kind: str,
+    *,
+    model: str | None = None,
+    base_url: str | None = None,
+    timeout: float = 60.0,
+    max_retries: int = 3,
+    max_output_tokens: int = 2048,
+    thinking_mode: str | None = None,
+    response_format: str | None = None,
+    capabilities: frozenset[str] | None = None,
+    tool_definitions: list[dict[str, object]] | None = None,
+    routing_capabilities: frozenset[str] | None = None,
+    worker_id: str | None = None,
+):
+    """Build one configured local worker in the outer CLI shell."""
+    if worker_id is not None:
+        validate_worker_id(worker_id)
+    if worker_kind == "mock":
+        return (
+            MockWorker(worker_id=worker_id) if worker_id is not None else MockWorker()
+        )
+    if worker_kind == "llm":
+        from aigineering.agent.llm import LLMWorker
+
+        effective_model = model or os.getenv("AIGINEERING_MODEL")
+        if not effective_model:
+            raise ValueError(
+                "LLM execution requires --model or AIGINEERING_MODEL; "
+                "use --worker mock only for explicit tests or dry runs"
+            )
+        return LLMWorker(
+            model=effective_model,
+            base_url=(
+                base_url
+                or os.getenv("AIGINEERING_BASE_URL")
+                or "https://api.openai.com/v1"
+            ),
+            timeout=timeout,
+            max_retries=max_retries,
+            max_output_tokens=max_output_tokens,
+            thinking_mode=thinking_mode,
+            response_format=response_format,
+            capabilities=capabilities or frozenset(),
+            tool_definitions=tool_definitions,
+            routing_capabilities=routing_capabilities,
+            worker_id=worker_id,
+        )
+    raise ValueError(f"unsupported worker: {worker_kind}")
+
+
+def latest_session_file(traces_dir: str = ".aig/traces") -> Optional[Path]:
+    """Return the newest local JSONL audit export, if one exists."""
+    trace_dir = Path(traces_dir)
+    if not trace_dir.exists():
+        return None
+    files = sorted(
+        trace_dir.glob("session_*.jsonl"),
+        key=lambda path: (path.stat().st_mtime_ns, path.name),
+        reverse=True,
+    )
+    return files[0] if files else None
+
+
+def find_trace_for_session(
+    session_id: str,
+    sessions_dir: str = ".aig/sessions",
+    traces_dir: str = ".aig/traces",
+) -> tuple[Optional[JsonLTraceStore], Optional[list[TraceEntry]]]:
+    """Resolve a session manifest to its matching local JSONL audit export."""
+    session = SessionStore(sessions_dir=sessions_dir).get_session(session_id)
+    if session is None:
+        return None, None
+
+    trace_dir = Path(traces_dir)
+    trace_ids = set(session.trace_ids)
+    direct_path = session_trace_path(trace_dir, session_id)
+    if direct_path.exists():
+        store = JsonLTraceStore(str(direct_path))
+        return store, store.get_all()
+
+    if trace_dir.exists() and trace_ids:
+        files = sorted(
+            trace_dir.glob("session_*.jsonl"),
+            key=lambda path: (path.stat().st_mtime_ns, path.name),
+            reverse=True,
+        )
+        for path in files:
+            candidate = JsonLTraceStore(str(path))
+            candidate_ids = {entry.id for entry in candidate.get_all()}
+            if trace_ids <= candidate_ids or trace_ids & candidate_ids:
+                return candidate, candidate.get_all()
+    return None, None

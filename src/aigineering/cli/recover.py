@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import click
 
-from aigineering.application import query_store
+from aigineering.app.runtime_env import query_store
 from aigineering.cli._common import _output_json, _persistent_store, json_output_option
 from aigineering.cli._candidate import (
     commit_local_effect,
@@ -30,7 +30,7 @@ from aigineering.protocol.effect_builders import (
     contract_declaration_effect,
 )
 from aigineering.protocol.wire import contract_to_dict
-from aigineering.runtime_services import sync_runtime
+from aigineering.app.runtime_env import sync_runtime
 
 
 def _recovery_trace_ids(store) -> tuple[str, ...]:

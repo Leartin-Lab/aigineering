@@ -9,7 +9,7 @@ from aigineering.cli._common import (
     _persistent_store,
     _persistent_snapshot,
 )
-from aigineering.runtime_services import sync_runtime
+from aigineering.app.runtime_env import sync_runtime
 from aigineering.local_domain import initialize_local_domain
 from aigineering.core.domain import load_genesis
 from aigineering.runtime_upgrade import (

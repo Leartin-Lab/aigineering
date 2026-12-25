@@ -6,7 +6,7 @@ from pathlib import Path
 
 import click
 
-from aigineering.application import (
+from aigineering.app.runtime_env import (
     redis_collaboration_service as collaboration_service,
     redis_query_projection as query_projection,
     collaboration_backend,

@@ -11,10 +11,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from aigineering.runtime_services import (
-    claim_next_application_package,
-    order_application_contract_ids,
-)
+from aigineering.app.runtime_env import order_application_contract_ids
+from aigineering.runtime import claim_next_package as claim_next_application_package
 from aigineering.runtime import (
     WorkerInvocationError,
     execute_claimed_package,
