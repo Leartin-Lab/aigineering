@@ -2,12 +2,50 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Sequence
 from typing import Any
+from typing import Protocol as TypingProtocol
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.app.results import AppResult, Outcome
 from aigineering.core.commitment import CandidateCommitRejected, CandidateCommitter
-from aigineering.protocol.candidate import CandidateProposal, GenesisManifest
+from aigineering.protocol.candidate import (
+    ActorKey,
+    CandidateEffect,
+    CandidateProposal,
+    GenesisManifest,
+)
+from aigineering.protocol.effect_builders import contract_cancellation_effect
+from aigineering.protocol.runtime_record import RuntimeRecord
+from aigineering.protocol.signing import Signer
+from aigineering.protocol.types import Asset, Contract
+
+
+class CancellationDecision(TypingProtocol):
+    """Public shape of a committed Candidate decision used by app operations."""
+
+    accepted: bool
+    candidate_id: str
+    replayed: bool
+    runtime_records: Sequence[RuntimeRecord]
+    assets: Sequence[Asset]
+    contracts: Sequence[Contract]
+
+
+class CancellationPublisher(TypingProtocol):
+    """App-owned publisher contract; implementations must use Candidate admission."""
+
+    actor_key: ActorKey
+    signer: Signer
+
+    def publish(
+        self,
+        effects: tuple[CandidateEffect, ...],
+        *,
+        idempotency_key: str,
+        causal_parents: tuple[str, ...] = (),
+    ) -> CancellationDecision: ...
 
 
 def publish_candidate(
@@ -35,6 +73,79 @@ def publish_candidate(
             identifiers={"candidate_id": candidate.id},
         )
 
+    return _decision_result(decision, collaboration=collaboration)
+
+
+def cancel_task(
+    publisher: CancellationPublisher,
+    contract_id: str,
+    reason: str,
+    *,
+    idempotency_key: str | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish one authorized cancellation through the ordinary Candidate path."""
+    if not isinstance(contract_id, str) or not contract_id.strip():
+        raise ValueError("contract_id must be a non-empty string")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("reason must not be empty or whitespace")
+    normalized_reason = reason.strip()
+    try:
+        normalized_reason.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise ValueError("reason must be valid UTF-8") from exc
+    if idempotency_key is None:
+        key = (
+            f"task-cancel:{contract_id}:"
+            f"{hashlib.sha256(normalized_reason.encode()).hexdigest()}"
+        )
+    elif not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise ValueError("idempotency key must not be blank")
+    else:
+        key = idempotency_key
+
+    if (
+        publisher.actor_key.kind != publisher.signer.kind
+        or publisher.actor_key.public_key != publisher.signer.signer_id
+    ):
+        return AppResult(
+            Outcome.AUTH_REJECTED,
+            error_code="signer_key_mismatch",
+            reason="Publisher signer is not authorized by its actor key",
+        )
+    try:
+        decision = publisher.publish(
+            (contract_cancellation_effect(contract_id, normalized_reason),),
+            idempotency_key=key,
+            causal_parents=(contract_id,),
+        )
+    except CandidateCommitRejected as exc:
+        decision = exc.decision
+    except ValueError:
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="candidate_rejected",
+            reason="Cancellation was rejected",
+        )
+    except Exception:
+        return AppResult(
+            Outcome.UNKNOWN_ERROR,
+            error_code="result_unknown",
+            message="Cancellation publication result is unknown",
+        )
+    return _decision_result(
+        decision,
+        collaboration=collaboration,
+        classify_capability_rejection_as_auth=True,
+    )
+
+
+def _decision_result(
+    decision,
+    *,
+    collaboration=None,
+    classify_capability_rejection_as_auth=False,
+) -> AppResult:
     identifiers = _decision_identifiers(decision)
     if not decision.accepted:
         rejection = next(
@@ -54,12 +165,25 @@ def publish_candidate(
         authenticated = rejection is not None and (
             rejection.record_type == "candidate.rejected"
         )
+        rejection_reason = (
+            str(rejection.payload.get("reason", "")) if rejection is not None else ""
+        )
+        unauthorized = rejection_reason.startswith("actor lacks required capability")
         return AppResult(
-            Outcome.BUSINESS_FAILURE if authenticated else Outcome.AUTH_REJECTED,
-            error_code=(
-                "candidate_rejected" if authenticated else "authentication_rejected"
+            (
+                Outcome.AUTH_REJECTED
+                if (unauthorized and classify_capability_rejection_as_auth)
+                or not authenticated
+                else Outcome.BUSINESS_FAILURE
             ),
-            reason="Candidate rejected",
+            error_code=(
+                "forbidden"
+                if unauthorized and classify_capability_rejection_as_auth
+                else (
+                    "candidate_rejected" if authenticated else "authentication_rejected"
+                )
+            ),
+            reason="Actor is not authorized" if unauthorized else "Candidate rejected",
             identifiers=identifiers,
         )
 
