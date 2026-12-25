@@ -1001,27 +1001,12 @@ def _asset_version_scope(principal: OperatorPrincipal | WorkerPrincipal) -> dict
     }
 
 
-def _encode_browse_cursor(
-    operation: str, query: dict, scope: dict, anchor: str | list[str]
-) -> str:
-    value = {
-        "version": 1,
-        "operation": operation,
-        "query_hash": _cursor_digest(
-            json.dumps(query, sort_keys=True, separators=(",", ":"))
-        ),
-        "scope_hash": _cursor_digest(
-            json.dumps(scope, sort_keys=True, separators=(",", ":"))
-        ),
-        "anchor": anchor,
-    }
-    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+def _encode_cursor_payload(value: dict) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
 
 
-def _decode_browse_cursor(
-    operation: str, query: dict, scope: dict, cursor: str
-) -> str | list[str] | None:
+def _decode_cursor_payload(cursor: str) -> dict | None:
     if not isinstance(cursor, str) or not cursor or len(cursor) > 4096:
         return None
     try:
@@ -1040,8 +1025,33 @@ def _decode_browse_cursor(
         binascii.Error,
     ):
         return None
+    return value if isinstance(value, dict) else None
+
+
+def _encode_browse_cursor(
+    operation: str, query: dict, scope: dict, anchor: str | list[str]
+) -> str:
+    return _encode_cursor_payload(
+        {
+            "version": 1,
+            "operation": operation,
+            "query_hash": _cursor_digest(
+                json.dumps(query, sort_keys=True, separators=(",", ":"))
+            ),
+            "scope_hash": _cursor_digest(
+                json.dumps(scope, sort_keys=True, separators=(",", ":"))
+            ),
+            "anchor": anchor,
+        }
+    )
+
+
+def _decode_browse_cursor(
+    operation: str, query: dict, scope: dict, cursor: str
+) -> str | list[str] | None:
+    value = _decode_cursor_payload(cursor)
     if (
-        not isinstance(value, dict)
+        value is None
         or set(value) != {"version", "operation", "query_hash", "scope_hash", "anchor"}
         or type(value.get("version")) is not int
         or value["version"] != 1
@@ -1099,7 +1109,7 @@ def _encode_asset_version_cursor(
     after: tuple[str, str],
     scope: dict,
 ) -> str:
-    payload = json.dumps(
+    return _encode_cursor_payload(
         {
             "version": 1,
             "name_hash": _cursor_digest(name),
@@ -1107,34 +1117,14 @@ def _encode_asset_version_cursor(
             "scope_hash": _cursor_digest(
                 json.dumps(scope, sort_keys=True, separators=(",", ":"))
             ),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+        }
+    )
 
 
 def _decode_asset_version_cursor(cursor: str) -> dict | None:
-    if not isinstance(cursor, str) or not cursor or len(cursor) > 4096:
-        return None
-    try:
-        encoded = cursor.encode("ascii")
-        payload = base64.b64decode(
-            encoded + b"=" * (-len(encoded) % 4),
-            altchars=b"-_",
-            validate=True,
-        )
-        value = json.loads(payload.decode("utf-8"))
-    except (
-        UnicodeEncodeError,
-        UnicodeDecodeError,
-        ValueError,
-        TypeError,
-        binascii.Error,
-    ):
-        return None
+    value = _decode_cursor_payload(cursor)
     if (
-        not isinstance(value, dict)
+        value is None
         or set(value) != {"version", "name_hash", "after", "scope_hash"}
         or type(value.get("version")) is not int
         or value["version"] != 1

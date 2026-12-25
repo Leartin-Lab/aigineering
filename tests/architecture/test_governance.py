@@ -404,7 +404,7 @@ def test_recovery_uses_signed_actions_and_combines_declaration_with_cancellation
 def test_retry_cli_publishes_an_ordinary_contract_candidate():
     source = (ROOT / "src/aigineering/cli/retry.py").read_text(encoding="utf-8")
 
-    owner = (ROOT / "src/aigineering/app/task_ops.py").read_text(encoding="utf-8")
+    owner = (ROOT / "src/aigineering/app/operations.py").read_text(encoding="utf-8")
     signing = (ROOT / "src/aigineering/local_signing.py").read_text(encoding="utf-8")
     assert "retry_local_task" in source
     assert "contract_declaration_effect" in owner

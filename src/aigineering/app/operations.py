@@ -9,7 +9,18 @@ from typing import Any
 from typing import Protocol as TypingProtocol
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
+from aigineering.app import runtime_env
 from aigineering.app.results import AppResult, Outcome
+from aigineering.app.runtime_env import (
+    RedisSyncPending,
+    verify_durable_candidate_member,
+    verify_durable_rejection_member,
+)
+from aigineering.app.task_ops import (
+    CancelPublicationRejected,
+    FundedRecoveryPublicationRejected,
+    RetryPublicationRejected,
+)
 from aigineering.core.commitment import CandidateCommitRejected, CandidateCommitter
 from aigineering.core.domain import load_genesis
 from aigineering.core.funded_recovery import (
@@ -30,7 +41,10 @@ from aigineering.protocol.candidate import (
     CandidateProposal,
     GenesisManifest,
 )
-from aigineering.protocol.effect_builders import contract_cancellation_effect
+from aigineering.protocol.effect_builders import (
+    contract_cancellation_effect,
+    contract_declaration_effect,
+)
 from aigineering.protocol.runtime_record import RuntimeRecord
 from aigineering.protocol.signing import Signer
 from aigineering.protocol.types import Asset, Contract
@@ -874,22 +888,15 @@ def _verify_contract_publication(
     return declaration, receipt, head
 
 
-def _verify_retry_witness(
+def _verify_retry_target_publication(
     store: Any,
-    source_contract_id: str,
+    source: Contract,
     candidate_id: str,
     *,
     domain_id: str,
-    replayed: bool,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[Contract, RuntimeRecord, RuntimeRecord, RuntimeRecord]:
     from aigineering.plugins.task_semantics import retry_contract
 
-    source = store.get_contract(source_contract_id)
-    if source is None:
-        raise ValueError("retry source Contract is missing")
-    source_decl, source_receipt, source_head = _verify_contract_publication(
-        store, source, domain_id=domain_id
-    )
     expected = retry_contract(source)
     expected_fields = deep_thaw(contract_to_dict(expected))
     target_history = store.read_candidate_publication(candidate_id)
@@ -917,6 +924,26 @@ def _verify_retry_witness(
     target = store.get_contract(expected.id)
     if target is None or deep_thaw(contract_to_dict(target)) != expected_fields:
         raise ValueError("retry target Contract is missing or differs from canonical")
+    return target, target_decl, target_receipt, target_head
+
+
+def _verify_retry_witness(
+    store: Any,
+    source_contract_id: str,
+    candidate_id: str,
+    *,
+    domain_id: str,
+    replayed: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    source = store.get_contract(source_contract_id)
+    if source is None:
+        raise ValueError("retry source Contract is missing")
+    source_decl, source_receipt, source_head = _verify_contract_publication(
+        store, source, domain_id=domain_id
+    )
+    target, target_decl, target_receipt, target_head = _verify_retry_target_publication(
+        store, source, candidate_id, domain_id=domain_id
+    )
     identifiers = {
         "candidate_id": candidate_id,
         "receipt_id": target_receipt.id,
@@ -1190,15 +1217,9 @@ def _verify_funded_recovery_proof(
     return data, identifiers
 
 
-def cancel_task(
-    publisher: CancellationPublisher,
-    contract_id: str,
-    reason: str,
-    *,
-    idempotency_key: str | None = None,
-    collaboration: Any = None,
-) -> AppResult:
-    """Publish one authorized cancellation through the ordinary Candidate path."""
+def _normalize_cancel_request(
+    contract_id: str, reason: str, idempotency_key: str | None
+) -> tuple[str, str]:
     if not isinstance(contract_id, str) or not contract_id.strip():
         raise ValueError("contract_id must be a non-empty string")
     if not isinstance(reason, str) or not reason.strip():
@@ -1217,6 +1238,320 @@ def cancel_task(
         raise ValueError("idempotency key must not be blank")
     else:
         key = idempotency_key
+    return normalized_reason, key
+
+
+def _run_local_publication(
+    store: Any,
+    invoke: Callable[[], Any],
+    *,
+    rejected_exc: type[ValueError],
+    on_accepted: Callable[[Any], tuple[dict, int]],
+    on_rejected: Callable[[Any], tuple[dict, int]],
+    attach_accepted_flag: bool = True,
+) -> tuple[dict, int]:
+    """Shared commit / rejection / relay-pending lifecycle for local task ops."""
+    try:
+        decision = invoke()
+    except CandidateCommitRejected as exc:
+        data, revision = on_rejected(exc.decision)
+        try:
+            runtime_env.sync_runtime(store, decision=exc.decision)
+        except RedisSyncPending as pending:
+            pending.decision = exc.decision
+            pending.data = data
+            pending.revision = revision
+            if attach_accepted_flag:
+                pending.accepted = False
+            raise
+        raise rejected_exc(data, revision) from exc
+    except RedisSyncPending as pending:
+        decision = pending.decision
+        if decision is None:
+            raise
+        if decision.accepted is True:
+            data, revision = on_accepted(decision)
+            pending.data = data
+            pending.revision = revision
+            if attach_accepted_flag:
+                pending.accepted = True
+        elif decision.accepted is False:
+            data, revision = on_rejected(decision)
+            pending.data = data
+            pending.revision = revision
+            if attach_accepted_flag:
+                pending.accepted = False
+        raise
+    if not decision.accepted:
+        data, revision = on_rejected(decision)
+        raise rejected_exc(data, revision)
+    return on_accepted(decision)
+
+
+def run_retry_task_operation(
+    store: Any,
+    contract_id: str,
+    *,
+    frozen_contract: Contract | None = None,
+    commit_effect: Callable[..., Any],
+):
+    """Publish a deterministic retry reusing canonical witness verification."""
+    if frozen_contract is None:
+        original = store.get_contract(contract_id)
+        if original is None:
+            raise LookupError(f"Contract '{contract_id}' not found")
+    else:
+        if frozen_contract.id != contract_id:
+            raise ValueError("frozen contract ID does not match target contract_id")
+        original = frozen_contract
+    from aigineering.plugins.task_semantics import retry_contract
+
+    proposed = retry_contract(original)
+    key = f"retry:{original.id}:{proposed.id}"
+    effect = contract_declaration_effect(proposed)
+
+    def on_accepted(decision) -> tuple[dict, int]:
+        if not decision.accepted:
+            raise RuntimeError("retry Candidate did not accept its declaration")
+        domain_id = load_genesis(store).id
+        if frozen_contract is None:
+            verified, _identifiers = _verify_retry_witness(
+                store,
+                original.id,
+                decision.candidate_id,
+                domain_id=domain_id,
+                replayed=bool(decision.replayed),
+            )
+            decl_id = verified["witness"]["target_declaration_id"]
+        else:
+            _target, target_decl, _receipt, _head = _verify_retry_target_publication(
+                store,
+                original,
+                decision.candidate_id,
+                domain_id=domain_id,
+            )
+            decl_id = target_decl.id
+        decl_revision = getattr(store, "get_contract_declaration_revision", None)
+        record_revision = (
+            decl_revision(proposed.id) if callable(decl_revision) else None
+        )
+        if record_revision is None:
+            record_revision = next(
+                (
+                    revision
+                    for revision, record in store.scan_runtime_records(
+                        record_type="contract.declared"
+                    )
+                    if record.id == decl_id
+                ),
+                None,
+            )
+        if record_revision is None:
+            raise RuntimeError("durable retry declaration has no Store revision")
+        return (
+            {
+                "original_contract_id": original.id,
+                "retry_contract_id": proposed.id,
+                "budget": proposed.budget,
+                "status": "declared",
+                "record_id": decl_id,
+                "record_revision": record_revision,
+                "candidate_id": decision.candidate_id,
+                "idempotency_key": key,
+                "fact_ids": [decl_id],
+            },
+            store.get_runtime_revision(),
+        )
+
+    def on_rejected(decision) -> tuple[dict, int]:
+        rejection = verify_durable_rejection_member(store, decision)
+        return (
+            {
+                "rejection_fact_id": rejection.id,
+                "fact_ids": [rejection.id],
+                "idempotency_key": key,
+            },
+            store.get_runtime_revision(),
+        )
+
+    data, revision = _run_local_publication(
+        store,
+        lambda: commit_effect(
+            store,
+            effect,
+            idempotency_key=key,
+            causal_parents=(original.id,),
+        ),
+        rejected_exc=RetryPublicationRejected,
+        on_accepted=on_accepted,
+        on_rejected=on_rejected,
+    )
+    return original, proposed, data, revision
+
+
+def run_funded_recovery_operation(
+    store: Any,
+    source_contract_id: str,
+    *,
+    budget: int,
+    request_id: str,
+    commit_effect: Callable[..., Any],
+) -> tuple[dict, int]:
+    """Publish one signed funded successor reusing canonical proof verification."""
+    source = store.get_contract(source_contract_id)
+    if source is None:
+        raise LookupError(f"Contract '{source_contract_id}' not found")
+    proposed = funded_recovery_contract(source, budget=budget, request_id=request_id)
+    key = f"funded-recovery:{source.id}:{request_id}"
+
+    def on_accepted(decision) -> tuple[dict, int]:
+        if not decision.accepted:
+            raise RuntimeError(
+                "funded recovery Candidate did not accept its declaration"
+            )
+        domain_id = load_genesis(store).id
+        verified, _identifiers = _verify_funded_recovery_proof(
+            store,
+            source.id,
+            decision.candidate_id,
+            domain_id=domain_id,
+            replayed=bool(decision.replayed),
+        )
+        record_revision = store.get_contract_declaration_revision(proposed.id)
+        if record_revision is None:
+            raise RuntimeError("funded recovery declaration has no Store revision")
+        verified.pop("replayed", None)
+        return {"accepted": True, **verified}, record_revision
+
+    def on_rejected(decision) -> tuple[dict, int]:
+        rejection = verify_durable_rejection_member(store, decision)
+        return (
+            {
+                "accepted": False,
+                "idempotency_key": key,
+                "candidate_id": decision.candidate_id,
+                "rejection_id": rejection.id,
+                "rejection_reason": str(
+                    rejection.payload.get("reason", "Candidate rejected")
+                ),
+            },
+            store.get_runtime_revision(),
+        )
+
+    return _run_local_publication(
+        store,
+        lambda: commit_effect(
+            store,
+            contract_declaration_effect(proposed),
+            idempotency_key=key,
+            causal_parents=(source.id,),
+            purpose=FUNDED_RECOVERY_PURPOSE,
+        ),
+        rejected_exc=FundedRecoveryPublicationRejected,
+        on_accepted=on_accepted,
+        on_rejected=on_rejected,
+    )
+
+
+def _cancel_accepted_result(store, decision, contract, key: str, reason: str) -> dict:
+    from aigineering.task_views import project_task_status
+
+    members = tuple(
+        record
+        for record in decision.runtime_records
+        if record.record_type == "lifecycle.terminal"
+        and record.payload.get("contract_id") == contract.id
+        and record.payload.get("terminal") == "cancelled"
+    )
+    if len(members) != 1:
+        raise RuntimeError("accepted cancellation has no unique terminal fact")
+    durable = verify_durable_candidate_member(store, decision, members[0])
+    return {
+        "contract_id": contract.id,
+        "status": project_task_status(contract, store)["status"],
+        "accepted": True,
+        "reason": reason,
+        "record_id": durable.id,
+        "candidate_id": decision.candidate_id,
+        "idempotency_key": key,
+        "fact_ids": [durable.id],
+    }
+
+
+def _cancel_rejection_result(
+    store, decision, contract_id: str, key: str, reason: str
+) -> dict:
+    durable = verify_durable_rejection_member(store, decision)
+    data = {
+        "contract_id": contract_id,
+        "accepted": False,
+        "reason": reason,
+        "idempotency_key": key,
+        "fact_ids": [durable.id],
+        "rejection_record_id": durable.id,
+        "rejection_reason": str(durable.payload.get("reason", "Candidate rejected")),
+    }
+    if durable.record_type == "candidate.authentication_rejected":
+        data["claimed_candidate_id"] = str(
+            durable.payload.get("claimed_candidate_id", "")
+        )
+    else:
+        data["candidate_id"] = decision.candidate_id
+    return data
+
+
+def run_task_cancel_operation(
+    store: Any,
+    contract_id: str,
+    reason: str,
+    *,
+    idempotency_key: str | None = None,
+    commit_effects: Callable[..., Any],
+) -> tuple[dict, int]:
+    """Publish one cancellation through the shared local publication lifecycle."""
+    normalized_reason, key = _normalize_cancel_request(
+        contract_id, reason, idempotency_key
+    )
+    contract = store.get_contract(contract_id)
+    if contract is None:
+        raise LookupError(f"Contract {contract_id!r} does not exist")
+
+    runtime_env.sync_runtime(store)
+    return _run_local_publication(
+        store,
+        lambda: commit_effects(
+            store,
+            (contract_cancellation_effect(contract_id, normalized_reason),),
+            idempotency_key=key,
+            causal_parents=(contract_id,),
+        ),
+        rejected_exc=CancelPublicationRejected,
+        on_accepted=lambda decision: (
+            _cancel_accepted_result(store, decision, contract, key, normalized_reason),
+            store.get_runtime_revision(),
+        ),
+        on_rejected=lambda decision: (
+            _cancel_rejection_result(
+                store, decision, contract_id, key, normalized_reason
+            ),
+            store.get_runtime_revision(),
+        ),
+        attach_accepted_flag=False,
+    )
+
+
+def cancel_task(
+    publisher: CancellationPublisher,
+    contract_id: str,
+    reason: str,
+    *,
+    idempotency_key: str | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish one authorized cancellation through the ordinary Candidate path."""
+    normalized_reason, key = _normalize_cancel_request(
+        contract_id, reason, idempotency_key
+    )
 
     if (
         publisher.actor_key.kind != publisher.signer.kind

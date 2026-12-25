@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 SOURCE = Path(__file__).parents[2] / "src/aigineering/cli/task_board.py"
-PUBLICATION = Path(__file__).parents[2] / "src/aigineering/app/task_ops.py"
+PUBLICATION = Path(__file__).parents[2] / "src/aigineering/app/operations.py"
 QUERY = Path(__file__).parents[2] / "src/aigineering/app/view_query.py"
 LOCAL_SIGNING = Path(__file__).parents[2] / "src/aigineering/local_signing.py"
 VIEWS = Path(__file__).parents[2] / "src/aigineering/task_views.py"

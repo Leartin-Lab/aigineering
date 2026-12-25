@@ -157,7 +157,7 @@ from dataclasses import replace
 from pathlib import Path
 from aigineering.cli._common import _persistent_store
 from aigineering.core.control_plane import build_control_plane_asset
-from aigineering.local_publication import commit_local_effect, require_accepted
+from aigineering.local_signing import commit_local_effect, require_accepted
 from aigineering.protocol.effect_builders import asset_proposal_effect
 
 name, content_path = sys.argv[1], Path(sys.argv[2])

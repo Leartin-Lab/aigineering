@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "aigineering"
+SCRIPTS = ROOT / "scripts"
 
 RETIRED_MODULES = (
     "aigineering.application",
@@ -17,6 +19,10 @@ RETIRED_MODULES = (
     "aigineering.task_view_query",
     "aigineering.asset_publication",
     "aigineering.asset_provenance",
+)
+
+_RETIRED_TEXT_RE = re.compile(
+    r"\b(" + "|".join(re.escape(mod) for mod in RETIRED_MODULES) + r")\b"
 )
 
 FORBIDDEN_IN_APP = (
@@ -63,9 +69,10 @@ def _resolve_import_from(module: str, node: ast.ImportFrom) -> list[str]:
     return resolved
 
 
-def _all_imports(path: Path) -> list[tuple[int, str]]:
+def _all_imports(path: Path, *, base_root: Path | None = None) -> list[tuple[int, str]]:
     """Collect every import in a module, including function-body local imports."""
-    rel = path.relative_to(ROOT / "src")
+    rel_base = base_root if base_root is not None else ROOT / "src"
+    rel = path.relative_to(rel_base)
     module = ".".join(rel.with_suffix("").parts)
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(rel))
     found: list[tuple[int, str]] = []
@@ -102,6 +109,22 @@ def test_no_production_code_imports_retired_modules_even_locally() -> None:
     assert violations == []
 
 
+def test_no_scripts_import_or_embed_retired_modules() -> None:
+    violations: list[str] = []
+    for path in sorted(SCRIPTS.rglob("*.py")):
+        rel = path.relative_to(ROOT)
+        for lineno, name in _all_imports(path, base_root=ROOT):
+            if _matches(name, RETIRED_MODULES):
+                violations.append(f"{rel}:{lineno}: import {name}")
+        for lineno, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            match = _RETIRED_TEXT_RE.search(line)
+            if match:
+                violations.append(f"{rel}:{lineno}: ref {match.group(1)}")
+    assert violations == [], f"retired module references in scripts/: {violations}"
+
+
 def test_app_package_has_no_outer_shell_or_reverse_imports() -> None:
     violations = [
         f"{path.relative_to(ROOT)}:{lineno}: {name}"
@@ -120,6 +143,59 @@ def test_server_package_does_not_bypass_app_or_import_retired_modules() -> None:
         if _matches(name, FORBIDDEN_IN_SERVER)
     ]
     assert violations == []
+
+
+def test_retry_fund_cancel_write_semantics_have_one_app_owner() -> None:
+    ops_path = SRC / "app" / "operations.py"
+    ops_source = ops_path.read_text(encoding="utf-8")
+    ops_tree = ast.parse(ops_source, filename="app/operations.py")
+    ops_defs = {
+        node.name for node in ops_tree.body if isinstance(node, ast.FunctionDef)
+    }
+    assert {
+        "retry_task",
+        "fund_recovery",
+        "cancel_task",
+        "run_retry_task_operation",
+        "run_funded_recovery_operation",
+        "run_task_cancel_operation",
+        "_run_local_publication",
+        "_verify_retry_witness",
+        "_verify_funded_recovery_proof",
+    } <= ops_defs
+
+    split_names = {
+        "run_retry_task_operation",
+        "run_funded_recovery_operation",
+        "run_task_cancel_operation",
+        "_retry_accepted_result",
+        "_funded_recovery_accepted_result",
+        "_verify_retry_member",
+        "_cancel_accepted_result",
+        "_cancel_rejection_result",
+    }
+    duplicates: list[str] = []
+    for path in sorted((SRC / "app").rglob("*.py")):
+        if path == ops_path:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in split_names:
+                duplicates.append(
+                    f"{path.relative_to(ROOT)}:{node.lineno}: {node.name}"
+                )
+    assert duplicates == [], f"split retry/fund/cancel owners found: {duplicates}"
+
+    # Historical relation witness verification must remain in task_ops.py.
+    task_ops = (SRC / "app" / "task_ops.py").read_text(encoding="utf-8")
+    assert "def validate_retry_publication_relations(" in task_ops
+
+    # Relay status mapping and cursor codec remain single shared helpers.
+    server_adapter = (SRC / "server" / "adapter.py").read_text(encoding="utf-8")
+    assert "derive_relay_status(" in server_adapter
+    reads_source = (SRC / "app" / "reads.py").read_text(encoding="utf-8")
+    assert reads_source.count("base64.b64decode(") == 1
+    assert reads_source.count("base64.urlsafe_b64encode(") == 1
 
 
 def test_task_policy_review_has_no_local_private_key_loading() -> None:
@@ -145,12 +221,6 @@ def test_local_import_scanner_catches_function_body_backflow(tmp_path: Path) -> 
         "    return prepare_task_contract, ident\n",
         encoding="utf-8",
     )
-    tree = ast.parse(sample.read_text(encoding="utf-8"))
-    found = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found.extend(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            found.extend(_resolve_import_from("aigineering.app.probe", node))
+    found = [name for _lineno, name in _all_imports(sample, base_root=tmp_path / "src")]
     assert any(_matches(n, RETIRED_MODULES) for n in found)
     assert any(_matches(n, FORBIDDEN_IN_APP) for n in found)

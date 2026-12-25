@@ -144,16 +144,7 @@ def read_relay_status(store: Any) -> dict[str, Any]:
     """Inspect relay readiness without syncing, rebuilding, or mutating facts."""
     mode = collaboration_backend()
     if mode == "local":
-        return {
-            "mode": "local",
-            "backend": "sqlite",
-            "pending": False,
-            "watermark": None,
-            "lag": None,
-            "reason": "",
-            "relay_available": None,
-            "current": True,
-        }
+        return runtime_env.derive_relay_status(mode)
     try:
         status = _redis_service(store).status()
     except QueryProjectionUnavailable as exc:
@@ -164,20 +155,7 @@ def read_relay_status(store: Any) -> dict[str, Any]:
             "watermark": None,
             "lag": None,
         }
-    available = bool(status.get("available"))
-    current = bool(status.get("current"))
-    reason = str(status.get("reason", ""))
-    keep_progress = available and (current or reason == "revision_lag")
-    return {
-        "mode": mode,
-        "backend": "redis" if mode == "redis" else "sqlite",
-        "pending": not current,
-        "watermark": status.get("watermark") if keep_progress else None,
-        "lag": status.get("lag") if keep_progress else None,
-        "reason": reason,
-        "relay_available": available,
-        "current": current,
-    }
+    return runtime_env.derive_relay_status(mode, status)
 
 
 def _latest_session_file(traces_dir: str = ".aig/traces") -> Path | None:

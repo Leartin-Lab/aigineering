@@ -30,7 +30,7 @@ from aigineering.local_signing import (
 
 def _workspace(tmp_path: Path, monkeypatch) -> SQLiteStore:
     import aigineering.local_signing as local_publication
-    import aigineering.app.task_ops as task_publication
+    import aigineering.app.runtime_env as runtime_env
 
     database = tmp_path / ".aig" / "store.db"
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -39,7 +39,7 @@ def _workspace(tmp_path: Path, monkeypatch) -> SQLiteStore:
     )
     monkeypatch.setattr(local_publication, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_kw: None)
-    monkeypatch.setattr(task_publication, "sync_runtime", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runtime_env, "sync_runtime", lambda *_a, **_kw: None)
     store = SQLiteStore(database)
     ensure_local_domain(store)
     return store

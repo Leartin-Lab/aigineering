@@ -7,6 +7,11 @@ member verification delegate directly to ``aigineering.app``.
 
 from __future__ import annotations
 
+from aigineering.app.operations import (
+    run_funded_recovery_operation,
+    run_retry_task_operation,
+    run_task_cancel_operation,
+)
 from aigineering.app.runtime_env import (
     require_accepted,
     require_collaboration,
@@ -18,9 +23,6 @@ from aigineering.app.task_ops import (
     CancelPublicationRejected,
     FundedRecoveryPublicationRejected,
     RetryPublicationRejected,
-    run_funded_recovery_operation,
-    run_retry_task_operation,
-    run_task_cancel_operation,
 )
 from aigineering.core.candidate_publisher import publish_effects
 from aigineering.core.commitment import CommitmentDecision

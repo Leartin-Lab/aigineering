@@ -249,7 +249,7 @@ print(json.dumps({"same_records": before == after == reopened == final,
 
 _REDIS_QUERY_REBUILD = r"""
 import json, sys
-from aigineering.application import collaboration_service, query_projection
+from aigineering.app.runtime_env import collaboration_service, query_projection
 from aigineering.core.sqlite_store import SQLiteStore
 store = SQLiteStore(sys.argv[1])
 try:
@@ -299,7 +299,8 @@ _PUBLISH_CONCURRENT_TASKS = r"""
 import json, sys
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_runtime_publishers
-from aigineering.task_publication import prepare_task_contract, publish_task_contract
+from aigineering.app.task_ops import prepare_task_contract
+from aigineering.local_signing import publish_task_contract
 db_path = sys.argv[1]
 store = SQLiteStore(db_path)
 try:
@@ -367,10 +368,11 @@ from aigineering.core.domain import load_genesis
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.fleet_config import build_fleet_worker, load_fleet_config
 from aigineering.local_identity import ensure_local_runtime_publishers, ensure_local_worker_host
-from aigineering.runtime_services import claim_next_application_package
+from aigineering.runtime import claim_next_package as claim_next_application_package
 from aigineering.task_diagnostics import task_runs
 from aigineering.task_logs import capture_path, execute_captured_package, store_log_root
-from aigineering.task_publication import prepare_task_contract, publish_task_contract
+from aigineering.app.task_ops import prepare_task_contract
+from aigineering.local_signing import publish_task_contract
 db_path, fleet_path = sys.argv[1:]
 store = SQLiteStore(db_path)
 try:

@@ -31,30 +31,23 @@ def _called_names(node: ast.AST) -> set[str]:
 
 
 def test_application_owns_only_verified_durable_cancel_rejection_results():
-    tree = _tree("src/aigineering/app/task_ops.py")
+    ops = _tree("src/aigineering/app/operations.py")
+    task_ops = _tree("src/aigineering/app/task_ops.py")
     exception = next(
         node
-        for node in tree.body
+        for node in task_ops.body
         if isinstance(node, ast.ClassDef) and node.name == "CancelPublicationRejected"
     )
     bases = {base.id for base in exception.bases if isinstance(base, ast.Name)}
     assert "ValueError" in bases
-    publisher = _function(tree, "run_task_cancel_operation")
-    raises = [
-        node
-        for node in ast.walk(publisher)
-        if isinstance(node, ast.Raise)
-        and isinstance(node.exc, ast.Call)
-        and isinstance(node.exc.func, ast.Name)
-        and node.exc.func.id == "CancelPublicationRejected"
-    ]
-    assert len(raises) == 2
+    publisher = _function(ops, "run_task_cancel_operation")
+    assert "_run_local_publication" in _called_names(publisher)
     assert "_cancel_rejection_result" in _called_names(publisher)
     assert "verify_durable_rejection_member" in _called_names(
-        _function(tree, "_cancel_rejection_result")
+        _function(ops, "_cancel_rejection_result")
     )
     imported = {
-        node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+        node.module or "" for node in ast.walk(ops) if isinstance(node, ast.ImportFrom)
     }
     assert not any(
         module == "aigineering.cli" or module.startswith("aigineering.cli.")

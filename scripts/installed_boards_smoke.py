@@ -235,11 +235,10 @@ import hashlib, json, os, stat, sys
 from pathlib import Path
 from click.testing import CliRunner
 import aigineering.local_boards as boards
-from aigineering.application import require_redis
+from aigineering.app.runtime_env import RedisSyncPending, require_redis
 from aigineering.cli.main import cli
 from aigineering.core.domain import load_genesis
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.runtime_services import RedisSyncPending
 
 mode, name, registry_root, evidence_root = sys.argv[1:]
 evidence = Path(evidence_root)

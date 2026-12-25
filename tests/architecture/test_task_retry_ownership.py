@@ -29,7 +29,7 @@ def _function(tree, name):
 
 def test_retry_command_and_service_delegate_to_the_core_publication_owner():
     board = _module("src/aigineering/cli/task_board.py")
-    publication = _module("src/aigineering/app/task_ops.py")
+    publication = _module("src/aigineering/app/operations.py")
     retry = ast.unparse(_function(board, "task_retry"))
     batch = ast.unparse(_function(board, "_task_retry_batch"))
     assert "retry_local_task_result" in retry or "_task_retry_batch" in retry

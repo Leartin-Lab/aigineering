@@ -42,7 +42,9 @@ def test_task_publication_service_owns_contract_build_and_signed_effect_path():
     )
     assert "aigineering.core.sqlite_store" not in imports
     assert "aigineering.local_identity" not in imports
-    assert "aigineering.app.runtime_env" in imports
+    assert "aigineering.app.runtime_env" in _imports(
+        _tree("src/aigineering/app/operations.py")
+    )
 
     source = (ROOT / "src/aigineering/app/task_ops.py").read_text(encoding="utf-8")
     for direct_write in (

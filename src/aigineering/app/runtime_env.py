@@ -134,34 +134,52 @@ def redis_collaboration_service(store, *, redis_url: str | None = None):
     )
 
 
+def derive_relay_status(mode: str, status: dict | None = None) -> dict:
+    """Map raw relay status into the shared application status fields."""
+    if mode == "local":
+        return {
+            "mode": "local",
+            "backend": "sqlite",
+            "pending": False,
+            "watermark": None,
+            "lag": None,
+            "reason": "",
+            "relay_available": None,
+            "current": True,
+        }
+    raw = status or {}
+    available = bool(raw.get("available"))
+    current = bool(raw.get("current"))
+    reason = str(raw.get("reason", ""))
+    keep_progress = available and (current or reason == "revision_lag")
+    return {
+        "mode": mode,
+        "backend": "redis" if mode == "redis" else "sqlite",
+        "pending": not current,
+        "watermark": raw.get("watermark") if keep_progress else None,
+        "lag": raw.get("lag") if keep_progress else None,
+        "reason": reason,
+        "relay_available": available,
+        "current": current,
+    }
+
+
 def collaboration_status(store) -> dict:
     """Inspect the selected feed without publishing records or advancing a cursor."""
     mode = collaboration_backend()
     revision = store.get_runtime_revision()
-    result = {
-        "mode": mode,
-        "backend": "redis" if mode == "redis" else "sqlite",
-        "authoritative_revision": revision,
-        "pending": False,
-        "watermark": None,
-        "lag": None,
-        "reason": "",
-    }
     if mode == "local":
-        return result
+        mapped = derive_relay_status(mode)
+        mapped.pop("current")
+        mapped.pop("relay_available")
+        return {"authoritative_revision": revision, **mapped}
     try:
         status = redis_collaboration_service(store).status()
     except RedisCollaborationUnavailable as exc:
         status = {"available": False, "reason": exc.reason}
-    current = bool(status.get("current"))
-    result.update(
-        pending=not current,
-        reason=status.get("reason", ""),
-        relay_available=bool(status.get("available")),
-    )
-    if status.get("available") and (current or status.get("reason") == "revision_lag"):
-        result.update(watermark=status["watermark"], lag=status["lag"])
-    return result
+    mapped = derive_relay_status(mode, status)
+    mapped.pop("current")
+    return {"authoritative_revision": revision, **mapped}
 
 
 def persistent_store(

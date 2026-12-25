@@ -460,7 +460,7 @@ def test_unavailable_rejection_proof_is_unknown_and_stops_bulk(tmp_path, monkeyp
         ]
     )
     assert seeded.exit_code == 0
-    import aigineering.app.task_ops as task_publication
+    import aigineering.app.operations as task_publication
 
     marker = "private-rejection-proof-marker"
 
@@ -525,7 +525,7 @@ def test_missing_cancel_target_remains_not_found(tmp_path, monkeypatch):
 def test_cancel_authentication_rejection_exposes_claimed_id_only(tmp_path, monkeypatch):
     database, key_path, (_other, contract) = _workspace(tmp_path, monkeypatch)
     from dataclasses import replace
-    from aigineering.app.task_ops import _cancel_rejection_result
+    from aigineering.app.operations import _cancel_rejection_result
 
     signer = load_actor_signer(key_path)
     with SQLiteStore(database) as store:

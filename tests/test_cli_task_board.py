@@ -1205,7 +1205,7 @@ def test_retry_batch_rejects_target_deleted_after_frozen_snapshot(
 def test_retry_local_task_result_requires_matching_frozen_contract_id(
     tmp_path, monkeypatch
 ):
-    from aigineering.app.task_ops import (
+    from aigineering.app.operations import (
         run_retry_task_operation as _retry_local_task_operation,
     )
 
