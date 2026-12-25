@@ -13,8 +13,8 @@ from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_domain
 from aigineering.protocol.identity import contract_from_fields
-from aigineering.runtime_services import RedisSyncPending
-from aigineering.task_publication import publish_task_contract
+from aigineering.app.runtime_env import RedisSyncPending
+from aigineering.local_signing import publish_task_contract
 
 
 class _Projection:
@@ -31,11 +31,11 @@ class _Collaboration:
 
 
 def _workspace(tmp_path: Path, monkeypatch):
-    import aigineering.application as application
+    import aigineering.app.runtime_env as application
     import aigineering.cli.infrastructure as infrastructure
     import aigineering.cli.retry as retry_cli
     import aigineering.cli.task_board as task_board
-    import aigineering.local_publication as local_publication
+    import aigineering.local_signing as local_publication
 
     monkeypatch.chdir(tmp_path)
     database = tmp_path / ".aig" / "store.db"
@@ -109,7 +109,7 @@ def _snapshot(database: Path):
 def test_root_retry_rejection_pending_replays_exact_audit(
     tmp_path, monkeypatch, spelling
 ):
-    import aigineering.local_publication as local_publication
+    import aigineering.local_signing as local_publication
 
     database, original = _workspace(tmp_path, monkeypatch)
     root_id = original.parent_id
@@ -256,7 +256,7 @@ def test_retry_preflight_redis_failure_has_no_operation_result(
     tmp_path, monkeypatch, spelling
 ):
     from aigineering.adapters.redis_query import QueryProjectionUnavailable
-    import aigineering.local_publication as local_publication
+    import aigineering.local_signing as local_publication
 
     database, original = _workspace(tmp_path, monkeypatch)
     marker = "retry-preflight-private-marker"
@@ -285,7 +285,7 @@ def test_retry_preflight_redis_failure_has_no_operation_result(
 def test_retry_postcommit_pending_exposes_exact_result_and_replays(
     tmp_path, monkeypatch, spelling
 ):
-    import aigineering.local_publication as local_publication
+    import aigineering.local_signing as local_publication
 
     database, original = _workspace(tmp_path, monkeypatch)
     state = {"pending": True}
@@ -349,7 +349,7 @@ def test_rejected_retry_reports_only_exact_rejection_ids(
 ):
     import aigineering.cli.retry as retry_cli
     import aigineering.cli.task_board as task_board
-    from aigineering.task_publication import RetryPublicationRejected, retry_contract
+    from aigineering.app.task_ops import RetryPublicationRejected, retry_contract
 
     _database, original = _workspace(tmp_path, monkeypatch)
     rejection_id = "record:retry-rejected"

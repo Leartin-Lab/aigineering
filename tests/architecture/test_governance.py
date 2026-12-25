@@ -236,7 +236,7 @@ def test_legacy_runtime_files_stay_out_of_release_artifacts():
 def test_contract_cli_uses_candidate_commitment_not_legacy_ingress():
     source = (ROOT / "src/aigineering/cli/contract.py").read_text(encoding="utf-8")
 
-    owner = (ROOT / "src/aigineering/task_publication.py").read_text(encoding="utf-8")
+    owner = (ROOT / "src/aigineering/local_signing.py").read_text(encoding="utf-8")
     assert "publish_task_contract" in source
     assert "commit_local_effect" in owner
     assert "contract_declaration_effect" in owner
@@ -308,15 +308,15 @@ def test_replacement_claim_cli_and_http_require_asset_relate_candidates():
     )[0]
     server = (ROOT / "src/aigineering/server/app.py").read_text(encoding="utf-8")
     endpoint = server.split("def create_replacement_claim", 1)[1].split(
-        '@app.get("/replacement-claims"', 1
+        '@app.post(\n    "/tasks/{contract_id}/cancel"', 1
     )[0]
+    app_ops = (ROOT / "src/aigineering/app/operations.py").read_text(encoding="utf-8")
 
     assert "replacement_claim_effect" in replace
     assert "commit_local_effect" in replace
     assert "RuntimeIngress" not in replace
-    assert "CandidateProposalRequest" in server
-    assert '_require_single_effect(body, "asset.relate")' in endpoint
-    assert "_commit_candidate_request" in endpoint
+    assert "publish_replacement_claim(" in endpoint
+    assert '_typed_effect_failure(candidate, ("asset.relate",))' in app_ops
     assert "RuntimeIngress" not in endpoint
 
 
@@ -324,7 +324,7 @@ def test_task_create_uses_candidate_commitment_not_legacy_ingress():
     source = (ROOT / "src/aigineering/cli/task.py").read_text(encoding="utf-8")
     create_body = source.split('@task_group.command("status")', 1)[0]
 
-    owner = (ROOT / "src/aigineering/task_publication.py").read_text(encoding="utf-8")
+    owner = (ROOT / "src/aigineering/local_signing.py").read_text(encoding="utf-8")
     assert "publish_task_contract" in create_body
     assert "commit_local_effect" in owner
     assert "contract_declaration_effect" in owner
@@ -334,31 +334,31 @@ def test_task_create_uses_candidate_commitment_not_legacy_ingress():
 
 def test_http_asset_and_contract_creation_require_signed_candidates():
     source = (ROOT / "src/aigineering/server/app.py").read_text(encoding="utf-8")
-    creation_surface = source.split('@app.get("/contracts"', 1)[0]
-
-    assert 'app.post("/candidates")' in creation_surface
-    assert "CandidateProposalRequest" in creation_surface
-    assert "CandidateCommitter" in creation_surface
+    assert '@app.post("/candidates")' in source
+    assert "parse_signed_candidate_body" in source
+    assert "publish_candidate(" in source
+    assert "publish_contract(" in source
+    assert "publish_asset(" in source
     assert "ContractCreateRequest" not in source
     assert "AssetCreateRequest" not in source
-    assert "inject_contract" not in creation_surface
-    assert "inject_asset" not in creation_surface
+    assert "inject_contract" not in source
+    assert "inject_asset" not in source
 
 
 def test_http_slice_validates_fresh_pair_in_candidate_commitment():
     source = (ROOT / "src/aigineering/server/app.py").read_text(encoding="utf-8")
     body = source.split("def slice_asset", 1)[1].split(
-        '@app.post(\n    "/replacement-claims"', 1
+        "def create_replacement_claim", 1
     )[0]
+    app_ops = (ROOT / "src/aigineering/app/operations.py").read_text(encoding="utf-8")
 
-    assert "AssetSliceCandidateRequest" in source
-    assert '("asset.propose", "asset.relate")' in body
-    assert "slice_publication_effects" in body
-    assert "validate_fresh=validate_fresh" in body
+    assert "publish_slice(" in body
+    assert '("asset.propose", "asset.relate")' in app_ops
+    assert "slice_publication_effects" in app_ops
+    assert "_validate_fresh=validate_fresh" in app_ops
     assert "RuntimeIngress" not in body
-    builder = (ROOT / "src/aigineering/asset_publication.py").read_text()
-    assert "asset_proposal_effect(sliced)" in builder
-    assert "replacement_claim_effect(claim, replacement_effect_index=0)" in builder
+    assert "asset_proposal_effect(sliced)" in app_ops
+    assert "replacement_claim_effect(claim, replacement_effect_index=0)" in app_ops
     committer = (ROOT / "src/aigineering/core/commitment.py").read_text()
     assert (
         committer.index(
@@ -404,10 +404,12 @@ def test_recovery_uses_signed_actions_and_combines_declaration_with_cancellation
 def test_retry_cli_publishes_an_ordinary_contract_candidate():
     source = (ROOT / "src/aigineering/cli/retry.py").read_text(encoding="utf-8")
 
-    owner = (ROOT / "src/aigineering/task_publication.py").read_text(encoding="utf-8")
+    owner = (ROOT / "src/aigineering/app/task_ops.py").read_text(encoding="utf-8")
+    signing = (ROOT / "src/aigineering/local_signing.py").read_text(encoding="utf-8")
     assert "retry_local_task" in source
     assert "contract_declaration_effect" in owner
-    assert "commit_local_effect" in owner
+    assert "commit_effect" in owner
+    assert "commit_local_effect" in signing
     assert "causal_parents=(original.id,)" in owner
     assert "MethodRuntime" not in source
     assert "RetryMethodHandler" not in source
@@ -597,11 +599,14 @@ def test_claim_bound_delegation_semantics_live_in_plugin_not_runtime_service():
 
 def test_server_delegates_worker_command_authentication_to_protocol_service():
     server = (ROOT / "src/aigineering/server/app.py").read_text(encoding="utf-8")
+    app_ops = (ROOT / "src/aigineering/app/operations.py").read_text(encoding="utf-8")
     coordination = (ROOT / "src/aigineering/core/worker_coordination.py").read_text(
         encoding="utf-8"
     )
 
-    assert "authenticate_worker_command" in server
+    assert "claim_package(" in server
+    assert "renew_claim(" in server
+    assert "authenticate_worker_command" in app_ops
     assert "candidate_received_record" not in server
     assert "load_effective_actor_keys" not in server
     assert "worker command actor lacks" in coordination

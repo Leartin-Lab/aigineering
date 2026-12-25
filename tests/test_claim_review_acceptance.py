@@ -144,11 +144,9 @@ def test_acceptance_targets_exact_compiled_example_root(tmp_path, monkeypatch):
         "aigineering.fleet_config.build_fleet_worker",
         lambda *_args, **_kwargs: object(),
     )
+    monkeypatch.setattr("aigineering.local_signing.require_collaboration", lambda: None)
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda: None
-    )
-    monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
+        "aigineering.local_signing.sync_runtime", lambda *_args, **_kwargs: None
     )
     preset = prepare_configured_run(repo / "examples/guarded-claim-review/run.toml")
     store = SQLiteStore(preset.db_path)

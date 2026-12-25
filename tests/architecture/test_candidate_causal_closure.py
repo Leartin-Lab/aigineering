@@ -63,7 +63,7 @@ def test_asset_completion_uses_actual_commit_witness_and_complete_head(tmp_path)
 
 
 def test_worker_output_claim_and_attempt_belong_to_the_same_head(monkeypatch, tmp_path):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     store = SQLiteStore(tmp_path / "worker-closure.sqlite")

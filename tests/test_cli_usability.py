@@ -120,7 +120,7 @@ def test_offline_acceptance_keeps_writes_protected(workspace, monkeypatch):
     def offline(*args, **kwargs):
         pytest.fail("offline acceptance must not access the relay")
 
-    monkeypatch.setattr("aigineering.application.require_redis", offline)
+    monkeypatch.setattr("aigineering.app.runtime_env.require_redis", offline)
     read = runner.invoke(cli, ["--offline", "task", "acceptance", task, "--json"])
     assert (
         read.exit_code == 0

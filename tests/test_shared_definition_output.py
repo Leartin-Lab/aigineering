@@ -256,7 +256,7 @@ def test_worker_host_exec_reuses_declared_definition_with_exact_claim_evidence(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime", lambda store, **kwargs: None
+        "aigineering.app.runtime_env.sync_runtime", lambda store, **kwargs: None
     )
     store, runtime, actors = _world(tmp_path)
     host = hosted_worker(

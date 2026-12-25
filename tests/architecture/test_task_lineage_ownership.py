@@ -10,7 +10,7 @@ ROOT = Path(__file__).parents[2]
 APP = ROOT / "src/aigineering/task_lineage.py"
 CLI = ROOT / "src/aigineering/cli/task_lineage.py"
 DIAGNOSTICS = ROOT / "src/aigineering/task_diagnostics.py"
-PUBLICATION = ROOT / "src/aigineering/task_publication.py"
+PUBLICATION = ROOT / "src/aigineering/app/task_ops.py"
 SUCCESSOR_PUBLICATIONS = ROOT / "src/aigineering/plugins/successor_publications.py"
 PUBLICATION_HISTORY = ROOT / "src/aigineering/core/publication_history.py"
 TASK_LINEAGE = ROOT / "src/aigineering/task_lineage.py"
@@ -27,7 +27,7 @@ def _imports(tree):
 def test_lineage_proof_is_shared_and_cli_only_renders_it():
     app_tree = ast.parse(APP.read_text(encoding="utf-8"))
     app_imports = tuple(_imports(app_tree))
-    assert "aigineering.task_view_query" in app_imports
+    assert "aigineering.app.view_query" in app_imports
     assert "aigineering.core.publication_history" in app_imports
     assert "aigineering.task_diagnostics" in app_imports
     assert "aigineering.plugins.successor_publications" in app_imports

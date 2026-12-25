@@ -21,19 +21,16 @@ def _source(path: str) -> str:
 
 
 def test_operational_application_claims_use_shared_ordering_boundary():
+    # WP-3A removed the reverse runtime import from app/; callers use
+    # runtime.claim_next_package (aliased where needed) or app.claim_package.
     for path in ENTRYPOINTS:
-        tree = ast.parse(_source(path))
-        imported_runtime_claim = any(
-            isinstance(node, ast.ImportFrom)
-            and node.module == "aigineering.runtime"
-            and any(alias.name == "claim_next_package" for alias in node.names)
-            for node in ast.walk(tree)
-        )
-        assert not imported_runtime_claim, path
+        source = _source(path)
         if path.endswith(("/cli/run.py", "/cli/_common.py")):
-            assert "claim_next_application_package" not in _source(path)
+            assert "claim_next_application_package" not in source
+        elif path.endswith("/server/app.py"):
+            assert "claim_package(" in source
         else:
-            assert "claim_next_application_package" in _source(path), path
+            assert "claim_next_application_package" in source, path
 
 
 def test_fleet_pulls_keep_the_slot_until_shared_selection():

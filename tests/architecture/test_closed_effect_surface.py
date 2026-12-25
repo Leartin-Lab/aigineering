@@ -14,7 +14,7 @@ from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.protocol.candidate import CandidateEffect, create_candidate_proposal
 from aigineering.protocol.types import Asset
 from aigineering.runtime import claim_next_package
-from aigineering.runtime_services import order_application_contract_ids
+from aigineering.app.runtime_env import order_application_contract_ids
 
 
 def test_kernel_has_no_injected_fact_producer_api():

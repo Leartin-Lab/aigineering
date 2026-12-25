@@ -29,7 +29,7 @@ def test_configured_run_service_does_not_depend_on_cli_or_write_store_directly()
     )
     assert "aigineering.core.sqlite_store" not in imports
     assert "sqlite3" not in imports
-    for owner in ("configured_run.py", "run_config.py", "local_publication.py"):
+    for owner in ("configured_run.py", "run_config.py", "local_signing.py"):
         body = (ROOT / "src/aigineering" / owner).read_text(encoding="utf-8")
         for forbidden in (
             ".add_asset(",

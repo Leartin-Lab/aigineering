@@ -352,7 +352,7 @@ def test_disclosure_blocker_prevents_capability_diagnostic(monkeypatch):
         worker.worker_id, capabilities=("text",)
     )
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime", lambda *_a, **_k: None
+        "aigineering.app.runtime_env.sync_runtime", lambda *_a, **_k: None
     )
     _host_for(setup, store, worker)
     blocked_ids = []
@@ -398,7 +398,7 @@ def test_unreadable_bound_input_precedes_capability_diagnostics(
             worker.worker_id, capabilities=(capability,)
         )
         monkeypatch.setattr(
-            "aigineering.runtime_services.sync_runtime", lambda *args, **kwargs: None
+            "aigineering.app.runtime_env.sync_runtime", lambda *args, **kwargs: None
         )
         host = _host_for(setup, store, worker)
         command = host.claim_candidate(request_id="read-bound", contract_id=contract.id)

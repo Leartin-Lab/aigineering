@@ -676,7 +676,7 @@ def test_post_snapshot_malformed_suffix_does_not_invalidate_frozen_events():
 
 
 def test_post_commit_pending_transports_conflict_reason(monkeypatch):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     class Service:
         def sync(self):
@@ -863,7 +863,7 @@ def test_unavailable_service_raises_stable_error_without_connection_details():
 def test_application_preflight_sanitizes_redis_connection_errors(monkeypatch):
     import redis as redis_module
 
-    from aigineering import application
+    from aigineering.app import runtime_env as application
 
     class BrokenClient:
         def ping(self):

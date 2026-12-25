@@ -29,7 +29,7 @@ from aigineering.task_views import project_task_status
 
 
 def test_published_fail_report_is_visible_without_closing_source(tmp_path, monkeypatch):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     store_path = tmp_path / "reported-failure.sqlite3"
@@ -128,7 +128,7 @@ def test_published_fail_report_is_visible_without_closing_source(tmp_path, monke
     assert projection["outputs_satisfied"] is False
     assert store.get_runtime_revision() == before
     from aigineering.cli.task_board import _cards
-    from aigineering.task_view_query import load_task_view_query_context
+    from aigineering.app.view_query import load_task_view_query_context
 
     query = load_task_view_query_context(store)
     card = next(

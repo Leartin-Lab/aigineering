@@ -104,10 +104,10 @@ def _compile_contract() -> Contract:
 
 
 def test_signed_compile_tool_observation_continuation_and_blueprint(monkeypatch):
-    import aigineering.runtime_services
+    import aigineering.app.runtime_env
 
     monkeypatch.setattr(
-        aigineering.runtime_services,
+        aigineering.app.runtime_env,
         "sync_runtime",
         lambda *_args, **_kwargs: None,
     )

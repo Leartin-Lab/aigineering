@@ -6,7 +6,7 @@ from unittest.mock import patch
 from aigineering.core.lifecycle_facts import create_terminal_record
 from aigineering.core.runtime_projection import RuntimeProjection
 from aigineering.protocol.types import Contract
-from aigineering.task_view_query import load_task_view_query_context
+from aigineering.app.view_query import load_task_view_query_context
 from aigineering.task_views import project_task_status
 from conftest import candidate_runtime
 

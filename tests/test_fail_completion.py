@@ -16,7 +16,7 @@ from aigineering.runtime import claim_next_package, execute_claimed_package
 
 
 def test_signed_fail_result_does_not_terminally_close_parent(tmp_path, monkeypatch):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     store = SQLiteStore(tmp_path / "failure-is-ordinary.sqlite3")

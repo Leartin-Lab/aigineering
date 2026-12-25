@@ -223,7 +223,7 @@ def test_committed_genesis_is_adopted_and_synced_after_relay_pending(
     tmp_path, monkeypatch
 ):
     import aigineering.local_boards as boards
-    from aigineering.runtime_services import RedisSyncPending
+    from aigineering.app.runtime_env import RedisSyncPending
 
     def pending(*_args, **_kwargs):
         raise RedisSyncPending(accepted=None)

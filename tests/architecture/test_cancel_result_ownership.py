@@ -31,7 +31,7 @@ def _called_names(node: ast.AST) -> set[str]:
 
 
 def test_application_owns_only_verified_durable_cancel_rejection_results():
-    tree = _tree("src/aigineering/task_publication.py")
+    tree = _tree("src/aigineering/app/task_ops.py")
     exception = next(
         node
         for node in tree.body
@@ -39,7 +39,7 @@ def test_application_owns_only_verified_durable_cancel_rejection_results():
     )
     bases = {base.id for base in exception.bases if isinstance(base, ast.Name)}
     assert "ValueError" in bases
-    publisher = _function(tree, "publish_task_cancel")
+    publisher = _function(tree, "run_task_cancel_operation")
     raises = [
         node
         for node in ast.walk(publisher)

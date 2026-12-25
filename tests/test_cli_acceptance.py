@@ -8,7 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.cli.main import cli
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_worker_host
@@ -106,7 +106,7 @@ def test_cli_independent_output_requires_separate_attestation(
                         )
 
                 relay.setattr(
-                    "aigineering.runtime_services.collaboration_service",
+                    "aigineering.app.runtime_env.collaboration_service",
                     lambda _store: InterruptedRelay(),
                 )
             attested = runner.invoke(cli, command)

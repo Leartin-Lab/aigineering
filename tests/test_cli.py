@@ -14,7 +14,7 @@ from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.protocol.identity import contract_from_fields
 from aigineering.protocol.types import Candidate, Session, TraceEntry
 from aigineering.protocol.wire import trace_entry_to_dict
-from aigineering.task_publication import publish_task_contract
+from aigineering.local_signing import publish_task_contract
 
 
 def _write_trace_entries(trace_file: Path, entries: list[TraceEntry]) -> None:

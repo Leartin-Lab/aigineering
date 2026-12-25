@@ -8,7 +8,7 @@ import pytest
 
 from aigineering.cli.main import cli
 from aigineering.cli.run import _quick_output_exportable
-from aigineering.application import build_worker
+from aigineering.cli._common import build_worker
 from aigineering.core.session import SessionStore
 from aigineering.protocol.types import Asset
 from aigineering.core.trace import JsonLTraceStore

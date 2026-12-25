@@ -9,7 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from aigineering.cli.main import cli
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.core.sqlite_store import SQLiteStore
 
 
@@ -324,7 +324,7 @@ def test_committed_decision_with_relay_failure_is_not_reported_as_rejection(
 
     with monkeypatch.context() as partial:
         partial.setattr(
-            "aigineering.runtime_services.collaboration_service",
+            "aigineering.app.runtime_env.collaboration_service",
             lambda _store: InterruptedRelay(),
         )
         result = runner.invoke(
@@ -383,7 +383,7 @@ def test_domain_init_pending_reports_exact_domain_without_key_path(
             raise QueryProjectionUnavailable("domain relay interrupted")
 
     monkeypatch.setattr(
-        "aigineering.runtime_services.collaboration_service",
+        "aigineering.app.runtime_env.collaboration_service",
         lambda _store: InterruptedRelay(),
     )
     result = runner.invoke(cli, ["domain", "init", "--json"])

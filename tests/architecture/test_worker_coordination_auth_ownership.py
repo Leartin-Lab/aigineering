@@ -69,6 +69,9 @@ def test_all_operational_claim_next_calls_supply_or_derive_a_candidate():
                 for node in ast.walk(owner)
             )
             assert all(call in set(ast.walk(owner)) for call in calls)
+        if path.endswith("/server/app.py"):
+            assert "claim_package(" in (ROOT / path).read_text(encoding="utf-8")
+            continue
         assert calls, f"expected shared application claim call in {path}"
         for call in calls:
             keywords = {item.arg: item.value for item in call.keywords}
@@ -125,4 +128,8 @@ def test_worker_submission_uses_transaction_outcome_and_claims_share_relay():
         ("server/app.py", "claim_worker_package"),
         ("server/app.py", "renew_worker_claim"),
     ):
-        assert "sync_worker_command" in calls(path, name)
+        found = calls(path, name)
+        if path == "server/app.py":
+            assert {"claim_package", "renew_claim"} & found
+        else:
+            assert "sync_worker_command" in found

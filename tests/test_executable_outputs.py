@@ -57,12 +57,13 @@ def test_invalid_signed_declaration_has_no_work_or_grant(temp_sqlite_store, outp
 @pytest.mark.parametrize("outputs", [[], None, "report", [" "], [" report "]])
 def test_invalid_signed_http_outputs(route, outputs, tmp_path, monkeypatch):
     pytest.importorskip("fastapi")
-    from test_server import _candidate_body, _signed_client
+    from test_server import OP_HEADERS, _candidate_body, _signed_client
+    from aigineering.core.sqlite_store import SQLiteStore
     from aigineering.protocol.candidate import CandidateEffect
     from aigineering.protocol.wire import contract_to_dict
 
     monkeypatch.chdir(tmp_path)
-    client, actor = _signed_client()
+    client, actor = _signed_client(monkeypatch)
     fields = contract_to_dict(
         build_control_plane_contract(name="publish", outputs=tuple(outputs or ()))
     )
@@ -71,19 +72,23 @@ def test_invalid_signed_http_outputs(route, outputs, tmp_path, monkeypatch):
         actor, CandidateEffect("contract.declare", {"contract": fields})
     )
     response = client.post(route, json=body)
-    if route == "/contracts":
-        assert response.status_code == 422
-        assert "output" in response.json()["detail"]
-    else:
-        assert response.status_code == 200
-        assert response.json()["accepted"] is False
-        assert "output" in response.json()["rejection_reason"]
-    assert client.get("/contracts").json() == []
+    assert response.status_code == 422
+    payload = response.json()
+    assert payload["outcome"] == "business_failure"
+    assert payload["code"] == "candidate_rejected"
+    rejection_id = payload["identifiers"]["rejection_id"]
+    with SQLiteStore(".aig/store.db", read_only=True) as store:
+        rejection = store.get_runtime_record(rejection_id)
+        assert rejection is not None
+        assert "output" in str(rejection.payload.get("reason", "")).lower()
+    contracts_res = client.get("/contracts", headers=OP_HEADERS)
+    assert contracts_res.status_code == 200
+    assert contracts_res.json()["data"]["entries"] == []
 
 
 @pytest.mark.parametrize("outputs", [None, "report", {"output": "name"}, [1]])
 def test_python_declaration_never_splits_scalar_outputs(outputs):
-    from aigineering.task_publication import prepare_task_contract
+    from aigineering.app.task_ops import prepare_task_contract
 
     with pytest.raises(ValueError, match="outputs"):
         prepare_task_contract({"name": "publish", "outputs": outputs})

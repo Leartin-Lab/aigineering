@@ -147,7 +147,7 @@ def test_open_signed_pull_filters_before_projection_but_preserves_hook_scope(
     tmp_path, monkeypatch
 ):
     from aigineering import runtime
-    from aigineering.runtime_services import claim_next_application_package
+    from aigineering.runtime import claim_next_package as claim_next_application_package
     from test_claim_scan_order import _environment
 
     store, _, host = _environment(tmp_path)
@@ -207,7 +207,7 @@ def test_custom_order_hook_keeps_blocked_contracts(tmp_path):
 
 def test_blocked_route_diagnostics_are_still_exact(tmp_path):
     from test_claim_scan_order import _environment
-    from aigineering.runtime_services import claim_next_application_package
+    from aigineering.runtime import claim_next_package as claim_next_application_package
 
     store, _, host = _environment(tmp_path)
     with store:
@@ -256,7 +256,7 @@ def test_open_pulls_racing_after_discovery_share_one_claim(tmp_path, monkeypatch
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    from aigineering.runtime_services import claim_next_application_package
+    from aigineering.runtime import claim_next_package as claim_next_application_package
     from test_claim_scan_order import _environment
 
     store, _, host = _environment(tmp_path)

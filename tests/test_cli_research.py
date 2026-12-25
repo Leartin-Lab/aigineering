@@ -19,8 +19,8 @@ from _dual_mode_golden import (
     sha256_file,
 )
 from aigineering.agent.worker import WorkerExecutionError
-from aigineering.application import collaboration_backend
-from aigineering.asset_provenance import asset_production
+from aigineering.app.runtime_env import collaboration_backend
+from aigineering.app.acceptance import asset_production
 from aigineering.cli.main import cli
 from aigineering.core.actor_facts import load_effective_actor_keys
 from aigineering.core.causal_allowance import (
@@ -35,7 +35,7 @@ from aigineering.core.output_satisfaction import selected_output_assets
 from aigineering.core.provenance import verify_asset_seal
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.diagnostics import verify_reconstruction
-from aigineering.local_publication import commit_local_effect, require_accepted
+from aigineering.local_signing import commit_local_effect, require_accepted
 from aigineering.protocol.effect_builders import asset_proposal_effect
 from aigineering.task_lineage import task_lineage
 from aigineering.task_views import project_task_status

@@ -21,16 +21,16 @@ from aigineering.core.commitment import CandidateCommitter
 from aigineering.local_identity import ensure_local_domain
 from aigineering.plugins.task_semantics import retry_contract
 from aigineering.protocol.identity import contract_from_fields
-from aigineering.task_publication import (
-    RetryPublicationRejected,
+from aigineering.app.task_ops import RetryPublicationRejected
+from aigineering.local_signing import (
     publish_task_contract,
     retry_local_task_result,
 )
 
 
 def _workspace(tmp_path: Path, monkeypatch) -> SQLiteStore:
-    import aigineering.local_publication as local_publication
-    import aigineering.task_publication as task_publication
+    import aigineering.local_signing as local_publication
+    import aigineering.app.task_ops as task_publication
 
     database = tmp_path / ".aig" / "store.db"
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -246,7 +246,7 @@ def test_rejected_retry_replays_original_rejection_after_other_writes(
 def test_exact_retry_replay_at_zero_balance_after_terminal_reopen_and_rebuild(
     tmp_path, monkeypatch
 ):
-    from aigineering.task_publication import publish_task_cancel
+    from aigineering.local_signing import publish_task_cancel
 
     store = _workspace(tmp_path, monkeypatch)
     parent, child = _publish_funded_pair(store, parent_budget=4, child_budget=2)

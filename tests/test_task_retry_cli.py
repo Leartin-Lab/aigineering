@@ -9,7 +9,7 @@ from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_domain
 from aigineering.protocol.identity import contract_from_fields
-from aigineering.task_publication import publish_task_contract
+from aigineering.local_signing import publish_task_contract
 
 
 class _Collaboration:
@@ -24,11 +24,9 @@ def test_task_retry_publishes_signed_successor_and_preserves_source(
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "identity/root.ed25519"))
     store = SQLiteStore(database)
     ensure_local_domain(store)
+    monkeypatch.setattr("aigineering.local_signing.require_collaboration", lambda: None)
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda: None
-    )
-    monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_a, **_kw: None
+        "aigineering.local_signing.sync_runtime", lambda *_a, **_kw: None
     )
     parent = build_control_plane_contract(
         name="retry allowance source",

@@ -184,7 +184,7 @@ def test_worker_submit_sync_pending_after_durable_rejection_is_not_reworded(
         reject_submission,
     )
     monkeypatch.setattr(
-        "aigineering.runtime_services.collaboration_service", unavailable_relay
+        "aigineering.app.runtime_env.collaboration_service", unavailable_relay
     )
 
     result = CliRunner().invoke(cli, ["worker", "submit", "--json", "{}"])

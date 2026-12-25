@@ -31,10 +31,10 @@ def _app() -> Group:
 
 
 def _setup(tmp_path: Path, monkeypatch):
-    import aigineering.application
+    import aigineering.app.runtime_env
     import aigineering.cli.task_policy_review as cli
     import aigineering.task_policy_review as service
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     database = tmp_path / "review.sqlite"
     store = SQLiteStore(database)
@@ -125,10 +125,10 @@ def _setup(tmp_path: Path, monkeypatch):
             return None
 
     monkeypatch.setattr(
-        aigineering.application, "require_redis", lambda *_args, **_kwargs: None
+        aigineering.app.runtime_env, "require_redis", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        aigineering.application, "collaboration_service", lambda _store: NoopSync()
+        aigineering.app.runtime_env, "collaboration_service", lambda _store: NoopSync()
     )
     monkeypatch.setattr(
         runtime_services, "collaboration_service", lambda _store: NoopSync()
@@ -145,7 +145,7 @@ def _setup(tmp_path: Path, monkeypatch):
     def publisher_for(actual_store, _plugin, _caps):
         return CandidatePublisher(actual_store, actual_store, genesis, operator, signer)
 
-    monkeypatch.setattr(service, "ensure_local_plugin_publisher", publisher_for)
+    monkeypatch.setattr(cli, "ensure_local_plugin_publisher", publisher_for)
     return store, database, genesis, signer, operator, report_actor, source, target
 
 

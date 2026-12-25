@@ -33,12 +33,12 @@ from aigineering.local_identity import ensure_local_domain
 from aigineering.plugins.task_semantics import retry_contract
 from aigineering.protocol.identity import contract_from_fields
 from aigineering.protocol.runtime_record import create_runtime_record
-from aigineering.task_publication import (
+from aigineering.local_signing import (
     publish_task_contract,
     retry_local_task_result,
 )
 from aigineering.task_views import project_task_status
-from aigineering.task_view_query import load_task_view_query_context
+from aigineering.app.view_query import load_task_view_query_context
 from aigineering.protocol.effect_builders import (
     asset_attestation_effect,
     asset_proposal_effect,
@@ -48,7 +48,7 @@ from aigineering.protocol.effect_builders import (
 from aigineering.protocol.types import Candidate
 from aigineering.runtime import claim_next_package, execute_claimed_package
 from aigineering.agent.worker import WorkerHost
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.app.runtime_env import RedisSyncPending
 from conftest import candidate_runtime
 
 
@@ -177,14 +177,12 @@ def _funded_retry_workspace(
     monkeypatch.setenv(
         "AIG_ACTOR_KEY_FILE", str(tmp_path / "identity" / "root.ed25519")
     )
+    monkeypatch.setattr("aigineering.local_signing.require_collaboration", lambda: None)
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda: None
+        "aigineering.local_signing.sync_runtime", lambda *_a, **_kw: None
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_a, **_kw: None
-    )
-    monkeypatch.setattr(
-        "aigineering.task_publication.sync_runtime", lambda *_a, **_kw: None
+        "aigineering.app.runtime_env.sync_runtime", lambda *_a, **_kw: None
     )
     store = SQLiteStore(database)
     ensure_local_domain(store)
@@ -418,7 +416,7 @@ def test_retry_and_cancel_delegate_signed_effect_publication(tmp_path, monkeypat
             10,
         )
 
-    monkeypatch.setattr("aigineering.task_publication.publish_task_cancel", cancel)
+    monkeypatch.setattr("aigineering.local_signing.publish_task_cancel", cancel)
     monkeypatch.setattr(board, "retry_local_task_result", retry)
 
     cancelled = _invoke(
@@ -472,7 +470,7 @@ def test_postcommit_redis_sync_pending_is_left_for_outer_cli_handler(
             accepted=True, data={"candidate_id": "candidate:x"}, revision=8
         )
 
-    monkeypatch.setattr("aigineering.task_publication.publish_task_cancel", pending)
+    monkeypatch.setattr("aigineering.local_signing.publish_task_cancel", pending)
     result = _invoke(["cancel", child.id, "--reason", "operator requested", "--json"])
     assert result.exit_code == 1
     assert json.loads(result.output)["error"]["code"] == "redis_sync_pending"
@@ -1207,7 +1205,9 @@ def test_retry_batch_rejects_target_deleted_after_frozen_snapshot(
 def test_retry_local_task_result_requires_matching_frozen_contract_id(
     tmp_path, monkeypatch
 ):
-    from aigineering.task_publication import _retry_local_task_operation
+    from aigineering.app.task_ops import (
+        run_retry_task_operation as _retry_local_task_operation,
+    )
 
     database, _parent, (first, second) = _funded_retry_workspace(
         tmp_path, monkeypatch, names=("first", "second")
@@ -1217,7 +1217,10 @@ def test_retry_local_task_result_requires_matching_frozen_contract_id(
         for call in (
             lambda: retry_local_task_result(store, second.id, frozen_contract=first),
             lambda: _retry_local_task_operation(
-                store, second.id, frozen_contract=first
+                store,
+                second.id,
+                frozen_contract=first,
+                commit_effect=lambda *_a, **_kw: None,
             ),
         ):
             with pytest.raises(ValueError) as excinfo:

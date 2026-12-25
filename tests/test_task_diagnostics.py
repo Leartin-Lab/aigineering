@@ -643,7 +643,7 @@ def test_invocation_failure_exports_only_allowlisted_usage_and_category(
             claim["epoch"],
         )
         import aigineering.task_diagnostics as diagnostics_module
-        from aigineering.task_view_query import load_task_view_query_context
+        from aigineering.app.view_query import load_task_view_query_context
 
         original_build_runs = diagnostics_module._build_runs
         build_calls = 0

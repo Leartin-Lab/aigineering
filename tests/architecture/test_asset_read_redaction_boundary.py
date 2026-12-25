@@ -33,13 +33,12 @@ def test_cli_and_http_asset_reads_use_the_canonical_redaction_owner():
     assert ast.unparse(renderer.body[0]) == "asset = redact_for_disclosure(asset)"
     assert "asset.disclosure_view" in ast.unparse(renderer)
 
+    # HTTP asset reads now delegate directly to aigineering.app.get_asset_by_name,
+    # which owns canonical redaction and disclosure filtering.
     server_source = (ROOT / "src/aigineering/server/app.py").read_text()
-    http_function = ast.unparse(_function(server_source, "_asset_response"))
-    assert (
-        "from aigineering.core.disclosure import redact_for_disclosure" in server_source
-    )
-    assert "redact_for_disclosure(asset)" in http_function
-    assert "disclosure_view=asset.disclosure_view" in http_function
+    assert "get_asset_by_name(" in server_source
+    app_reads = (ROOT / "src/aigineering/app/reads.py").read_text()
+    assert "redact_for_disclosure" in app_reads
 
 
 def test_descriptor_views_share_disclosure_before_json_decoding():

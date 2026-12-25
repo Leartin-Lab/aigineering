@@ -177,19 +177,22 @@ def test_layered_review_rejection_and_correction(local, monkeypatch):
     assert "total" not in text.stdout
 
 
-def test_same_read_only_acceptance_in_http_and_cli(local):
+def test_same_read_only_acceptance_in_http_and_cli(local, monkeypatch):
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
     from aigineering.server.app import app
     from pathlib import Path
 
+    monkeypatch.setenv("AIGINEERING_OPERATOR_TOKEN", "test-op-token")
+    op_headers = {"Authorization": "Bearer test-op-token"}
     with TestClient(app) as client:
         for missing in ("workspace_uninitialized", "contract_not_found"):
             result = local.invoke(cli, ["task", "acceptance", "unknown", "--json"])
             assert result.exit_code == 1 and missing in result.output
-            response = client.get("/contracts/unknown/acceptance")
-            assert response.status_code == 404 and response.json()["detail"] == missing
+            response = client.get("/contracts/unknown/acceptance", headers=op_headers)
+            assert response.status_code == 404
+            assert response.json()["code"] == missing
             if missing == "workspace_uninitialized":
                 assert not Path(".aig/store.db").exists()
                 invoke(local, "domain", "init")
@@ -204,5 +207,11 @@ def test_same_read_only_acceptance_in_http_and_cli(local):
         assert direct["source"] == "unclaimed"
         assert direct["cross_root"] is None
         assert direct["producer_domain_id"] == data["domain_id"]
-        assert client.get(f"/contracts/{task}/acceptance").json() == data
+        http_res = client.get(f"/contracts/{task}/acceptance", headers=op_headers)
+        assert http_res.status_code == 200
+        http_body = http_res.json()
+        assert {
+            **http_body["data"]["acceptance"],
+            "revision": http_body["revision"],
+        } == data
         assert before == revision()

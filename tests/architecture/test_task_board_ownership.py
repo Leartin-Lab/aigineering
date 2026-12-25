@@ -5,8 +5,9 @@ from pathlib import Path
 
 
 SOURCE = Path(__file__).parents[2] / "src/aigineering/cli/task_board.py"
-PUBLICATION = Path(__file__).parents[2] / "src/aigineering/task_publication.py"
-QUERY = Path(__file__).parents[2] / "src/aigineering/task_view_query.py"
+PUBLICATION = Path(__file__).parents[2] / "src/aigineering/app/task_ops.py"
+QUERY = Path(__file__).parents[2] / "src/aigineering/app/view_query.py"
+LOCAL_SIGNING = Path(__file__).parents[2] / "src/aigineering/local_signing.py"
 VIEWS = Path(__file__).parents[2] / "src/aigineering/task_views.py"
 
 
@@ -31,7 +32,7 @@ def test_task_board_reads_shared_views_without_owning_runtime_or_storage():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     imports = tuple(_imports(tree))
     assert "aigineering.task_views" in imports
-    assert "aigineering.application" in imports
+    assert "aigineering.app.runtime_env" in imports
     assert not any(
         token in module
         for module in imports
@@ -64,13 +65,13 @@ def test_mutating_commands_only_submit_canonical_candidate_effects():
     assert "reset" not in retry.lower()
 
     publication_tree = ast.parse(PUBLICATION.read_text(encoding="utf-8"))
-    shared_retry = ast.unparse(
-        _function(publication_tree, "_retry_local_task_operation")
-    )
-    assert "commit_local_effect" in shared_retry
+    shared_retry = ast.unparse(_function(publication_tree, "run_retry_task_operation"))
+    assert "commit_effect" in shared_retry
     assert "retry:{original.id}:{proposed.id}" in shared_retry
-    shared_cancel = ast.unparse(_function(publication_tree, "publish_task_cancel"))
-    assert "commit_local_effects" in shared_cancel
+    shared_cancel = ast.unparse(
+        _function(publication_tree, "run_task_cancel_operation")
+    )
+    assert "commit_effects" in shared_cancel
     assert "contract_cancellation_effect" in shared_cancel
 
 
@@ -213,8 +214,9 @@ def test_exact_task_reads_and_retry_share_one_frozen_sqlite_query_context():
 def test_retry_frozen_contract_arguments_are_keyword_only_and_service_owned():
     publication_text = PUBLICATION.read_text(encoding="utf-8")
     tree = ast.parse(publication_text)
-    result_fn = _function(tree, "retry_local_task_result")
-    operation_fn = _function(tree, "_retry_local_task_operation")
+    signing_tree = ast.parse(LOCAL_SIGNING.read_text(encoding="utf-8"))
+    result_fn = _function(signing_tree, "retry_local_task_result")
+    operation_fn = _function(tree, "run_retry_task_operation")
 
     for function in (result_fn, operation_fn):
         positional = [
@@ -222,16 +224,15 @@ def test_retry_frozen_contract_arguments_are_keyword_only_and_service_owned():
         ]
         assert "frozen_contract" not in positional
         keyword_names = [arg.arg for arg in function.args.kwonlyargs]
-        assert keyword_names == ["frozen_contract"]
-        frozen_arg = function.args.kwonlyargs[0]
+        assert "frozen_contract" in keyword_names
+        frozen_index = keyword_names.index("frozen_contract")
+        frozen_arg = function.args.kwonlyargs[frozen_index]
         assert ast.unparse(frozen_arg.annotation) == "Contract | None"
-        assert ast.unparse(function.args.kw_defaults[0]) == "None"
+        assert ast.unparse(function.args.kw_defaults[frozen_index]) == "None"
 
     result_source = ast.unparse(result_fn)
-    assert (
-        "_retry_local_task_operation(store, contract_id, "
-        "frozen_contract=frozen_contract)" in result_source
-    )
+    assert "run_retry_task_operation(" in result_source
+    assert "frozen_contract=frozen_contract" in result_source
 
     operation_source = ast.unparse(operation_fn)
     assert "if frozen_contract is None:" in operation_source
@@ -244,7 +245,7 @@ def test_retry_frozen_contract_arguments_are_keyword_only_and_service_owned():
     assert "effect = contract_declaration_effect(proposed)" in operation_source
     assert "causal_parents=(original.id,)" in operation_source
 
-    live_lookup_branch = operation_fn.body[0]
+    live_lookup_branch = operation_fn.body[1]
     assert isinstance(live_lookup_branch, ast.If)
     assert ast.unparse(live_lookup_branch.test) == "frozen_contract is None"
     assert "store.get_contract(contract_id)" in ast.unparse(live_lookup_branch.body)
@@ -257,10 +258,6 @@ def test_retry_frozen_contract_arguments_are_keyword_only_and_service_owned():
         and node.func.attr == "get_contract"
     ]
     assert len(get_contract_calls) == 1
-
-    compatibility = ast.unparse(_function(tree, "retry_local_task"))
-    assert "_retry_local_task_operation(store, contract_id)" in compatibility
-    assert "frozen_contract" not in compatibility
 
     collector_text = (
         Path(__file__).parents[2] / "src/aigineering/cli/_task_batch.py"

@@ -59,7 +59,7 @@ def _add_adversarial_traces(store, contract_id: str):
 def test_trace_cannot_change_readiness_terminal_budget_or_qualification(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     store = SQLiteStore(tmp_path / "trace-authority.sqlite3")

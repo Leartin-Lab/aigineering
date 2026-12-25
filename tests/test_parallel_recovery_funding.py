@@ -201,7 +201,7 @@ def _register_tools(env, names: tuple[str, ...], handlers: dict[str, object]):
 def test_signed_parallel_allowance_thresholds(
     monkeypatch, tmp_path, count, allowance, expected_reserve
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     database = tmp_path / f"signed-parallel-{count}-{allowance}.sqlite3"
@@ -233,7 +233,7 @@ def test_signed_parallel_allowance_thresholds(
 
 
 def test_signed_tool_control_keeps_parent_recovery_balance(monkeypatch, tmp_path):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env = _environment("single-tool-budget", store_path=tmp_path / "single.sqlite3")
@@ -269,7 +269,7 @@ def test_signed_tool_control_keeps_parent_recovery_balance(monkeypatch, tmp_path
 def test_signed_parallel_one_failure_recovery_healthy_sibling_and_join(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     database = tmp_path / "parallel-recovery-success.sqlite3"
@@ -375,7 +375,7 @@ def test_signed_parallel_one_failure_recovery_healthy_sibling_and_join(
 def test_signed_parallel_minimum_allowance_failure_is_unavailable(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env = _environment(
@@ -416,7 +416,7 @@ def test_signed_parallel_minimum_allowance_failure_is_unavailable(
 def test_signed_parallel_capacity_exhaustion_is_observable_and_recursive_is_bounded(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env = _environment(
@@ -466,7 +466,7 @@ def test_signed_parallel_capacity_exhaustion_is_observable_and_recursive_is_boun
 def test_old_full_effective_allowance_parallel_history_replays_without_identity_change(
     monkeypatch, tmp_path, parent_budget
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     database = tmp_path / "old-parallel-full-allowance.sqlite3"
@@ -553,7 +553,7 @@ def test_old_full_effective_allowance_parallel_history_replays_without_identity_
 def test_signed_parallel_review_funding_combines_review_and_recovery_demand(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env = _environment(
@@ -597,7 +597,7 @@ def test_signed_parallel_review_funding_combines_review_and_recovery_demand(
 def test_signed_parallel_review_minimum_shares_residual_with_recovery(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env = _environment(
@@ -635,7 +635,7 @@ def test_signed_parallel_review_minimum_shares_residual_with_recovery(
 def test_signed_parallel_tool_below_call_and_join_minimum_is_rejected_without_grants(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env = _environment(

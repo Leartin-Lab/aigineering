@@ -126,8 +126,8 @@ class TestCLIRetryBypass:
         from aigineering.plugins.task_semantics import retry_contract
         from aigineering.core.control_plane import build_control_plane_contract
         from aigineering.protocol.identity import contract_from_fields
-        from aigineering.task_publication import publish_task_contract
-        from aigineering import local_publication
+        from aigineering.local_signing import publish_task_contract
+        from aigineering import local_signing as local_publication
         from aigineering.cli import retry as retry_module
         from click.testing import CliRunner
         from unittest.mock import patch

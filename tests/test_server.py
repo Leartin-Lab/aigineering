@@ -1164,7 +1164,7 @@ def test_asset_slice_versions_and_replacement_claims(tmp_path, monkeypatch):
         pytest.fail("exact HTTP slice replay invoked the fresh slice maker")
 
     monkeypatch.setattr(
-        "aigineering.asset_publication.slice_publication_effects", unexpected_maker
+        "aigineering.app.operations.slice_publication_effects", unexpected_maker
     )
     with SQLiteStore(".aig/store.db") as store:
         history = store.read_candidate_publication(slice_candidate["id"])

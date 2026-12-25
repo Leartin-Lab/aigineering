@@ -198,7 +198,7 @@ def _fail_once(env, contract, request_id):
 def test_repeated_tool_recovery_spends_waiting_consumer_once_per_failure(
     tmp_path, monkeypatch
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env = _world(tmp_path)
@@ -215,7 +215,7 @@ def test_repeated_tool_recovery_spends_waiting_consumer_once_per_failure(
         TaskDiagnosticError,
         task_recovery_source_binding,
     )
-    from aigineering.task_view_query import load_task_view_query_context
+    from aigineering.app.view_query import load_task_view_query_context
 
     source_query = load_task_view_query_context(env.store)
     source_binding = task_recovery_source_binding(

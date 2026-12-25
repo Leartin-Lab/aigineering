@@ -45,7 +45,7 @@ def test_local_collaboration_is_read_only_and_backend_selection_is_central():
         dep.startswith("redis") for dep in project["optional-dependencies"]["redis"]
     )
     for path in package.rglob("*.py"):
-        if path != package / "application.py":
+        if path != package / "app" / "runtime_env.py":
             assert "AIGINEERING_COLLABORATION" not in path.read_text(
                 encoding="utf-8"
             ), path

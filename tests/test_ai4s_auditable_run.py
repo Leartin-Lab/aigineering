@@ -73,21 +73,23 @@ def test_report_verifier_rejects_fabricated_citation():
 
 def test_tool_execution_lane_does_not_claim_generic_task(monkeypatch):
     runner = CliRunner()
-    monkeypatch.setattr("aigineering.application.require_redis", lambda *_args: None)
+    monkeypatch.setattr(
+        "aigineering.app.runtime_env.require_redis", lambda *_args: None
+    )
     monkeypatch.setattr(
         "aigineering.cli.infrastructure.require_collaboration", lambda *_args: None
     )
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime", lambda *_args, **_kwargs: None
+        "aigineering.app.runtime_env.sync_runtime", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        "aigineering.task_publication.sync_runtime", lambda *_args, **_kwargs: None
+        "aigineering.app.runtime_env.sync_runtime", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda *_args: None
+        "aigineering.local_signing.require_collaboration", lambda *_args: None
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
+        "aigineering.local_signing.sync_runtime", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
         "aigineering.cli.domain.sync_runtime", lambda *args, **kwargs: None

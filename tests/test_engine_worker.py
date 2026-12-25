@@ -24,7 +24,7 @@ from aigineering.core.ids import compute_content_hash
 from aigineering.core.projection_context import load_effect_projection_context
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.local_publication import commit_local_effect
+from aigineering.local_signing import commit_local_effect
 from aigineering.protocol.asset_graph import (
     create_content_object,
     create_definition_content_assertion,
@@ -711,16 +711,14 @@ def test_existing_workspace_engine_worker_uses_pinned_receiver_fleet(
     receiver_workspace.mkdir(parents=True)
     config_dir.mkdir()
 
-    monkeypatch.setattr("aigineering.application.require_redis", lambda *_: None)
+    monkeypatch.setattr("aigineering.app.runtime_env.require_redis", lambda *_: None)
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime",
+        "aigineering.app.runtime_env.sync_runtime",
         lambda *_args, **_kwargs: None,
     )
+    monkeypatch.setattr("aigineering.local_signing.require_collaboration", lambda: None)
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda: None
-    )
-    monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
+        "aigineering.local_signing.sync_runtime", lambda *_args, **_kwargs: None
     )
 
     with SQLiteStore(str(source_db)) as source_store:

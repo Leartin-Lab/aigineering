@@ -17,8 +17,8 @@ from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_domain, load_actor_signer
 from aigineering.protocol.candidate import create_candidate_proposal
 from aigineering.protocol.effect_builders import contract_cancellation_effect
-from aigineering.runtime_services import RedisSyncPending
-from aigineering.task_publication import publish_task_contract
+from aigineering.app.runtime_env import RedisSyncPending
+from aigineering.local_signing import publish_task_contract
 
 
 class _Collaboration:
@@ -42,11 +42,10 @@ def _unwrapped(command):
 
 
 def _workspace(tmp_path, monkeypatch, names=("first", "second")):
-    import aigineering.application as application
+    import aigineering.app.runtime_env as application
     import aigineering.cli._task_batch as task_batch
-    import aigineering.local_publication as local_publication
-    import aigineering.runtime_services as runtime_services
-    import aigineering.task_publication as task_publication
+    import aigineering.local_signing as local_publication
+    import aigineering.app.runtime_env as runtime_services
 
     database = tmp_path / ".aig" / "store.db"
     key_path = tmp_path / ".aig" / "identity" / "root.ed25519"
@@ -61,7 +60,7 @@ def _workspace(tmp_path, monkeypatch, names=("first", "second")):
     monkeypatch.setattr(local_publication, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_publication, "sync_runtime", lambda *_a, **_k: None)
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *_a, **_k: None)
-    monkeypatch.setattr(task_publication, "sync_runtime", lambda *_a, **_k: None)
+    monkeypatch.setattr(runtime_services, "sync_runtime", lambda *_a, **_k: None)
     monkeypatch.setattr(task_board, "persistent_store", open_store)
     monkeypatch.setattr(
         task_board,
@@ -99,7 +98,7 @@ def _invoke(args):
 
 
 def _capture_commit_decisions(monkeypatch, keys):
-    import aigineering.task_publication as task_publication
+    import aigineering.local_signing as task_publication
 
     original = task_publication.commit_local_effects
     observed = {}
@@ -146,7 +145,7 @@ def _inject_one_writer_conflict(monkeypatch, contract_id):
 
 def _assert_exact_rejection(database, decision, revision, row_or_data, *, bulk=False):
     from aigineering.core.commitment import CommitmentDecision
-    from aigineering.local_publication import verify_durable_rejection_member
+    from aigineering.local_signing import verify_durable_rejection_member
 
     assert isinstance(decision, CommitmentDecision)
     assert decision.accepted is False
@@ -374,7 +373,7 @@ def test_writer_conflict_cancel_rejection_is_persisted_and_returned_exactly(
         assert rejected.payload.get("candidate_id") == candidate_id
         assert rejected.causal_parents == (receipts[0].id,)
         from aigineering.core.candidate_decision import CommitmentDecision
-        from aigineering.local_publication import verify_durable_rejection_member
+        from aigineering.local_signing import verify_durable_rejection_member
 
         verified = verify_durable_rejection_member(
             store,
@@ -401,7 +400,7 @@ def test_plain_value_error_is_internal_for_single_and_unknown_stop_for_bulk(
 ):
     _database, _key_path, (first, second) = _workspace(tmp_path, monkeypatch)
     marker = "private-cancel-programming-marker"
-    import aigineering.task_publication as task_publication
+    import aigineering.local_signing as task_publication
 
     def broken(*_args, **_kwargs):
         raise ValueError(marker)
@@ -461,7 +460,7 @@ def test_unavailable_rejection_proof_is_unknown_and_stops_bulk(tmp_path, monkeyp
         ]
     )
     assert seeded.exit_code == 0
-    import aigineering.task_publication as task_publication
+    import aigineering.app.task_ops as task_publication
 
     marker = "private-rejection-proof-marker"
 
@@ -526,7 +525,7 @@ def test_missing_cancel_target_remains_not_found(tmp_path, monkeypatch):
 def test_cancel_authentication_rejection_exposes_claimed_id_only(tmp_path, monkeypatch):
     database, key_path, (_other, contract) = _workspace(tmp_path, monkeypatch)
     from dataclasses import replace
-    from aigineering.task_publication import _cancel_rejection_result
+    from aigineering.app.task_ops import _cancel_rejection_result
 
     signer = load_actor_signer(key_path)
     with SQLiteStore(database) as store:
@@ -558,7 +557,7 @@ def test_cancel_authentication_rejection_exposes_claimed_id_only(tmp_path, monke
 def test_cancel_accepted_postcommit_pending_replays_original_fact(
     tmp_path, monkeypatch
 ):
-    import aigineering.local_publication as local_publication
+    import aigineering.local_signing as local_publication
 
     database, _key_path, (_other, contract) = _workspace(tmp_path, monkeypatch)
     state = {"pending": True}
@@ -635,8 +634,8 @@ def test_cancel_accepted_postcommit_pending_replays_original_fact(
 def test_single_cancel_pending_keeps_operation_revision_after_store_advances(
     tmp_path, monkeypatch
 ):
-    import aigineering.local_publication as local_publication
-    import aigineering.task_publication as task_publication
+    import aigineering.local_signing as local_publication
+    import aigineering.local_signing as task_publication
 
     database, _key_path, (first, second) = _workspace(tmp_path, monkeypatch)
     state = {"pending": True}
@@ -700,7 +699,7 @@ def test_single_cancel_prepublication_redis_failure_has_no_operation_result(
     tmp_path, monkeypatch
 ):
     database, _key_path, (_other, contract) = _workspace(tmp_path, monkeypatch)
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     def unavailable_before_publish(_store, *, accepted=None):
         assert accepted is None
@@ -739,7 +738,7 @@ def test_single_cancel_prepublication_redis_failure_has_no_operation_result(
 
 
 def test_cancel_rejected_postcommit_pending_keeps_rejection_data(tmp_path, monkeypatch):
-    import aigineering.local_publication as local_publication
+    import aigineering.local_signing as local_publication
 
     _database, _key_path, (_other, contract) = _workspace(tmp_path, monkeypatch)
     first = _invoke(

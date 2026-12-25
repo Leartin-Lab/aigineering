@@ -622,7 +622,7 @@ def _claim_signed_task(store, contract, *, worker_id, raw_output=None, lease=600
 
     from aigineering.agent.mock import MockWorker
     from aigineering.local_identity import ensure_local_runtime_publishers
-    from aigineering.runtime_services import claim_next_application_package
+    from aigineering.runtime import claim_next_package as claim_next_application_package
 
     genesis, key, signer = _local_authority(store)
     output = raw_output or f'/exec {{"outputs":{{"{contract.outputs[0]}":"done"}}}}'

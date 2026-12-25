@@ -19,7 +19,7 @@ from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.protocol.types import Candidate
 from aigineering.runtime import claim_next_package, execute_claimed_package
 from aigineering.task_views import project_task_status
-from aigineering.task_view_query import load_task_view_query_context
+from aigineering.app.view_query import load_task_view_query_context
 from conftest import candidate_runtime, hosted_worker
 
 
@@ -54,7 +54,7 @@ def _publish_task(
 
 def _run(store, publisher, worker, contract, monkeypatch):
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime", lambda *_a, **_k: None
+        "aigineering.app.runtime_env.sync_runtime", lambda *_a, **_k: None
     )
     host = hosted_worker(
         store,

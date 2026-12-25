@@ -9,7 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.cli._candidate import commit_local_effects, require_accepted
 from aigineering.cli.main import cli
 from aigineering.core.control_plane import build_control_plane_asset
@@ -178,7 +178,7 @@ def test_method_attest_cli_relays_durable_decision(
     command = ("method", "attest", evaluation.id, "--json")
     with monkeypatch.context() as patch:
         patch.setattr(
-            "aigineering.runtime_services.collaboration_service",
+            "aigineering.app.runtime_env.collaboration_service",
             lambda _store: InterruptedRelay(),
         )
         result = runner.invoke(cli, command)

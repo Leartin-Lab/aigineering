@@ -18,7 +18,7 @@ from aigineering.run_failure_diagnostics import (
 )
 from aigineering.cli._cycle_result import configured_cycle_payload
 from aigineering.task_diagnostics import task_runs
-from aigineering.task_publication import publish_task_contract
+from aigineering.local_signing import publish_task_contract
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def _offline_collaboration(monkeypatch):
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        "aigineering.application.require_redis", lambda *_args, **_kwargs: None
+        "aigineering.app.runtime_env.require_redis", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
         "aigineering.configured_run.require_collaboration",
@@ -63,13 +63,13 @@ def _offline_collaboration(monkeypatch):
         "aigineering.local_fleet.collaboration_service", offline_factory
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration",
+        "aigineering.local_signing.require_collaboration",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr("aigineering.cli.run.collaboration_service", offline_factory)
     monkeypatch.setattr("aigineering.cli.task.collaboration_service", offline_factory)
     monkeypatch.setattr(
-        "aigineering.runtime_services.collaboration_service", offline_factory
+        "aigineering.app.runtime_env.collaboration_service", offline_factory
     )
 
 

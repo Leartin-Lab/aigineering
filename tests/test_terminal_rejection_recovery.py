@@ -22,7 +22,7 @@ from aigineering.runtime import (
 def test_late_signed_submit_is_audited_without_recovery_or_terminal_rewrite(
     tmp_path, monkeypatch
 ):
-    import aigineering.runtime_services as services
+    import aigineering.app.runtime_env as services
 
     monkeypatch.setattr(services, "sync_runtime", lambda *args, **kwargs: None)
     path = tmp_path / "late.sqlite"

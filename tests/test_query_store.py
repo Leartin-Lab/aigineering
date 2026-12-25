@@ -92,6 +92,16 @@ def test_artifact_inspection_does_not_upgrade_store(workspace, args):
         "/graph/contents",
         "/graph/definitions",
         "/graph/assertions",
+    ],
+)
+def test_deleted_graph_routes_return_404(workspace, path, client):
+    response = client.get(path, headers={"Authorization": "Bearer test-op-token"})
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "/assets",
         "/assets/name",
         "/assets/name/versions",
@@ -102,18 +112,20 @@ def test_artifact_inspection_does_not_upgrade_store(workspace, args):
     ],
 )
 def test_http_read_errors_preserve_workspace(workspace, path, client):
-    response = client.get(path)
+    response = client.get(path, headers={"Authorization": "Bearer test-op-token"})
     assert response.status_code == (
         404 if workspace == "workspace_uninitialized" else 409
     )
-    assert response.json()["detail"] == workspace
+    body = response.json()
+    assert body["outcome"] == "business_failure"
+    assert body["code"] == workspace
 
 
 def test_query_store_pins_read_only_revision_during_another_commit(
     tmp_path, monkeypatch
 ):
     from conftest import candidate_runtime
-    from aigineering.application import query_store
+    from aigineering.app.runtime_env import query_store
     from aigineering.core.control_plane import build_control_plane_asset
 
     monkeypatch.chdir(tmp_path)
@@ -134,25 +146,27 @@ def test_query_store_pins_read_only_revision_during_another_commit(
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
     from aigineering.server.app import app
 
+    monkeypatch.setenv("AIGINEERING_OPERATOR_TOKEN", "test-op-token")
     return TestClient(app)
 
 
 def test_trace_retains_session_only_fallback_but_rejects_incompatible_store(
     workspace, client
 ):
-    response = client.get("/trace")
+    response = client.get("/trace", headers={"Authorization": "Bearer test-op-token"})
     if workspace == "workspace_uninitialized":
         assert response.status_code == 200
-        assert response.json() == []
+        assert response.json()["ok"] is True
+        assert response.json()["data"]["entries"] == []
     else:
         assert response.status_code == 409
-        assert response.json()["detail"] == workspace
+        assert response.json()["code"] == workspace
 
 
 def test_strict_graph_reads_still_require_relay(tmp_path, monkeypatch, client):
@@ -164,11 +178,13 @@ def test_strict_graph_reads_still_require_relay(tmp_path, monkeypatch, client):
     def unavailable():
         raise RedisCollaborationUnavailable("unavailable")
 
-    monkeypatch.setattr("aigineering.application.require_redis", unavailable)
+    monkeypatch.setattr("aigineering.app.runtime_env.require_redis", unavailable)
     result = CliRunner().invoke(cli, ["graph", "definitions", "--json"])
     assert result.exit_code == 1
     assert json.loads(result.stdout)["error"] == "redis_unavailable"
-    response = client.get("/graph/definitions")
+    response = client.get(
+        "/contracts", headers={"Authorization": "Bearer test-op-token"}
+    )
     assert response.status_code == 503
-    assert response.json()["error"] == "redis_unavailable"
+    assert response.json()["code"] == "redis_unavailable"
     assert not Path(".aig").exists()

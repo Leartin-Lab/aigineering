@@ -291,7 +291,7 @@ def _chain_summary(env):
 def test_multi_hop_tool_recovery_is_unchanged_without_ancestor_bindings(
     tmp_path, monkeypatch
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
     import aigineering.task_diagnostics as task_diagnostics
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)

@@ -362,7 +362,7 @@ def test_claim_bound_commit_and_generic_replay_keep_writer_claim_checks(
 ):
     from aigineering.core.worker_routing import WorkerRegistration
     from aigineering.runtime import claim_next_package
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(
         runtime_services, "sync_runtime", lambda *_args, **_kwargs: None

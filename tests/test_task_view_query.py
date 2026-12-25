@@ -12,7 +12,7 @@ from aigineering.core.projection_context import EffectProjectionContext
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.protocol.runtime_record import create_runtime_record
 from aigineering.protocol.types import Asset
-from aigineering.task_view_query import (
+from aigineering.app.view_query import (
     TaskViewQueryMismatch,
     load_task_view_query_context,
 )
@@ -298,7 +298,7 @@ def test_snapshot_skips_absent_history_and_keeps_indexed_asset_facts(
 
 def test_snapshot_and_projection_preserve_distinct_read_order_and_fact_edges():
     from aigineering.protocol.types import Asset, Contract
-    from aigineering.task_view_query import TaskViewQueryContext
+    from aigineering.app.view_query import TaskViewQueryContext
 
     assets = (
         Asset("a", "name", "first"),

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from aigineering.application import collaboration_service
+from aigineering.app.runtime_env import collaboration_service
 from aigineering.core.candidate_publisher import CandidatePublisher
 from aigineering.core.domain import initialize_genesis
 from aigineering.core.signing import Ed25519Signer

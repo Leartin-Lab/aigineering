@@ -33,7 +33,7 @@ from aigineering.redis_collaboration import (
     RedisCollaborationService,
     RedisCollaborationUnavailable,
 )
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.app.runtime_env import RedisSyncPending
 from aigineering.worker_hosting import authorize_worker_host
 from test_redis_collaboration import MemoryRedis
 
@@ -194,7 +194,7 @@ def test_worker_host_contention_preserves_pending_identifiers_and_redis_sync_cle
 
         with monkeypatch.context() as patch:
             patch.setattr(
-                "aigineering.runtime_services.collaboration_service",
+                "aigineering.app.runtime_env.collaboration_service",
                 lambda _store: ContendedRelay(),
             )
             with pytest.raises(RedisSyncPending) as raised:
@@ -270,7 +270,7 @@ def test_worker_host_auto_relay_defers_and_reports_pending_identifiers(
 
         with monkeypatch.context() as patch:
             patch.setattr(
-                "aigineering.runtime_services.collaboration_service",
+                "aigineering.app.runtime_env.collaboration_service",
                 lambda _store: DeferredRelay(),
             )
             with observe_relay() as notice:

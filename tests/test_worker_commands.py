@@ -1571,7 +1571,7 @@ def test_worker_next_pending_reports_exact_grant(
             raise QueryProjectionUnavailable("relay interrupted")
 
     monkeypatch.setattr(
-        "aigineering.runtime_services.collaboration_service", lambda _: Interrupted()
+        "aigineering.app.runtime_env.collaboration_service", lambda _: Interrupted()
     )
     result = runner.invoke(cli, args)
     assert result.exit_code == (0 if deferred else 1), result.output

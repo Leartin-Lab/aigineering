@@ -6,7 +6,7 @@ import os
 import pytest
 from click.testing import CliRunner
 
-from aigineering import application
+from aigineering.app import runtime_env as application
 from aigineering.cli.main import cli
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.redis_collaboration import RedisCollaborationUnavailable
@@ -92,7 +92,7 @@ def test_local_status_and_auto_http_failure_after_commit(automatic, monkeypatch)
         create_candidate_proposal,
     )
     from aigineering.protocol.effect_builders import contract_declaration_effect
-    from aigineering.task_publication import prepare_task_contract
+    from aigineering.app.task_ops import prepare_task_contract
 
     monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")
     command(automatic, "domain", "init")
@@ -123,16 +123,30 @@ def test_local_status_and_auto_http_failure_after_commit(automatic, monkeypatch)
     monkeypatch.setattr(
         application, "redis_collaboration_service", lambda *_a, **_k: Interrupted()
     )
+    monkeypatch.setenv("AIGINEERING_OPERATOR_TOKEN", "test-op-token")
+    op_headers = {"Authorization": "Bearer test-op-token"}
     with TestClient(app) as client:
         response = client.post("/contracts", json=candidate_proposal_to_dict(candidate))
-        assert response.status_code == 201, response.text
-        assert response.headers["X-Aig-Relay"] == "pending"
-        assert response.headers["X-Aig-Relay-Reason"] == "redis_unavailable"
-        assert response.headers["X-Aig-Candidate"] == candidate.id
+        assert response.status_code == 503, response.text
+        body = response.json()
+        assert body["outcome"] == "pending_relay"
+        assert body["code"] == "redis_sync_pending"
+        assert body["relay_pending"] is True
+        assert body["facts_retained"] is True
+        assert body["candidate_accepted"] is True
+        assert body["identifiers"]["candidate_id"] == candidate.id
+        assert "secret" not in response.text
         assert "secret" not in str(response.headers)
-        selected = response.json()["id"]
-        assert client.get("/contracts/" + selected).status_code == 200
-        assert client.get("/collaboration/status").json()["pending"]
+        selected = body["identifiers"]["contract_ids"][0]
+        assert (
+            client.get("/contracts/" + selected, headers=op_headers).status_code == 200
+        )
+        assert (
+            client.get("/collaboration/status", headers=op_headers).json()["data"][
+                "pending"
+            ]
+            is True
+        )
     with SQLiteStore(".aig/store.db", read_only=True) as store:
         assert store.get_contract(selected) is not None
 

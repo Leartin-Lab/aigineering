@@ -469,7 +469,7 @@ def _submit_claimed_graph(
     graph_name: str,
 ):
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime", lambda store, **kwargs: None
+        "aigineering.app.runtime_env.sync_runtime", lambda store, **kwargs: None
     )
     runtime_store = SQLiteStore(":memory:")
     ingress = candidate_runtime(runtime_store)

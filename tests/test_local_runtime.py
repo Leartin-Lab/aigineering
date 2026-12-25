@@ -16,7 +16,7 @@ from aigineering.protocol.candidate import (
     create_candidate_proposal,
 )
 from aigineering.protocol.effect_builders import contract_declaration_effect
-from aigineering.task_publication import prepare_task_contract
+from aigineering.app.task_ops import prepare_task_contract
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def invoke(runner, *args):
     return json.loads(result.output)
 
 
-def test_local_cli_to_http_and_back_after_reopen(local_workspace):
+def test_local_cli_to_http_and_back_after_reopen(local_workspace, monkeypatch):
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
@@ -76,14 +76,17 @@ def test_local_cli_to_http_and_back_after_reopen(local_workspace):
         signer=load_actor_signer(),
         idempotency_key="local-api-task",
     )
+    monkeypatch.setenv("AIGINEERING_OPERATOR_TOKEN", "test-op-token")
+    op_headers = {"Authorization": "Bearer test-op-token"}
     with TestClient(app) as api:
-        assert (
-            api.get("/contracts/" + task["contract_id"]).json()["id"]
-            == task["contract_id"]
-        )
+        get_res = api.get("/contracts/" + task["contract_id"], headers=op_headers)
+        assert get_res.status_code == 200, get_res.text
+        assert get_res.json()["data"]["contract"]["id"] == task["contract_id"]
         response = api.post("/contracts", json=candidate_proposal_to_dict(candidate))
-        assert response.status_code == 201, response.text
-        new_id = response.json()["id"]
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["outcome"] == "committed"
+        new_id = body["identifiers"]["contract_ids"][0]
     assert new_id in json.dumps(invoke(runner, "task", "status", new_id))
     events = invoke(runner, "task", "events", new_id, "--after", str(before))
     assert any(event["record_type"] == "contract.declared" for event in events["data"])
@@ -120,7 +123,7 @@ def test_explicit_backend_failure_precedes_workspace_creation(
 def test_explicit_local_overrides_an_inherited_url_but_not_redis_admin(
     local_workspace, monkeypatch
 ):
-    from aigineering.application import collaboration_backend
+    from aigineering.app.runtime_env import collaboration_backend
 
     monkeypatch.setenv("AIGINEERING_REDIS_URL", "redis://127.0.0.1:1/0")
     monkeypatch.setenv("AIGINEERING_COLLABORATION", "local")

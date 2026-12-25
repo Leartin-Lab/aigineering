@@ -10,7 +10,7 @@ from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_collaboration import LocalCollaborationService
 from aigineering.protocol.runtime_record import create_runtime_record
 from aigineering.redis_collaboration import RedisCollaborationService
-from aigineering.task_publication import prepare_task_contract
+from aigineering.app.task_ops import prepare_task_contract
 from tests.conftest import candidate_runtime
 
 

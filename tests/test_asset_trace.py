@@ -235,7 +235,7 @@ def test_audit_requires_unambiguous_typed_observation(original):
 def test_acceptance_distinguishes_source_from_target_and_missing_proofs(
     run, monkeypatch
 ):
-    from aigineering.task_acceptance import read_task_acceptance
+    from aigineering.app.acceptance import read_task_acceptance
 
     def create(name, *extra):
         return run("task", "create", "--name", name, "--output", "report", *extra)[

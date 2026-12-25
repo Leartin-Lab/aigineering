@@ -647,7 +647,7 @@ def test_persistent_service_claims_domain_tasks_and_drains_without_reset(
     from aigineering.core.runtime_projection import RuntimeProjection
     from aigineering.core.sqlite_store import SQLiteStore
     from aigineering.local_identity import ensure_local_domain
-    from aigineering.local_publication import commit_local_effects, require_accepted
+    from aigineering.local_signing import commit_local_effects, require_accepted
     from aigineering.protocol.effect_builders import contract_declaration_effect
 
     monkeypatch.chdir(tmp_path)
@@ -821,7 +821,7 @@ def test_stop_gate_drains_admitted_invocation_and_blocks_later_claims(
     from aigineering.core.control_plane import build_control_plane_contract
     from aigineering.core.sqlite_store import SQLiteStore
     from aigineering.local_identity import ensure_local_domain
-    from aigineering.local_publication import commit_local_effects, require_accepted
+    from aigineering.local_signing import commit_local_effects, require_accepted
     from aigineering.protocol.effect_builders import contract_declaration_effect
 
     monkeypatch.chdir(tmp_path)
@@ -915,7 +915,7 @@ def test_process_crash_preserves_active_claim_across_service_restart(
     from aigineering.core.runtime_projection import RuntimeProjection
     from aigineering.core.sqlite_store import SQLiteStore
     from aigineering.local_identity import ensure_local_domain
-    from aigineering.local_publication import commit_local_effects, require_accepted
+    from aigineering.local_signing import commit_local_effects, require_accepted
     from aigineering.protocol.effect_builders import contract_declaration_effect
 
     monkeypatch.chdir(tmp_path)

@@ -10,7 +10,7 @@ from aigineering.core.control_plane import build_control_plane_asset
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_runtime_publishers
 from aigineering.protocol.effect_builders import asset_proposal_effect
-from aigineering.local_publication import commit_local_effects, require_accepted
+from aigineering.local_signing import commit_local_effects, require_accepted
 from aigineering.run_config import prepare_configured_run
 
 

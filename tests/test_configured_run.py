@@ -186,18 +186,18 @@ def test_configured_run_publishes_relative_file_registry_outside_workspace(
     monkeypatch.setattr(
         "aigineering.configured_run.require_collaboration", lambda: None
     )
-    monkeypatch.setattr("aigineering.application.require_redis", lambda *_a, **_k: None)
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda: None
+        "aigineering.app.runtime_env.require_redis", lambda *_a, **_k: None
     )
+    monkeypatch.setattr("aigineering.local_signing.require_collaboration", lambda: None)
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime", lambda *_a, **_k: None
+        "aigineering.app.runtime_env.sync_runtime", lambda *_a, **_k: None
     )
     monkeypatch.setattr(
         "aigineering.configured_run.sync_runtime", lambda *_a, **_k: None
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_a, **_k: None
+        "aigineering.local_signing.sync_runtime", lambda *_a, **_k: None
     )
 
     module = ModuleType("configured_run_test_worker")
@@ -322,7 +322,7 @@ def test_historical_matching_output_satisfies_new_configured_task_without_worker
 ):
     from aigineering.core.control_plane import build_control_plane_asset
     from aigineering.local_identity import ensure_local_runtime_publishers
-    from aigineering.local_publication import commit_local_effect, require_accepted
+    from aigineering.local_signing import commit_local_effect, require_accepted
     from aigineering.protocol.effect_builders import asset_proposal_effect
 
     monkeypatch.chdir(tmp_path)
@@ -372,7 +372,7 @@ def test_historical_same_name_output_that_fails_frozen_producer_selector_stays_o
     from aigineering.core.control_plane import build_control_plane_asset
     from aigineering.local_fleet import FleetRunResult
     from aigineering.local_identity import ensure_local_runtime_publishers
-    from aigineering.local_publication import commit_local_effect, require_accepted
+    from aigineering.local_signing import commit_local_effect, require_accepted
     from aigineering.protocol.effect_builders import asset_proposal_effect
     from aigineering.task_views import project_task_status
 

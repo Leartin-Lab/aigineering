@@ -84,7 +84,7 @@ def _claimed_tool_host(env, parent):
 def test_signed_tool_candidate_declares_method_and_continuation_together(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *args, **kwargs: None)
     env, parent = _tool_environment(tmp_path, "ordinary-tool-continuation")
@@ -151,7 +151,7 @@ def test_signed_tool_candidate_declares_method_and_continuation_together(
 def test_tool_pair_commit_rolls_back_both_declarations_on_second_write_failure(
     monkeypatch, tmp_path
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
     import aigineering.runtime as runtime
     from aigineering.plugins.recovery import RecoveryDisposition
 

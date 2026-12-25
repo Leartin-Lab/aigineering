@@ -8,7 +8,7 @@ import os
 from click.testing import CliRunner
 import pytest
 
-from aigineering import local_publication
+from aigineering import local_signing as local_publication
 from aigineering.cli.main import cli
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_worker_host
@@ -19,7 +19,7 @@ from aigineering.runtime import (
     claim_next_package,
     execute_claimed_package,
 )
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.app.runtime_env import RedisSyncPending
 
 
 def test_funding_cli_keeps_pending_ids_and_replays_after_reopen(tmp_path, monkeypatch):

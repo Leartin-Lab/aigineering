@@ -11,7 +11,7 @@ import pytest
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.core.control_plane import build_control_plane_contract
 from aigineering.core.causal_allowance import allowance_available
-from aigineering.local_publication import commit_local_effect
+from aigineering.local_signing import commit_local_effect
 from aigineering.local_identity import ensure_local_domain
 from aigineering.core.funded_recovery import PURPOSE, funded_recovery_contract
 from aigineering.protocol.effect_builders import contract_declaration_effect
@@ -19,8 +19,8 @@ from aigineering.protocol.effect_builders import asset_proposal_effect
 from aigineering.protocol.types import Asset, Contract
 from aigineering.protocol.identity import contract_from_fields
 from aigineering.protocol.runtime_record import create_runtime_record
-from aigineering.task_publication import (
-    FundedRecoveryPublicationRejected,
+from aigineering.app.task_ops import FundedRecoveryPublicationRejected
+from aigineering.local_signing import (
     funded_recovery_local_result,
     publish_task_contract,
 )
@@ -34,8 +34,8 @@ from conftest import candidate_runtime, hosted_worker
 
 
 def _workspace(tmp_path: Path, monkeypatch) -> SQLiteStore:
-    import aigineering.local_publication as local_publication
-    import aigineering.task_publication as task_publication
+    import aigineering.local_signing as local_publication
+    import aigineering.app.task_ops as task_publication
 
     database = tmp_path / ".aig" / "store.db"
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -256,7 +256,7 @@ def test_malformed_content_addressed_rejection_does_not_free_source():
 def test_real_failed_root_can_receive_fresh_signed_funding_and_exact_replay(
     monkeypatch,
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *_a, **_kw: None)
     store = SQLiteStore(":memory:")

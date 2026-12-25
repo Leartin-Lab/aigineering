@@ -53,4 +53,4 @@ def test_server_runtime_composition_does_not_import_cli_private_modules() -> Non
     source = Path("src/aigineering/server/app.py").read_text()
 
     assert "aigineering.cli" not in source
-    assert "aigineering.application" in source
+    assert "aigineering.app" in source

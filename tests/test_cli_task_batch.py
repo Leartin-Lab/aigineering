@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from aigineering.cli._task_batch import collect_task_batch, target_key
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.app.runtime_env import RedisSyncPending
 
 
 def test_batch_collector_retains_typed_results_and_operation_keys():

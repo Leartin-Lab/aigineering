@@ -42,7 +42,7 @@ def test_redis_collaboration_has_no_core_redis_dependency_or_write_authority():
 
 
 def test_redis_adapter_is_only_composed_at_application_boundary():
-    application = _imports(ROOT / "src/aigineering/application.py")
+    application = _imports(ROOT / "src/aigineering/app/runtime_env.py")
     assert "aigineering.redis_collaboration" in application
     core = ROOT / "src/aigineering/core"
     for path in core.rglob("*.py"):

@@ -33,16 +33,18 @@ def _imports(tree: ast.Module) -> set[str]:
 
 
 def test_task_publication_service_owns_contract_build_and_signed_effect_path():
-    service = _tree("src/aigineering/task_publication.py")
+    service = _tree("src/aigineering/app/task_ops.py")
+    signing = _tree("src/aigineering/local_signing.py")
     imports = _imports(service)
     assert not any(
         name == "aigineering.cli" or name.startswith("aigineering.cli.")
         for name in imports
     )
     assert "aigineering.core.sqlite_store" not in imports
-    assert "aigineering.local_publication" in imports
+    assert "aigineering.local_identity" not in imports
+    assert "aigineering.app.runtime_env" in imports
 
-    source = (ROOT / "src/aigineering/task_publication.py").read_text(encoding="utf-8")
+    source = (ROOT / "src/aigineering/app/task_ops.py").read_text(encoding="utf-8")
     for direct_write in (
         ".add_contract(",
         ".append_runtime_record(",
@@ -50,7 +52,10 @@ def test_task_publication_service_owns_contract_build_and_signed_effect_path():
     ):
         assert direct_write not in source
     assert "def prepare_task_contract(" in source
-    assert "def publish_task_contract(" in source
+    assert "def publish_task_contract(" in (
+        ROOT / "src/aigineering/local_signing.py"
+    ).read_text(encoding="utf-8")
+    assert "aigineering.app.task_ops" in _imports(signing)
 
 
 def test_task_contract_and_retry_commands_delegate_publication_to_service():
@@ -77,15 +82,9 @@ def test_task_contract_and_retry_commands_delegate_publication_to_service():
     }
     assert "retry_local_task_result" in called
 
-    publication = _tree("src/aigineering/task_publication.py")
-    retry = _function(publication, "retry_local_task")
-    assert "_retry_local_task_operation" in {
-        node.func.id
-        for node in ast.walk(retry)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-    result = _function(publication, "retry_local_task_result")
-    assert "_retry_local_task_operation" in {
+    signing = _tree("src/aigineering/local_signing.py")
+    result = _function(signing, "retry_local_task_result")
+    assert "run_retry_task_operation" in {
         node.func.id
         for node in ast.walk(result)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)

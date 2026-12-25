@@ -29,15 +29,15 @@ def _function(tree, name):
 
 def test_retry_command_and_service_delegate_to_the_core_publication_owner():
     board = _module("src/aigineering/cli/task_board.py")
-    publication = _module("src/aigineering/task_publication.py")
+    publication = _module("src/aigineering/app/task_ops.py")
     retry = ast.unparse(_function(board, "task_retry"))
     batch = ast.unparse(_function(board, "_task_retry_batch"))
     assert "retry_local_task_result" in retry or "_task_retry_batch" in retry
     assert "retry_local_task_result" in batch
     assert "publish_task_priority" not in retry + batch
     assert "publish_task_priority" not in "\n".join(_imports(board))
-    assert "commit_local_effect" in ast.unparse(
-        _function(publication, "_retry_local_task_operation")
+    assert "commit_effect" in ast.unparse(
+        _function(publication, "run_retry_task_operation")
     )
 
 

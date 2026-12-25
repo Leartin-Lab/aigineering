@@ -29,7 +29,7 @@ from aigineering.protocol.effect_builders import contract_declaration_effect
 from aigineering.protocol.runtime_record import create_runtime_record
 from aigineering.protocol.wire import contract_from_dict
 from aigineering.task_lineage import _cycle_members, task_lineage
-from aigineering.task_publication import publish_task_contract, retry_local_task_result
+from aigineering.local_signing import publish_task_contract, retry_local_task_result
 from test_redis_collaboration import MemoryRedis
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -95,11 +95,11 @@ def _historical_successor_fixture(tmp_path, kind):
 
 
 def _retry_world(tmp_path, monkeypatch):
-    import aigineering.application as application
+    import aigineering.app.runtime_env as application
     import aigineering.cli.infrastructure as infrastructure
     import aigineering.cli.retry as retry_cli
     import aigineering.cli.task_board as task_board
-    import aigineering.local_publication as local_publication
+    import aigineering.local_signing as local_publication
 
     db = tmp_path / ".aig" / "store.db"
     monkeypatch.chdir(tmp_path)
@@ -274,7 +274,7 @@ def test_lineage_requires_redis_and_does_not_fallback(monkeypatch):
 def test_real_tool_recovery_is_navigable_from_source_and_recovery(
     tmp_path, monkeypatch
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *_a, **_kw: None)
     env, failure, recovery = _recovery_world(tmp_path)
@@ -321,10 +321,10 @@ def test_unverified_recovery_declaration_does_not_expand_lineage(tmp_path, monke
     import aigineering.task_lineage as lineage_module
     from dataclasses import replace
 
-    import aigineering.task_view_query as query_module
+    import aigineering.app.view_query as query_module
 
     monkeypatch.setattr(
-        __import__("aigineering.runtime_services", fromlist=["sync_runtime"]),
+        __import__("aigineering.app.runtime_env", fromlist=["sync_runtime"]),
         "sync_runtime",
         lambda *_a, **_kw: None,
     )
@@ -546,7 +546,7 @@ def test_source_diagnostics_index_history_once_for_the_component():
 def test_recovery_observations_require_matching_source_and_never_add_edges(
     tmp_path, monkeypatch
 ):
-    import aigineering.runtime_services as runtime_services
+    import aigineering.app.runtime_env as runtime_services
 
     monkeypatch.setattr(runtime_services, "sync_runtime", lambda *_a, **_kw: None)
     env, failure, _ = _recovery_world(tmp_path)

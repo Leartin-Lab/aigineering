@@ -36,7 +36,7 @@ from aigineering.protocol.effect_builders import (
 from aigineering.protocol.types import Candidate, Contract, ToolSpec
 from aigineering.plugins.task_semantics import method_payload
 from aigineering.agent.tool_worker import ToolWorker
-from aigineering.runtime_services import RedisSyncPending
+from aigineering.app.runtime_env import RedisSyncPending
 
 
 def _delay_fleet_join(monkeypatch, terminal, *, early_failure=None):
@@ -439,15 +439,15 @@ def _prepare_local_cycle_case(tmp_path, monkeypatch, worker, contracts=()):
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "root.ed25519"))
     monkeypatch.setattr(local_fleet_module, "require_collaboration", lambda: None)
     monkeypatch.setattr(local_fleet_module, "sync_runtime", lambda _store: None)
+    monkeypatch.setattr("aigineering.local_signing.require_collaboration", lambda: None)
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda: None
+        "aigineering.local_signing.sync_runtime", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_args, **_kwargs: None
+        "aigineering.app.runtime_env.require_redis", lambda *_args: None
     )
-    monkeypatch.setattr("aigineering.application.require_redis", lambda *_args: None)
     monkeypatch.setattr(
-        "aigineering.runtime_services.sync_runtime", lambda *_args, **_kwargs: None
+        "aigineering.app.runtime_env.sync_runtime", lambda *_args, **_kwargs: None
     )
     db_path = str(tmp_path / "cycle.sqlite")
     store = SQLiteStore(db_path)

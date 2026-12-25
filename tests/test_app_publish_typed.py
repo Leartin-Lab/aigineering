@@ -11,7 +11,7 @@ from aigineering.app import (
     publish_replacement_claim,
     publish_slice,
 )
-from aigineering.asset_publication import slice_publication_effects
+from aigineering.app.operations import slice_publication_effects
 from aigineering.core.asset_versions import create_replacement_claim, create_slice_asset
 from aigineering.core.ids import contract_identity_v3
 from aigineering.protocol.candidate import create_candidate_proposal

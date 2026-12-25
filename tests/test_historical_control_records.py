@@ -17,7 +17,7 @@ from aigineering.cli.task_attachments import register_task_attachment_command
 from aigineering.core.publication_history import validate_published_member
 from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.local_identity import ensure_local_domain, load_actor_signer
-from aigineering.local_publication import commit_local_effects, require_accepted
+from aigineering.local_signing import commit_local_effects, require_accepted
 from aigineering.plugins.task_attachments import LINKED
 from aigineering.protocol.candidate import (
     CandidateEffect,
@@ -36,7 +36,7 @@ from aigineering.task_attachments import (
     open_task_attachment_store,
     task_attachment_list,
 )
-from aigineering.task_publication import prepare_task_contract
+from aigineering.app.task_ops import prepare_task_contract
 
 
 class _NoopSync:
@@ -49,11 +49,9 @@ def _historical_attachment(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AIG_ACTOR_KEY_FILE", str(tmp_path / "identity/root.ed25519"))
     store = SQLiteStore(db_path)
     genesis = ensure_local_domain(store)
+    monkeypatch.setattr("aigineering.local_signing.require_collaboration", lambda: None)
     monkeypatch.setattr(
-        "aigineering.local_publication.require_collaboration", lambda: None
-    )
-    monkeypatch.setattr(
-        "aigineering.local_publication.sync_runtime", lambda *_a, **_kw: None
+        "aigineering.local_signing.sync_runtime", lambda *_a, **_kw: None
     )
     monkeypatch.setattr(
         "aigineering.task_attachments.collaboration_service", lambda _store: _NoopSync()

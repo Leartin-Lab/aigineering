@@ -418,7 +418,7 @@ def test_combined_recovery_rejects_unfunded_replacement_without_cancel():
     from dataclasses import replace
 
     from aigineering.core.control_plane import build_control_plane_contract
-    from aigineering.local_publication import commit_local_effect
+    from aigineering.local_signing import commit_local_effect
     from aigineering.protocol.effect_builders import contract_declaration_effect
     from aigineering.protocol.identity import contract_identity_v3
 
@@ -454,7 +454,7 @@ def test_combined_recovery_rejects_unfunded_replacement_without_cancel():
 
 def test_combined_recovery_reports_existing_child_without_exact_publication():
     from aigineering.cli.recover import _replacement
-    from aigineering.local_publication import commit_local_effect
+    from aigineering.local_signing import commit_local_effect
     from aigineering.protocol.effect_builders import contract_declaration_effect
 
     runner = CliRunner()

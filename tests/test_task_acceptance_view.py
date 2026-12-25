@@ -1,6 +1,6 @@
 import pytest
 
-from aigineering.task_acceptance import read_task_acceptance
+from aigineering.app.acceptance import read_task_acceptance
 from aigineering.protocol.types import Contract
 
 

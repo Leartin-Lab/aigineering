@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from aigineering.application import build_worker
+from aigineering.cli._common import build_worker
 from aigineering.cli.main import cli
 from aigineering.core.sqlite_store import SQLiteStore
 

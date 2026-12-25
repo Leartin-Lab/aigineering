@@ -306,7 +306,7 @@ def test_managed_board_does_not_override_explicit_external_key_path(
 
 def test_board_create_json_reports_recoverable_sync_pending(monkeypatch):
     import aigineering.local_boards as boards
-    from aigineering.runtime_services import RedisSyncPending
+    from aigineering.app.runtime_env import RedisSyncPending
 
     def pending(*_args, **_kwargs):
         raise RedisSyncPending(accepted=None)

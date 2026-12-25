@@ -51,7 +51,7 @@ def _claimed(store):
 def test_failure_retains_proof_but_later_external_asset_satisfies(
     tmp_path, monkeypatch, kind
 ):
-    import aigineering.runtime_services as services
+    import aigineering.app.runtime_env as services
 
     monkeypatch.setattr(services, "sync_runtime", lambda *args, **kwargs: None)
     path = tmp_path / f"failure-{kind}.sqlite"
@@ -189,7 +189,7 @@ def test_legacy_failed_records_are_immutable_and_parent_fulfillment_cancels_desc
 
 
 def test_claim_and_failure_writer_do_not_scan_unrelated_history(tmp_path, monkeypatch):
-    import aigineering.runtime_services as services
+    import aigineering.app.runtime_env as services
 
     monkeypatch.setattr(services, "sync_runtime", lambda *args, **kwargs: None)
     with SQLiteStore(tmp_path / "local-failure.sqlite") as store:
@@ -252,7 +252,7 @@ def test_legacy_failed_audit_does_not_blacklist_real_remaining_funding(tmp_path)
 def test_external_parent_asset_closes_claims_and_diagnostics_prove_cancellation(
     tmp_path, monkeypatch
 ):
-    import aigineering.runtime_services as services
+    import aigineering.app.runtime_env as services
     from aigineering.task_diagnostics import task_runs, task_diagnostics
 
     monkeypatch.setattr(services, "sync_runtime", lambda *args, **kwargs: None)

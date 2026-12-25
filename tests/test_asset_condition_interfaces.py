@@ -10,7 +10,7 @@ from aigineering.protocol.effect_builders import (
 )
 from aigineering.protocol.identity import contract_from_fields
 from aigineering.protocol.types import Asset
-from aigineering.task_acceptance import read_task_acceptance
+from aigineering.app.acceptance import read_task_acceptance
 from aigineering.task_views import project_task_status
 
 from test_shared_definition_output import _graph_output_effects, _world

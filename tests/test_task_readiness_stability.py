@@ -7,7 +7,7 @@ import json
 from click.testing import CliRunner
 
 from aigineering.cli.verify import readiness
-from aigineering.asset_publication import slice_publication_effects
+from aigineering.app.operations import slice_publication_effects
 from aigineering.core.control_plane import (
     build_control_plane_asset,
     build_control_plane_contract,
@@ -16,7 +16,7 @@ from aigineering.core.disclosure import disclosure_blocker
 from aigineering.core.output_satisfaction import all_outputs_satisfied
 from aigineering.core.projection_store_view import ProjectionStoreView
 from aigineering.core.sqlite_store import SQLiteStore
-from aigineering.task_view_query import load_task_view_query_context
+from aigineering.app.view_query import load_task_view_query_context
 from aigineering.task_views import project_task_status
 from conftest import candidate_runtime
 

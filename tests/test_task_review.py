@@ -77,7 +77,7 @@ def _publish_claimed_output(
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    import aigineering.application
+    import aigineering.app.runtime_env
     import aigineering.task_policy_review as service
 
     store = SQLiteStore(tmp_path / "review.sqlite")
@@ -173,10 +173,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "require_collaboration", lambda: None)
     monkeypatch.setattr(service, "sync_runtime", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        service, "ensure_local_plugin_publisher", lambda *_args, **_kwargs: publisher
-    )
-    monkeypatch.setattr(
-        aigineering.application,
+        aigineering.app.runtime_env,
         "collaboration_service",
         lambda _store: type("Sync", (), {"sync": lambda self: None})(),
     )
@@ -186,6 +183,7 @@ def world(tmp_path, monkeypatch):
         "signer": signer,
         "genesis": genesis,
         "operator": operator,
+        "publisher": publisher,
         "target_actor": target_actor,
         "report_actor": report_actor,
         "source": source,
@@ -215,6 +213,7 @@ def test_request_and_decision_are_single_signed_ordinary_candidates(world):
         target.id,
         "Check evidence",
         idempotency_key="request-1",
+        publisher=world["publisher"],
     )
     request_relation = request["relation"]
     assert request_relation["relation"] == "task-review-request"
@@ -234,6 +233,7 @@ def test_request_and_decision_are_single_signed_ordinary_candidates(world):
         target.id,
         "Check evidence",
         idempotency_key="request-1",
+        publisher=world["publisher"],
     )
     assert replayed_request["asset_id"] == request["asset_id"]
     assert (
@@ -268,6 +268,7 @@ def test_request_and_decision_are_single_signed_ordinary_candidates(world):
         target.id,
         "Check evidence",
         idempotency_key="request-1",
+        publisher=world["publisher"],
     )
     assert replayed_after_exhaustion["asset_id"] == request["asset_id"]
     assert (
@@ -319,6 +320,7 @@ def test_request_and_decision_are_single_signed_ordinary_candidates(world):
         "accept",
         "Evidence supports result",
         idempotency_key="decision-1",
+        publisher=world["publisher"],
     )
     assert decision["relation"]["relation"] == "task-review-decision"
     assert decision["relation"]["request_asset_id"] == request["asset_id"]
@@ -359,6 +361,7 @@ def test_request_and_decision_are_single_signed_ordinary_candidates(world):
         "accept",
         "Evidence supports result",
         idempotency_key="decision-1",
+        publisher=world["publisher"],
     )
     assert replayed_decision["asset_id"] == decision["asset_id"]
     assert (
@@ -407,6 +410,7 @@ def test_request_rejects_wrong_output_or_exhausted_budget_before_publication(wor
             world["target"].id,
             "Review",
             idempotency_key="unfunded-review",
+            publisher=world["publisher"],
         )
     assert (
         len(world["store"].scan_runtime_records(record_type="candidate.received"))
@@ -481,6 +485,7 @@ def test_nonclaim_asset_source_and_report_are_eligible_by_conditions(world):
         nonclaim_target.id,
         "Review nonclaim output",
         idempotency_key="nonclaim-request",
+        publisher=world["publisher"],
     )
     relation_asset = world["store"].get_asset(request["asset_id"])
     assert relation_asset is not None
@@ -621,6 +626,7 @@ def test_relation_assets_are_descriptive_and_history_exposes_asset_ids(world):
         world["target"].id,
         "Check evidence",
         idempotency_key="request-history",
+        publisher=world["publisher"],
     )
     from aigineering.task_policy_review import task_review_records
 
@@ -653,6 +659,7 @@ def test_decision_history_preserves_ordinary_relations(world, verdict):
         world["target"].id,
         "Check frozen evidence",
         idempotency_key="history-request",
+        publisher=world["publisher"],
     )
     reviewer = store.get_contract(request["relation"]["reviewer_contract_id"])
     report = _publish_claimed_output(
@@ -671,6 +678,7 @@ def test_decision_history_preserves_ordinary_relations(world, verdict):
         verdict,
         "Check completed",
         idempotency_key="history-decision",
+        publisher=world["publisher"],
     )
     records = tuple(record for _revision, record in store.scan_runtime_records())
     before = tuple(
@@ -723,6 +731,7 @@ def test_decision_history_preserves_ordinary_relations(world, verdict):
         verdict,
         "Check completed",
         idempotency_key="history-decision",
+        publisher=world["publisher"],
     )
     assert replay == decision
     assert (
