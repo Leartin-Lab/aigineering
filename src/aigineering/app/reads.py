@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
 import time
 from collections.abc import Mapping
 from datetime import datetime
@@ -13,14 +17,19 @@ from aigineering.core.actor_facts import load_effective_actor_keys
 from aigineering.core.disclosure import (
     DisclosurePolicyError,
     compute_disclosure,
+    disclosed_asset_candidates,
     redact_for_disclosure,
+    validate_disclosure_policy_in_pages,
 )
 from aigineering.core.domain import load_genesis
 from aigineering.core.store_capabilities import AssetReader
 from aigineering.protocol.candidate import GenesisManifest
 from aigineering.protocol.runtime_record import RuntimeRecord
-from aigineering.protocol.types import Asset, Contract
+from aigineering.protocol.types import Asset, Contract, ReplacementClaim
 from aigineering.protocol.wire import asset_to_dict, contract_to_dict
+
+ASSET_VERSION_SCAN_PAGE_SIZE = 64
+MAX_ASSET_VERSION_PAGE_SIZE = 500
 
 
 class ContractReadStore(Protocol):
@@ -50,6 +59,31 @@ class AssetReadStore(ContractReadStore, AssetReader, Protocol):
     """App-owned exact Asset read surface."""
 
     def get_asset(self, asset_id: str) -> Asset | None: ...
+
+    def get_asset_versions_page(
+        self,
+        name: str,
+        *,
+        after: tuple[str, str] | None,
+        through_revision: int,
+        limit: int,
+    ) -> list[Asset]: ...
+
+    def get_asset_version_anchor(
+        self,
+        name: str,
+        anchor: tuple[str, str],
+        *,
+        through_revision: int,
+    ) -> Asset | None: ...
+
+    def get_claims_for_replacement_asset_page(
+        self,
+        asset_id: str,
+        *,
+        after_claim_id: str = "",
+        limit: int,
+    ) -> list[ReplacementClaim]: ...
 
 
 def get_contract(
@@ -207,6 +241,158 @@ def get_asset_by_name(
         )
 
 
+def get_asset_versions(
+    store: AssetReadStore,
+    name: str,
+    principal: OperatorPrincipal | WorkerPrincipal,
+    *,
+    limit: int,
+    cursor: str | None = None,
+) -> AppResult:
+    """Read a bounded exact-name version page from one fixed snapshot."""
+    with store.read_snapshot():
+        genesis = load_genesis(store)
+        if isinstance(principal, OperatorPrincipal):
+            if principal.domain_id != genesis.id:
+                return _forbidden()
+            scope = _asset_version_scope(principal)
+            contract = None
+        elif isinstance(principal, WorkerPrincipal):
+            if principal.domain_id != genesis.id or not _worker_claim_is_current(
+                store, principal, genesis
+            ):
+                return _forbidden()
+            contract = store.get_contract(principal.contract_id)
+            if contract is None:
+                return _forbidden()
+            scope = _asset_version_scope(principal)
+        else:
+            return _forbidden()
+
+        if not isinstance(name, str) or not name.strip():
+            return AppResult(
+                Outcome.BUSINESS_FAILURE,
+                error_code="invalid_argument",
+                reason="Asset name must not be empty",
+            )
+        if type(limit) is not int or not 1 <= limit <= MAX_ASSET_VERSION_PAGE_SIZE:
+            return AppResult(
+                Outcome.BUSINESS_FAILURE,
+                error_code="invalid_limit",
+                reason="Asset version page limit is invalid",
+            )
+
+        through_revision = store.get_runtime_revision()
+        after: tuple[str, str] | None = None
+        if cursor is not None:
+            decoded = _decode_asset_version_cursor(cursor)
+            if (
+                decoded is None
+                or decoded["name_hash"] != _cursor_digest(name)
+                or decoded["scope_hash"]
+                != _cursor_digest(
+                    json.dumps(scope, sort_keys=True, separators=(",", ":"))
+                )
+            ):
+                return _invalid_asset_version_cursor()
+            after = decoded["after"]
+
+        if contract is not None:
+            try:
+                validate_disclosure_policy_in_pages(
+                    contract,
+                    store,
+                    through_revision=through_revision,
+                    page_size=ASSET_VERSION_SCAN_PAGE_SIZE,
+                )
+            except (DisclosurePolicyError, LookupError, TypeError, ValueError):
+                return _forbidden()
+            if after is not None:
+                anchor = store.get_asset_version_anchor(
+                    name,
+                    after,
+                    through_revision=through_revision,
+                )
+                if anchor is None or not disclosed_asset_candidates(
+                    contract, (anchor,)
+                ):
+                    return _forbidden()
+
+        if contract is None:
+            try:
+                versions = store.get_asset_versions_page(
+                    name,
+                    after=after,
+                    through_revision=through_revision,
+                    limit=limit,
+                )
+            except ValueError:
+                return _invalid_asset_version_cursor()
+            next_cursor = (
+                _encode_asset_version_cursor(
+                    name,
+                    (versions[-1].content_hash, versions[-1].id),
+                    scope,
+                )
+                if versions
+                else cursor
+            )
+            return AppResult(
+                Outcome.COMMITTED,
+                data={
+                    "entries": [
+                        asset_to_dict(redact_for_disclosure(asset))
+                        for asset in versions
+                    ],
+                    "observed_revision": through_revision,
+                    "next_cursor": next_cursor,
+                },
+            )
+
+        visible: list[Asset] = []
+        raw_after = after
+        while len(visible) < limit:
+            try:
+                raw_page = store.get_asset_versions_page(
+                    name,
+                    after=raw_after,
+                    through_revision=through_revision,
+                    limit=ASSET_VERSION_SCAN_PAGE_SIZE,
+                )
+            except ValueError:
+                return _invalid_asset_version_cursor()
+            if not raw_page:
+                break
+            visible.extend(disclosed_asset_candidates(contract, raw_page))
+            raw_last = raw_page[-1]
+            raw_after = (raw_last.content_hash, raw_last.id)
+            if len(visible) >= limit:
+                del visible[limit:]
+                break
+            if len(raw_page) < ASSET_VERSION_SCAN_PAGE_SIZE:
+                break
+        next_cursor = (
+            _encode_asset_version_cursor(
+                name,
+                (visible[-1].content_hash, visible[-1].id),
+                scope,
+            )
+            if visible
+            else cursor
+        )
+        if not visible and cursor is None:
+            return _forbidden()
+        return AppResult(
+            Outcome.COMMITTED,
+            data={
+                "entries": [
+                    asset_to_dict(redact_for_disclosure(asset)) for asset in visible
+                ],
+                "next_cursor": next_cursor,
+            },
+        )
+
+
 def _worker_claim_is_current(
     store: ContractReadStore,
     principal: WorkerPrincipal,
@@ -250,6 +436,93 @@ def _worker_claim_is_current(
         return expires_at > time.time()
     except (TypeError, ValueError, OverflowError):
         return False
+
+
+def _asset_version_scope(principal: OperatorPrincipal | WorkerPrincipal) -> dict:
+    if isinstance(principal, OperatorPrincipal):
+        return {"kind": "operator", "domain_id": principal.domain_id}
+    return {
+        "kind": "worker",
+        "domain_id": principal.domain_id,
+        "worker_id": principal.worker_id,
+        "actor_id": principal.actor_id,
+        "key_id": principal.key_id,
+        "contract_id": principal.contract_id,
+        "claim_id": principal.claim_id,
+        "epoch": principal.epoch,
+    }
+
+
+def _encode_asset_version_cursor(
+    name: str,
+    after: tuple[str, str],
+    scope: dict,
+) -> str:
+    payload = json.dumps(
+        {
+            "version": 1,
+            "name_hash": _cursor_digest(name),
+            "after": list(after),
+            "scope_hash": _cursor_digest(
+                json.dumps(scope, sort_keys=True, separators=(",", ":"))
+            ),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_asset_version_cursor(cursor: str) -> dict | None:
+    if not isinstance(cursor, str) or not cursor or len(cursor) > 4096:
+        return None
+    try:
+        encoded = cursor.encode("ascii")
+        payload = base64.b64decode(
+            encoded + b"=" * (-len(encoded) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
+        value = json.loads(payload.decode("utf-8"))
+    except (
+        UnicodeEncodeError,
+        UnicodeDecodeError,
+        ValueError,
+        TypeError,
+        binascii.Error,
+    ):
+        return None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"version", "name_hash", "after", "scope_hash"}
+        or type(value.get("version")) is not int
+        or value["version"] != 1
+        or not isinstance(value.get("name_hash"), str)
+        or len(value["name_hash"]) != 64
+        or not isinstance(value.get("after"), list)
+        or len(value["after"]) != 2
+        or not all(isinstance(item, str) and item for item in value["after"])
+        or not isinstance(value.get("scope_hash"), str)
+        or len(value["scope_hash"]) != 64
+    ):
+        return None
+    return {
+        "name_hash": value["name_hash"],
+        "after": (value["after"][0], value["after"][1]),
+        "scope_hash": value["scope_hash"],
+    }
+
+
+def _cursor_digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _invalid_asset_version_cursor() -> AppResult:
+    return AppResult(
+        Outcome.BUSINESS_FAILURE,
+        error_code="invalid_cursor",
+        reason="Asset version cursor is invalid for this query",
+    )
 
 
 def _forbidden() -> AppResult:

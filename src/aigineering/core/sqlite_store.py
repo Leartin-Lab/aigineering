@@ -2004,6 +2004,97 @@ class SQLiteStore:
         return [self._row_to_asset(row) for row in cur.fetchall()]
 
     @_connection_scope
+    def get_asset_versions_page(
+        self,
+        name: str,
+        *,
+        after: tuple[str, str] | None,
+        through_revision: int,
+        limit: int,
+    ) -> list[Asset]:
+        """Read a bounded name/version page at a fixed runtime revision."""
+        if not isinstance(name, str) or not name:
+            raise ValueError("asset version name must be non-empty text")
+        if type(through_revision) is not int or through_revision < 0:
+            raise ValueError("through_revision must be a non-negative integer")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("asset version page limit must be between 1 and 500")
+        if after is not None and (
+            not isinstance(after, tuple)
+            or len(after) != 2
+            or not all(isinstance(value, str) and value for value in after)
+        ):
+            raise ValueError("asset version cursor anchor is invalid")
+        if through_revision > self.get_runtime_revision():
+            raise ValueError("asset version revision is ahead of the Store")
+
+        revision_predicate = (
+            "COALESCE((SELECT MIN(r.revision) FROM runtime_records AS r "
+            "WHERE r.record_type = 'asset.committed' "
+            "AND json_extract(r.payload_json, '$.asset.id') = +a.id), 0) <= ?"
+        )
+        if after is not None:
+            anchor = self._conn.execute(
+                "SELECT 1 FROM assets AS a "
+                f"WHERE a.name = ? AND a.content_hash = ? AND a.id = ? "
+                f"AND {revision_predicate}",
+                (name, after[0], after[1], through_revision),
+            ).fetchone()
+            if anchor is None:
+                raise ValueError("asset version cursor is outside this query")
+            cursor_predicate = (
+                "AND (a.content_hash > ? OR (a.content_hash = ? AND a.id > ?)) "
+            )
+            parameters = (
+                name,
+                through_revision,
+                after[0],
+                after[0],
+                after[1],
+                limit,
+            )
+        else:
+            cursor_predicate = ""
+            parameters = (name, through_revision, limit)
+        rows = self._conn.execute(
+            "SELECT a.* FROM assets AS a "
+            f"WHERE a.name = ? AND {revision_predicate} "
+            f"{cursor_predicate}"
+            "ORDER BY a.content_hash, a.id LIMIT ?",
+            parameters,
+        ).fetchall()
+        return [self._row_to_asset(row) for row in rows]
+
+    @_connection_scope
+    def get_asset_version_anchor(
+        self,
+        name: str,
+        anchor: tuple[str, str],
+        *,
+        through_revision: int,
+    ) -> Asset | None:
+        """Resolve one version cursor anchor within the current read snapshot."""
+        if (
+            not isinstance(name, str)
+            or not name
+            or not isinstance(anchor, tuple)
+            or len(anchor) != 2
+            or not all(isinstance(value, str) and value for value in anchor)
+            or type(through_revision) is not int
+            or through_revision < 0
+        ):
+            raise ValueError("asset version cursor anchor is invalid")
+        row = self._conn.execute(
+            "SELECT a.* FROM assets AS a WHERE a.name = ? "
+            "AND a.content_hash = ? AND a.id = ? "
+            "AND COALESCE((SELECT MIN(r.revision) FROM runtime_records AS r "
+            "WHERE r.record_type = 'asset.committed' "
+            "AND json_extract(r.payload_json, '$.asset.id') = +a.id), 0) <= ?",
+            (name, anchor[0], anchor[1], through_revision),
+        ).fetchone()
+        return self._row_to_asset(row) if row is not None else None
+
+    @_connection_scope
     def get_latest_asset_by_name(self, name: str) -> Asset | None:
         # Unary + removes column affinity without changing the ID. SQLite can
         # then use the existing JSON expression index for the correlated lookup.
@@ -4297,6 +4388,28 @@ class SQLiteStore:
             (asset_id,),
         ).fetchall()
         return [self._row_to_replacement_claim(r) for r in rows]
+
+    @_connection_scope
+    def get_claims_for_replacement_asset_page(
+        self,
+        asset_id: str,
+        *,
+        after_claim_id: str = "",
+        limit: int,
+    ) -> list:
+        """Read a bounded stable page of incoming replacement claims."""
+        if not isinstance(asset_id, str) or not asset_id:
+            raise ValueError("replacement Asset ID must be non-empty text")
+        if not isinstance(after_claim_id, str):
+            raise ValueError("incoming claim cursor must be text")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("incoming claim page limit must be between 1 and 500")
+        rows = self._conn.execute(
+            "SELECT * FROM claims WHERE replacement_asset_id = ? AND id > ? "
+            "ORDER BY id LIMIT ?",
+            (asset_id, after_claim_id, limit),
+        ).fetchall()
+        return [self._row_to_replacement_claim(row) for row in rows]
 
     _row_to_replacement_claim = staticmethod(replacement_claim_from_row)
 

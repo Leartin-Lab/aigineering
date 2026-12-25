@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from enum import Enum
 from typing import Any
 
@@ -96,10 +96,52 @@ def read_contract_input_assets(contract: Contract, store: Any) -> list[Asset]:
     return result
 
 
+def iter_contract_input_asset_pages(
+    contract: Contract,
+    store: Any,
+    *,
+    through_revision: int,
+    page_size: int,
+) -> Iterator[tuple[Asset, ...]]:
+    """Yield selected input Assets in bounded pages without name fallbacks."""
+    bindings = input_asset_bindings(contract.sensitive_input_policy)
+    seen_roles: set[str] = set()
+    for role in contract.inputs:
+        if role in seen_roles:
+            continue
+        seen_roles.add(role)
+        if role in bindings:
+            for asset_id in bindings[role]:
+                asset = store.get_asset(asset_id)
+                issue = input_asset_binding_issue(role, asset)
+                if issue is not None:
+                    raise ValueError(issue.value)
+                assert asset is not None
+                yield (asset,)
+            continue
+
+        after: tuple[str, str] | None = None
+        while True:
+            page = store.get_asset_versions_page(
+                role,
+                after=after,
+                through_revision=through_revision,
+                limit=page_size,
+            )
+            if not page:
+                break
+            yield tuple(page)
+            last = page[-1]
+            after = (last.content_hash, last.id)
+            if len(page) < page_size:
+                break
+
+
 __all__ = [
     "InputAssetBindingIssue",
     "input_asset_binding_issue",
     "input_asset_bindings",
+    "iter_contract_input_asset_pages",
     "read_contract_input_assets",
     "validate_input_asset_binding_targets",
 ]
