@@ -5,7 +5,11 @@ from aigineering.app.operations import (
     CancellationDecision,
     CancellationPublisher,
     cancel_task,
+    publish_asset,
     publish_candidate,
+    publish_contract,
+    publish_replacement_claim,
+    publish_slice,
 )
 from aigineering.app.principals import OperatorPrincipal, WorkerPrincipal
 from aigineering.app.reads import (
@@ -31,6 +35,7 @@ __all__ = [
     "Outcome",
     "WorkerPrincipal",
     "cancel_task",
+    "publish_asset",
     "get_contract",
     "get_asset",
     "get_asset_by_name",
@@ -39,5 +44,8 @@ __all__ = [
     "list_contracts",
     "list_replacement_claims",
     "read_acceptance",
+    "publish_contract",
+    "publish_replacement_claim",
+    "publish_slice",
     "publish_candidate",
 ]

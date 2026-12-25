@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from typing import Protocol as TypingProtocol
 
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.app.results import AppResult, Outcome
 from aigineering.core.commitment import CandidateCommitRejected, CandidateCommitter
+from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.candidate import (
     ActorKey,
     CandidateEffect,
@@ -48,12 +49,17 @@ class CancellationPublisher(TypingProtocol):
     ) -> CancellationDecision: ...
 
 
+class _FreshPublicationError(ValueError):
+    """A typed publication's fresh source-fact predicate failed."""
+
+
 def publish_candidate(
     store: Any,
     candidate: CandidateProposal,
     *,
     genesis: GenesisManifest | None = None,
     collaboration: Any = None,
+    _validate_fresh=None,
 ) -> AppResult:
     """Admit one signed Candidate and optionally relay its committed facts.
 
@@ -62,9 +68,17 @@ def publish_candidate(
     than inviting callers to sign and submit a replacement Candidate.
     """
     try:
-        decision = CandidateCommitter(store, store).commit(candidate, genesis)
+        decision = CandidateCommitter(store, store).commit(
+            candidate, genesis, validate_fresh=_validate_fresh
+        )
     except CandidateCommitRejected as exc:
         decision = exc.decision
+    except _FreshPublicationError:
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="publication_invalid",
+            reason="Candidate publication does not match current source facts",
+        )
     except Exception:
         return AppResult(
             Outcome.UNKNOWN_ERROR,
@@ -74,6 +88,204 @@ def publish_candidate(
         )
 
     return _decision_result(decision, collaboration=collaboration)
+
+
+def publish_contract(
+    store: Any,
+    candidate: CandidateProposal,
+    *,
+    genesis: GenesisManifest | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish exactly one signed Contract declaration."""
+    failure = _typed_effect_failure(candidate, ("contract.declare",))
+    if failure is not None:
+        return failure
+    return publish_candidate(
+        store, candidate, genesis=genesis, collaboration=collaboration
+    )
+
+
+def publish_asset(
+    store: Any,
+    candidate: CandidateProposal,
+    *,
+    genesis: GenesisManifest | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish exactly one signed Asset proposal."""
+    failure = _typed_effect_failure(candidate, ("asset.propose",))
+    if failure is not None:
+        return failure
+    return publish_candidate(
+        store, candidate, genesis=genesis, collaboration=collaboration
+    )
+
+
+def publish_slice(
+    store: Any,
+    candidate: CandidateProposal,
+    *,
+    genesis: GenesisManifest | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish a signed slice Asset and its exact signed source relation."""
+    failure = _typed_effect_failure(candidate, ("asset.propose", "asset.relate"))
+    if failure is not None:
+        return failure
+    fields = _slice_fields(candidate)
+    if fields is None:
+        return _typed_business_failure(
+            "Candidate does not contain a valid slice relation"
+        )
+    proposed, source_id, range_spec = fields
+
+    def validate_fresh():
+        try:
+            source = store.get_asset(source_id)
+            if source is None:
+                raise ValueError("slice source is unavailable")
+            expected_origin = (
+                f"slice_of:{source.name}:{range_spec}"
+                if range_spec
+                else f"slice_of:{source.name}"
+            )
+            if proposed["origin"] != expected_origin:
+                raise ValueError("slice origin does not match source and range")
+            from aigineering.asset_publication import slice_publication_effects
+
+            expected, _claim_id = slice_publication_effects(
+                store,
+                source,
+                slice_name=proposed["name"],
+                range_spec=range_spec,
+            )
+            supplied_effects = tuple(
+                (effect.effect_type, effect.atomic_group, deep_thaw(effect.payload))
+                for effect in candidate.effects
+            )
+            expected_effects = tuple(
+                (effect.effect_type, effect.atomic_group, deep_thaw(effect.payload))
+                for effect in expected
+            )
+            if supplied_effects != expected_effects:
+                raise ValueError("slice effects do not match source derivation")
+        except (LookupError, TypeError, ValueError) as exc:
+            raise _FreshPublicationError from exc
+
+    return publish_candidate(
+        store,
+        candidate,
+        genesis=genesis,
+        collaboration=collaboration,
+        _validate_fresh=validate_fresh,
+    )
+
+
+def publish_replacement_claim(
+    store: Any,
+    candidate: CandidateProposal,
+    *,
+    genesis: GenesisManifest | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish one signed replacement relation after fresh asset validation."""
+    failure = _typed_effect_failure(candidate, ("asset.relate",))
+    if failure is not None:
+        return failure
+
+    def validate_fresh():
+        try:
+            from aigineering.core.asset_versions import create_replacement_claim
+            from aigineering.core.verification import verify_replacement_claims
+            from aigineering.protocol.effect_builders import replacement_claim_effect
+
+            effect_payload = candidate.effects[0].payload
+            if "replacement_effect_index" in effect_payload:
+                raise ValueError("replacement claim cannot use a local Asset reference")
+            raw = effect_payload.get("claim")
+            if not isinstance(raw, Mapping):
+                raise ValueError("asset.relate requires a claim")
+            source_id = raw.get("source_asset_id")
+            replacement_id = raw.get("replacement_asset_id")
+            if not isinstance(source_id, str) or not source_id:
+                raise ValueError("replacement claim source is invalid")
+            if not isinstance(replacement_id, str) or not replacement_id:
+                raise ValueError("replacement claim target is invalid")
+            if (
+                store.get_asset(source_id) is None
+                or store.get_asset(replacement_id) is None
+            ):
+                raise ValueError("replacement claim assets are unavailable")
+            claim = create_replacement_claim(
+                source_asset_id=source_id,
+                replacement_asset_id=replacement_id,
+                definition_hash=raw.get("definition_hash", ""),
+                claim_type=raw.get("claim_type", "replacement"),
+                lineage_id=raw.get("lineage_id", ""),
+                derivation_version=raw.get("derivation_version", ""),
+                range_spec=raw.get("range_spec", ""),
+            )
+            if (
+                deep_thaw(effect_payload)
+                != deep_thaw(replacement_claim_effect(claim).payload)
+                or candidate.effects[0].atomic_group
+            ):
+                raise ValueError("replacement claim does not match stored assets")
+            if claim.claim_type == "slice":
+                verification = verify_replacement_claims(store, [claim])
+                if verification["fail_count"]:
+                    raise ValueError("slice relation is invalid")
+        except (LookupError, TypeError, ValueError) as exc:
+            raise _FreshPublicationError from exc
+
+    return publish_candidate(
+        store,
+        candidate,
+        genesis=genesis,
+        collaboration=collaboration,
+        _validate_fresh=validate_fresh,
+    )
+
+
+def _typed_effect_failure(
+    candidate: CandidateProposal, expected: tuple[str, ...]
+) -> AppResult | None:
+    if not isinstance(candidate, CandidateProposal):
+        return _typed_business_failure("a signed CandidateProposal is required")
+    if tuple(effect.effect_type for effect in candidate.effects) != expected:
+        return _typed_business_failure("Candidate effects do not match this operation")
+    return None
+
+
+def _typed_business_failure(reason: str) -> AppResult:
+    return AppResult(
+        Outcome.BUSINESS_FAILURE,
+        error_code="invalid_effects",
+        reason=reason,
+    )
+
+
+def _slice_fields(candidate: CandidateProposal):
+    proposed = candidate.effects[0].payload.get("asset")
+    relation_payload = candidate.effects[1].payload
+    relation = relation_payload.get("claim")
+    if (
+        not isinstance(proposed, Mapping)
+        or not isinstance(proposed.get("name"), str)
+        or not proposed["name"]
+        or not isinstance(proposed.get("origin"), str)
+        or not isinstance(relation, Mapping)
+        or relation.get("claim_type") != "slice"
+        or "replacement_asset_id" in relation
+        or type(relation_payload.get("replacement_effect_index")) is not int
+        or relation_payload["replacement_effect_index"] != 0
+        or not isinstance(relation.get("source_asset_id"), str)
+        or not relation["source_asset_id"]
+        or not isinstance(relation.get("range_spec"), str)
+    ):
+        return None
+    return proposed, relation["source_asset_id"], relation["range_spec"]
 
 
 def cancel_task(
@@ -227,6 +439,10 @@ def _decision_identifiers(decision) -> dict[str, Any]:
             identifiers["head_id"] = record.id
         elif record.record_type == "claim.submitted":
             identifiers["claim_id"] = record.payload["claim_id"]
+        elif record.record_type == "replacement.claimed":
+            claim = record.payload.get("claim")
+            if isinstance(claim, Mapping) and isinstance(claim.get("id"), str):
+                identifiers["claim_id"] = claim["id"]
         elif record.record_type == "lifecycle.terminal":
             identifiers.setdefault("contract_ids", []).append(
                 record.payload["contract_id"]
@@ -236,7 +452,7 @@ def _decision_identifiers(decision) -> dict[str, Any]:
     if decision.contracts:
         identifiers["contract_ids"] = list(
             dict.fromkeys(
-                identifiers.get("contract_ids", ())
+                list(identifiers.get("contract_ids", ()))
                 + [contract.id for contract in decision.contracts]
             )
         )
