@@ -10,9 +10,11 @@ from typing import Protocol as TypingProtocol
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.app.results import AppResult, Outcome
 from aigineering.core.commitment import CandidateCommitRejected, CandidateCommitter
+from aigineering.core.sqlite_store import WorkerBindingConflict
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.candidate import (
     ActorKey,
+    CandidateClaimBinding,
     CandidateEffect,
     CandidateProposal,
     GenesisManifest,
@@ -88,6 +90,157 @@ def publish_candidate(
         )
 
     return _decision_result(decision, collaboration=collaboration)
+
+
+def submit_candidate(
+    store: Any,
+    candidate: CandidateProposal,
+    *,
+    collaboration: Any = None,
+    genesis: GenesisManifest | None = None,
+) -> AppResult:
+    """Submit one signed, claim-bound Worker Candidate through core admission."""
+    candidate_id = getattr(candidate, "id", "")
+    if not isinstance(candidate, CandidateProposal):
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="candidate_malformed",
+            reason="Worker Candidate is malformed",
+        )
+    binding = candidate.claim_binding
+    if (
+        not isinstance(binding, CandidateClaimBinding)
+        or not all(
+            isinstance(getattr(binding, field, None), str)
+            and bool(getattr(binding, field, "").strip())
+            for field in ("contract_id", "claim_id", "package_id")
+        )
+        or type(getattr(binding, "claim_epoch", None)) is not int
+        or binding.claim_epoch < 1
+        or not binding.package_id.startswith("pkg:")
+    ):
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="claim_binding_required",
+            reason="Worker Candidate requires a valid claim binding",
+            identifiers={"candidate_id": candidate_id}
+            if isinstance(candidate_id, str) and candidate_id
+            else {},
+        )
+    try:
+        decision = CandidateCommitter(store, store).commit(candidate, genesis)
+    except CandidateCommitRejected as exc:
+        decision = exc.decision
+        if isinstance(exc.__cause__, WorkerBindingConflict):
+            return AppResult(
+                Outcome.AUTH_REJECTED,
+                error_code="worker_binding_rejected",
+                reason="Worker registration or claim binding was rejected",
+                identifiers=_decision_identifiers(decision),
+            )
+    except WorkerBindingConflict:
+        return AppResult(
+            Outcome.AUTH_REJECTED,
+            error_code="worker_binding_rejected",
+            reason="Worker registration or claim binding was rejected",
+            identifiers={"candidate_id": candidate.id},
+        )
+    except Exception:
+        return AppResult(
+            Outcome.UNKNOWN_ERROR,
+            error_code="result_unknown",
+            message="Worker submission result is unknown",
+            identifiers={"candidate_id": candidate.id},
+        )
+
+    return _submission_decision_result(decision, candidate, collaboration=collaboration)
+
+
+def _submission_decision_result(decision, candidate, *, collaboration=None):
+    identifiers = _decision_identifiers(decision)
+    if not decision.accepted:
+        rejection = next(
+            (
+                record
+                for record in decision.runtime_records
+                if record.record_type
+                in {"candidate.rejected", "candidate.authentication_rejected"}
+            ),
+            None,
+        )
+        if rejection is not None:
+            identifiers["rejection_id"] = rejection.id
+        authenticated_rejection = (
+            rejection is not None and rejection.record_type == "candidate.rejected"
+        )
+        return AppResult(
+            Outcome.BUSINESS_FAILURE
+            if authenticated_rejection
+            else Outcome.AUTH_REJECTED,
+            error_code=(
+                "candidate_rejected"
+                if authenticated_rejection
+                else "authentication_rejected"
+            ),
+            reason=(
+                "Worker Candidate was rejected"
+                if authenticated_rejection
+                else "Worker Candidate authentication was rejected"
+            ),
+            identifiers=identifiers,
+        )
+
+    is_fail = _accepted_failure_method(decision, candidate)
+    data = {
+        "replayed": bool(decision.replayed),
+        "duplicate": bool(decision.replayed),
+        "candidate_accepted": True,
+        "facts_retained": True,
+    }
+    if is_fail:
+        data["business_method"] = "fail"
+    if collaboration is not None:
+        try:
+            synchronized = collaboration.sync()
+        except Exception:
+            synchronized = False
+            reason = "relay_unavailable"
+        else:
+            reason = "relay_not_current"
+        if synchronized is False:
+            return AppResult(
+                Outcome.PENDING_RELAY,
+                data=data,
+                error_code="redis_sync_pending",
+                reason=reason,
+                identifiers=identifiers,
+                relay_pending=True,
+            )
+    if is_fail:
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            data=data,
+            error_code="business_fail",
+            reason="Worker reported a business failure",
+            identifiers=identifiers,
+        )
+    return AppResult(
+        Outcome.COMMITTED,
+        data=data,
+        identifiers=identifiers,
+    )
+
+
+def _accepted_failure_method(decision, candidate) -> bool:
+    from aigineering.plugins.task_semantics import method_payload
+
+    parent_id = candidate.claim_binding.contract_id
+    return any(
+        contract.origin == "system"
+        and contract.parent_id == parent_id
+        and method_payload(contract).get("method") == "fail"
+        for contract in decision.contracts
+    )
 
 
 def publish_contract(

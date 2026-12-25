@@ -12,6 +12,7 @@ from aigineering.app.operations import (
     publish_replacement_claim,
     publish_slice,
     renew_claim,
+    submit_candidate,
 )
 from aigineering.app.principals import OperatorPrincipal, WorkerPrincipal
 from aigineering.app.reads import (
@@ -51,5 +52,6 @@ __all__ = [
     "publish_replacement_claim",
     "publish_slice",
     "renew_claim",
+    "submit_candidate",
     "publish_candidate",
 ]
