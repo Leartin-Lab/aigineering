@@ -29,6 +29,11 @@ from aigineering.app.reads import (
     list_replacement_claims,
     read_acceptance,
 )
+from aigineering.app.status import (
+    collaboration_status,
+    get_domain_binding,
+    reconcile_candidate,
+)
 
 __all__ = [
     "AppResult",
@@ -41,7 +46,9 @@ __all__ = [
     "WorkerPrincipal",
     "cancel_task",
     "claim_package",
+    "collaboration_status",
     "fund_recovery",
+    "get_domain_binding",
     "publish_asset",
     "get_contract",
     "get_asset",
@@ -51,6 +58,7 @@ __all__ = [
     "list_contracts",
     "list_replacement_claims",
     "read_acceptance",
+    "reconcile_candidate",
     "publish_contract",
     "publish_replacement_claim",
     "publish_slice",
