@@ -6,6 +6,7 @@ from aigineering.client.transport import (
     HttpTransport,
     LocalAppTransport,
     WorkerTransport,
+    build_worker_auth_header,
     classify_http_response,
 )
 from aigineering.client.worker_client import (
@@ -24,5 +25,6 @@ __all__ = [
     "WorkerBusinessFailure",
     "WorkerClient",
     "WorkerTransport",
+    "build_worker_auth_header",
     "classify_http_response",
 ]

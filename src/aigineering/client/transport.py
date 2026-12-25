@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import time
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, runtime_checkable
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from aigineering.app import (
@@ -23,6 +25,7 @@ from aigineering.protocol.candidate import (
     GenesisManifest,
     candidate_proposal_to_dict,
 )
+from aigineering.protocol.signing import Signer
 
 _ID_KEYS = (
     "candidate_id",
@@ -48,8 +51,60 @@ class WorkerTransport(Protocol):
     def submit_candidate(self, candidate: CandidateProposal) -> AppResult: ...
 
     def reconcile_candidate(
-        self, candidate_id: str, *, principal: WorkerPrincipal | None = None
+        self,
+        candidate_id: str,
+        *,
+        principal: WorkerPrincipal | None = None,
+        signer: Signer | None = None,
     ) -> AppResult: ...
+
+
+def build_worker_auth_header(
+    principal: WorkerPrincipal,
+    signer: Signer,
+    *,
+    method: str,
+    path: str,
+    query: str = "",
+    timestamp: int | None = None,
+) -> str:
+    """Build WP-3B's signed ``Authorization: AigWorker ...`` header."""
+    if not isinstance(principal, WorkerPrincipal):
+        raise ValueError("principal must be a WorkerPrincipal")
+    if (
+        signer is None
+        or not isinstance(signer, Signer)
+        or signer.kind != "ed25519"
+        or not signer.signer_id
+    ):
+        raise ValueError("AigWorker authentication requires an Ed25519 Signer")
+    if not isinstance(method, str) or not method.strip():
+        raise ValueError("method must be a non-empty string")
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError("path must start with '/'")
+    if not isinstance(query, str):
+        raise ValueError("query must be a string")
+    claims = {
+        "domain_id": principal.domain_id,
+        "worker_id": principal.worker_id,
+        "actor_id": principal.actor_id,
+        "key_id": principal.key_id,
+        "contract_id": principal.contract_id,
+        "claim_id": principal.claim_id,
+        "epoch": principal.epoch,
+        "method": method.upper(),
+        "path": path,
+        "query": query,
+        "timestamp": int(time.time()) if timestamp is None else int(timestamp),
+    }
+    payload_bytes = json.dumps(
+        claims, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
+    signature = signer.sign(payload_bytes)
+    if not signature.startswith("ed25519:"):
+        raise ValueError("AigWorker authentication requires an Ed25519 signature")
+    return f"AigWorker {payload_b64}.{signature}"
 
 
 class LocalAppTransport:
@@ -113,8 +168,13 @@ class LocalAppTransport:
             return _unknown_result(candidate.id, "Submission result is unknown")
 
     def reconcile_candidate(
-        self, candidate_id: str, *, principal: WorkerPrincipal | None = None
+        self,
+        candidate_id: str,
+        *,
+        principal: WorkerPrincipal | None = None,
+        signer: Signer | None = None,
     ) -> AppResult:
+        del signer
         if principal is None:
             return AppResult(
                 Outcome.AUTH_REJECTED,
@@ -136,6 +196,7 @@ class HttpTransport:
         *,
         client: Any = None,
         headers: Mapping[str, str] | None = None,
+        signer: Signer | None = None,
         timeout: float = 30.0,
     ) -> None:
         if not isinstance(base_url, str) or not base_url.strip():
@@ -149,9 +210,16 @@ class HttpTransport:
             or timeout <= 0
         ):
             raise ValueError("timeout must be a positive number")
+        if signer is not None and (
+            not isinstance(signer, Signer)
+            or signer.kind != "ed25519"
+            or not signer.signer_id
+        ):
+            raise ValueError("signer must be an Ed25519 Signer")
         self._base_url = normalized
         self._client = client
         self._headers = {str(key): str(value) for key, value in (headers or {}).items()}
+        self._signer = signer
         self._timeout = float(timeout)
 
     def claim_package(self, candidate: CandidateProposal) -> AppResult:
@@ -180,13 +248,42 @@ class HttpTransport:
         )
 
     def reconcile_candidate(
-        self, candidate_id: str, *, principal: WorkerPrincipal | None = None
+        self,
+        candidate_id: str,
+        *,
+        principal: WorkerPrincipal | None = None,
+        signer: Signer | None = None,
     ) -> AppResult:
-        del (
-            principal
-        )  # Server authenticates via request credentials, never caller claims.
         quoted = quote(candidate_id, safe="")
-        return self._request("GET", f"/candidates/{quoted}", candidate_id=candidate_id)
+        request_path = f"/candidates/{quoted}"
+        extra_headers: dict[str, str] | None = None
+        active_signer = signer if signer is not None else self._signer
+        if principal is not None and active_signer is not None:
+            base_path = urlparse(self._base_url).path.rstrip("/")
+            # Starlette/FastAPI verifies against the percent-decoded request.url.path.
+            signed_path = f"{base_path}/candidates/{candidate_id}"
+            try:
+                auth_header = build_worker_auth_header(
+                    principal,
+                    active_signer,
+                    method="GET",
+                    path=signed_path,
+                    query="",
+                )
+            except ValueError as exc:
+                return AppResult(
+                    Outcome.AUTH_REJECTED,
+                    error_code="unauthenticated",
+                    reason=str(exc),
+                    identifiers={"candidate_id": candidate_id},
+                )
+            extra_headers = {"Authorization": auth_header}
+        return self._request(
+            "GET",
+            request_path,
+            candidate_id=candidate_id,
+            extra_headers=extra_headers,
+        )
 
     def _request(
         self,
@@ -195,9 +292,18 @@ class HttpTransport:
         *,
         payload: Mapping[str, Any] | None = None,
         candidate_id: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> AppResult:
         url = f"{self._base_url}{path}"
         headers = {"Accept": "application/json", **self._headers}
+        if extra_headers:
+            override_keys = {key.lower() for key in extra_headers}
+            headers = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() not in override_keys
+            }
+            headers.update(extra_headers)
         if payload is not None:
             headers["Content-Type"] = "application/json"
         try:

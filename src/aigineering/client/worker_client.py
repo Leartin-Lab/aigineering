@@ -466,7 +466,9 @@ class WorkerClient:
                     claim_id=target_claim.claim_id,
                     epoch=target_claim.claim_epoch,
                 )
-        return self._transport.reconcile_candidate(candidate_id, principal=principal)
+        return self._transport.reconcile_candidate(
+            candidate_id, principal=principal, signer=self._signer
+        )
 
     def run_once(
         self,

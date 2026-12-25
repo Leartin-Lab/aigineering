@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import base64
+import binascii
 import importlib.util
 import json
 import threading
@@ -34,9 +36,12 @@ from aigineering.client import (
     LocalAppTransport,
     WorkerBusinessFailure,
     WorkerClient,
+    build_worker_auth_header,
     classify_http_response,
 )
-from aigineering.core.signing import DeterministicSigner, Ed25519Signer
+from aigineering.core.actor_facts import load_effective_actor_keys
+from aigineering.core.domain import load_genesis
+from aigineering.core.signing import DeterministicSigner, Ed25519Signer, Ed25519Verifier
 from aigineering.protocol.candidate import (
     ActorKey,
     CandidateProposal,
@@ -100,6 +105,243 @@ def _make_world(
     return setup, contract, host
 
 
+_WORKER_AUTH_KEYS = frozenset(
+    {
+        "domain_id",
+        "worker_id",
+        "actor_id",
+        "key_id",
+        "contract_id",
+        "claim_id",
+        "epoch",
+        "method",
+        "path",
+        "query",
+        "timestamp",
+    }
+)
+
+
+def _verify_aig_worker_header(
+    request: httpx.Request, store: Any, *, now: float | None = None
+) -> WorkerPrincipal | httpx.Response:
+    """Strictly verify WP-3B's ``Authorization: AigWorker ...`` header."""
+    raw = request.headers.get("authorization", "")
+    if not raw:
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Authentication required",
+            },
+        )
+    parts = raw.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0] != "AigWorker" or "." not in parts[1]:
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Malformed worker credential",
+            },
+        )
+    payload_b64, signature = parts[1].strip().split(".", 1)
+    if not payload_b64 or not signature.startswith("ed25519:"):
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Malformed worker credential",
+            },
+        )
+    padding = "=" * (-len(payload_b64) % 4)
+    try:
+        payload_bytes = base64.urlsafe_b64decode(
+            (payload_b64 + padding).encode("ascii")
+        )
+        if (
+            base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
+            != payload_b64
+        ):
+            raise ValueError("non-canonical base64url")
+        claims = json.loads(payload_bytes.decode("utf-8"))
+    except (binascii.Error, UnicodeDecodeError, ValueError, TypeError):
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Malformed worker credential",
+            },
+        )
+    if not isinstance(claims, dict) or set(claims) != _WORKER_AUTH_KEYS:
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Malformed worker credential",
+            },
+        )
+    for field in (
+        "domain_id",
+        "worker_id",
+        "actor_id",
+        "key_id",
+        "contract_id",
+        "claim_id",
+        "method",
+        "path",
+    ):
+        if not isinstance(claims[field], str) or not claims[field].strip():
+            return httpx.Response(
+                401,
+                json={
+                    "ok": False,
+                    "outcome": Outcome.AUTH_REJECTED.value,
+                    "code": "unauthenticated",
+                    "error_code": "unauthenticated",
+                    "reason": "Malformed worker credential",
+                },
+            )
+    if (
+        not isinstance(claims["query"], str)
+        or type(claims["epoch"]) is not int
+        or claims["epoch"] < 1
+        or type(claims["timestamp"]) is not int
+    ):
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Malformed worker credential",
+            },
+        )
+    current_time = time.time() if now is None else now
+    if abs(current_time - claims["timestamp"]) > 300:
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Worker credential expired",
+            },
+        )
+    # Match Starlette/FastAPI percent-decoded request.url.path and canonical query.
+    decoded_path = unquote(request.url.path)
+    canonical_query = "&".join(
+        f"{key}={value}" for key, value in sorted(request.url.params.multi_items())
+    )
+    if (
+        claims["method"].upper() != request.method.upper()
+        or claims["path"] != decoded_path
+        or claims["query"] != canonical_query
+    ):
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Worker credential does not match request",
+            },
+        )
+    genesis = load_genesis(store)
+    if claims["domain_id"] != genesis.id:
+        return httpx.Response(
+            403,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "forbidden",
+                "error_code": "forbidden",
+                "reason": "Cross-domain access is forbidden",
+            },
+        )
+    actor_key = next(
+        (
+            key
+            for key in load_effective_actor_keys(store, genesis)
+            if key.actor_id == claims["actor_id"] and key.key_id == claims["key_id"]
+        ),
+        None,
+    )
+    if (
+        actor_key is None
+        or actor_key.revoked
+        or actor_key.kind != "ed25519"
+        or not Ed25519Verifier().verify(payload_bytes, signature, actor_key.public_key)
+    ):
+        return httpx.Response(
+            401,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "unauthenticated",
+                "error_code": "unauthenticated",
+                "reason": "Worker credential verification failed",
+            },
+        )
+    if (
+        "worker.submit" not in actor_key.capabilities
+        or claims["worker_id"] != claims["actor_id"]
+    ):
+        return httpx.Response(
+            403,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "forbidden",
+                "error_code": "forbidden",
+                "reason": "Principal lacks worker authorization",
+            },
+        )
+    registration = store.get_worker_registration(claims["worker_id"])
+    if (
+        registration is None
+        or not registration.enabled
+        or registration.actor_id != claims["actor_id"]
+        or registration.key_id != claims["key_id"]
+    ):
+        return httpx.Response(
+            403,
+            json={
+                "ok": False,
+                "outcome": Outcome.AUTH_REJECTED.value,
+                "code": "forbidden",
+                "error_code": "forbidden",
+                "reason": "Worker registration is disabled or mismatched",
+            },
+        )
+    return WorkerPrincipal(
+        domain_id=genesis.id,
+        worker_id=claims["worker_id"],
+        actor_id=claims["actor_id"],
+        key_id=claims["key_id"],
+        contract_id=claims["contract_id"],
+        claim_id=claims["claim_id"],
+        epoch=claims["epoch"],
+    )
+
+
 def _http_bridge_transport(
     store,
     *,
@@ -113,7 +355,7 @@ def _http_bridge_transport(
     status_override: dict[str, int] | None = None,
 ) -> tuple[HttpTransport, httpx.Client]:
     """Minimal WP-1 §3.2/§3.3 HTTP mock backed by real `aigineering.app` ops."""
-    active_claim: dict[str, Any] = {}
+    del worker_id, actor_key
 
     def _json_response(
         result: AppResult, *, default_ok_status: int = 200
@@ -157,14 +399,6 @@ def _http_bridge_transport(
                 collaboration=collaboration,
                 genesis=genesis,
             )
-            if res.outcome in (Outcome.COMMITTED, Outcome.PENDING_RELAY) and isinstance(
-                res.data, dict
-            ):
-                active_claim.update(
-                    contract_id=res.data["contract_id"],
-                    claim_id=res.data["claim_id"],
-                    epoch=res.data["claim_epoch"],
-                )
             return _json_response(res)
         if (
             request.method == "POST"
@@ -198,20 +432,10 @@ def _http_bridge_transport(
             return _json_response(res, default_ok_status=status)
         if request.method == "GET" and path.startswith("/candidates/"):
             candidate_id = unquote(path[len("/candidates/") :])
-            if not active_claim:
-                return _json_response(
-                    AppResult(Outcome.AUTH_REJECTED, error_code="forbidden")
-                )
-            principal = WorkerPrincipal(
-                domain_id=genesis.id,
-                worker_id=worker_id,
-                actor_id=actor_key.actor_id,
-                key_id=actor_key.key_id,
-                contract_id=active_claim["contract_id"],
-                claim_id=active_claim["claim_id"],
-                epoch=active_claim["epoch"],
-            )
-            res = app_reconcile_candidate(store, candidate_id, principal)
+            verified = _verify_aig_worker_header(request, store)
+            if isinstance(verified, httpx.Response):
+                return verified
+            res = app_reconcile_candidate(store, candidate_id, verified)
             return _json_response(res)
         return httpx.Response(404, json={"detail": "not_found"})
 
@@ -387,13 +611,199 @@ def test_http_transport_never_receives_private_key_and_strips_revision(
             "/worker/submissions",
             f"/candidates/{result.identifiers['candidate_id']}",
         ]
+        reconcile_auth = requests[2].headers.get("authorization", "")
+        assert reconcile_auth.startswith("AigWorker ")
         private_hex = host.signer.private_key_hex
         for req in requests:
             body_text = req.content.decode("utf-8")
             assert private_hex not in body_text
+            assert private_hex not in str(dict(req.headers))
             assert "private_key" not in body_text
     finally:
         http_client.close()
+
+
+def test_http_reconcile_aig_worker_auth_rejects_missing_and_tampered_headers(
+    temp_sqlite_store,
+):
+    setup, contract, host = _make_world(temp_sqlite_store, name="reconcile-auth")
+    transport, http_client = _http_bridge_transport(
+        temp_sqlite_store,
+        genesis=setup.genesis,
+        worker_id=host.worker_id,
+        actor_key=host.actor_key,
+    )
+    try:
+        client = WorkerClient(
+            transport,
+            host.signer,
+            host.worker_id,
+            domain_id=setup.genesis.id,
+            actor_key=host.actor_key,
+        )
+        handle = client.claim(contract_id=contract.id)
+        assert handle.claimed
+        submitted = client.submit_outputs(handle, {contract.outputs[0]: "verified"})
+        assert submitted.outcome is Outcome.COMMITTED
+        candidate_id = submitted.identifiers["candidate_id"]
+        principal = WorkerPrincipal(
+            domain_id=setup.genesis.id,
+            worker_id=host.worker_id,
+            actor_id=host.actor_key.actor_id,
+            key_id=host.actor_key.key_id,
+            contract_id=handle.contract_id,
+            claim_id=handle.claim_id,
+            epoch=handle.claim_epoch,
+        )
+
+        # Valid signed header via WorkerClient succeeds with no Operator token.
+        ok = client.reconcile(candidate_id, claim=handle)
+        assert ok.outcome is Outcome.COMMITTED
+        assert ok.data["candidate_id"] == candidate_id
+
+        # Missing Authorization header returns 401 unauthenticated.
+        missing = transport.reconcile_candidate(candidate_id)
+        assert missing.outcome is Outcome.AUTH_REJECTED
+        assert missing.error_code == "unauthenticated"
+
+        # Tampered payload bytes or wrong signature fails verification (401).
+        valid_header = build_worker_auth_header(
+            principal,
+            host.signer,
+            method="GET",
+            path=f"/candidates/{candidate_id}",
+            query="",
+        )
+        b64, sig = valid_header.split(" ", 1)[1].split(".", 1)
+        tampered_claims = json.loads(
+            base64.urlsafe_b64decode((b64 + "=" * (-len(b64) % 4)).encode("ascii"))
+        )
+        tampered_claims["epoch"] += 1
+        tampered_b64 = (
+            base64.urlsafe_b64encode(
+                json.dumps(
+                    tampered_claims, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+            )
+            .decode("ascii")
+            .rstrip("=")
+        )
+        tampered_transport = HttpTransport(
+            "http://aig.test",
+            client=http_client,
+            headers={"Authorization": f"AigWorker {tampered_b64}.{sig}"},
+        )
+        tampered = tampered_transport.reconcile_candidate(candidate_id)
+        assert tampered.outcome is Outcome.AUTH_REJECTED
+        assert tampered.error_code == "unauthenticated"
+
+        # Wrong path binding fails verification (401).
+        wrong_path = build_worker_auth_header(
+            principal,
+            host.signer,
+            method="GET",
+            path="/candidates/other-id",
+            query="",
+        )
+        wrong_path_transport = HttpTransport(
+            "http://aig.test",
+            client=http_client,
+            headers={"Authorization": wrong_path},
+        )
+        bad_path = wrong_path_transport.reconcile_candidate(candidate_id)
+        assert bad_path.outcome is Outcome.AUTH_REJECTED
+        assert bad_path.error_code == "unauthenticated"
+
+        # Wrong Ed25519 signer fails verification (401).
+        stranger = transport.reconcile_candidate(
+            candidate_id, principal=principal, signer=Ed25519Signer()
+        )
+        assert stranger.outcome is Outcome.AUTH_REJECTED
+        assert stranger.error_code == "unauthenticated"
+
+        # Expired timestamp fails verification (401).
+        expired_header = build_worker_auth_header(
+            principal,
+            host.signer,
+            method="GET",
+            path=f"/candidates/{candidate_id}",
+            query="",
+            timestamp=int(time.time()) - 600,
+        )
+        expired_transport = HttpTransport(
+            "http://aig.test",
+            client=http_client,
+            headers={"Authorization": expired_header},
+        )
+        expired = expired_transport.reconcile_candidate(candidate_id)
+        assert expired.outcome is Outcome.AUTH_REJECTED
+        assert expired.error_code == "unauthenticated"
+
+        # Existing lowercase Authorization header is overridden cleanly (no duplicates).
+        override_transport = HttpTransport(
+            "http://aig.test",
+            client=http_client,
+            headers={"authorization": "Bearer stale-operator-token"},
+        )
+        overridden = override_transport.reconcile_candidate(
+            candidate_id, principal=principal, signer=host.signer
+        )
+        assert overridden.outcome is Outcome.COMMITTED
+    finally:
+        http_client.close()
+
+
+def test_build_worker_auth_header_matches_wp3b_canonical_wire_format(
+    temp_sqlite_store,
+):
+    setup, contract, host = _make_world(temp_sqlite_store, name="wire-format")
+    principal = WorkerPrincipal(
+        domain_id=setup.genesis.id,
+        worker_id=host.worker_id,
+        actor_id=host.actor_key.actor_id,
+        key_id=host.actor_key.key_id,
+        contract_id=contract.id,
+        claim_id="claim-1",
+        epoch=1,
+    )
+    header = build_worker_auth_header(
+        principal,
+        host.signer,
+        method="get",
+        path="/candidates/candidate:v1:abc",
+        query="",
+        timestamp=1_700_000_000,
+    )
+    scheme, token = header.split(" ", 1)
+    assert scheme == "AigWorker"
+    b64, sig = token.split(".", 1)
+    assert "=" not in b64
+    assert sig.startswith("ed25519:")
+    raw = base64.urlsafe_b64decode((b64 + "=" * (-len(b64) % 4)).encode("ascii"))
+    claims = json.loads(raw.decode("utf-8"))
+    assert claims == {
+        "domain_id": setup.genesis.id,
+        "worker_id": host.worker_id,
+        "actor_id": host.actor_key.actor_id,
+        "key_id": host.actor_key.key_id,
+        "contract_id": contract.id,
+        "claim_id": "claim-1",
+        "epoch": 1,
+        "method": "GET",
+        "path": "/candidates/candidate:v1:abc",
+        "query": "",
+        "timestamp": 1_700_000_000,
+    }
+    assert Ed25519Verifier().verify(raw, sig, host.actor_key.public_key)
+    with pytest.raises(ValueError, match="Ed25519"):
+        build_worker_auth_header(
+            principal,
+            DeterministicSigner("worker:sdk"),
+            method="GET",
+            path="/candidates/x",
+        )
+    with pytest.raises(ValueError, match="Ed25519"):
+        HttpTransport("http://aig.test", signer=DeterministicSigner("worker:sdk"))
 
 
 @pytest.mark.parametrize("mode", ["local", "http"])
@@ -602,12 +1012,14 @@ def test_unknown_error_preserves_original_signed_candidate_and_replays_without_r
         assert handle.last_candidate is not None
         assert handle.last_candidate_bytes is not None
         assert first.identifiers["candidate_id"] == handle.last_candidate.id
-        sign_calls_before_replay = sign_calls
+        sign_calls_before_reconcile = sign_calls
 
-        # Reconcile sees the committed candidate even though submit timed out.
+        # Reconcile signs the AigWorker HTTP header and sees the committed candidate.
         reconciled = client.reconcile(handle.last_candidate.id, claim=handle)
         assert reconciled.outcome is Outcome.COMMITTED
         assert reconciled.data["candidate_id"] == handle.last_candidate.id
+        assert sign_calls == sign_calls_before_reconcile + 1
+        sign_calls_before_replay = sign_calls
 
         # Exact replay sends the ORIGINAL signed Candidate with zero extra signing.
         replayed = client.replay(handle.last_candidate, claim=handle)
