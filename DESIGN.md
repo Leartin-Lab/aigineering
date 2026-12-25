@@ -187,12 +187,19 @@ separation. There is no task-origin, claim or descendant-tree gate.
 
 The maintained CLI supports ordinary task creation, execution, claim
 inspection, Asset publication and attestation, cancellation, retry, review,
-export and diagnostics. Some previous control-plane writers (handoff,
+export and diagnostics. Application callers share `aigineering.app` (bounded
+browse, single-snapshot exact reads/exports, strictly read-only audit, and
+cursor-bounded events), `aigineering.client.WorkerClient` provides a
+synchronous SDK over in-process and HTTP transports, and `aigineering.server`
+delegates through `aigineering.app` with read-only Operator tokens, signed
+scoped Worker reads, and no `/graph/*` or retired run endpoints. See
+[change 184](changes/184-public-app-contract-worker-client-http.md). Some
+previous control-plane writers (handoff,
 revision/edit, mutable assignment, dependencies, holds/promote, priority,
 comments and attachment links) are no longer fresh publication paths. Their
 historical records may be inspected where supported, but they do not affect
-current claim or output eligibility. Worker profile selection uses ordinary
-registration.
+current claim or output eligibility. New Worker registration payloads omit
+`profile_id` while preserving legacy decoding and locked capacity checks.
 
 A post-commit Redis relay failure preserves the SQLite facts and
 reports the observed SQLite revision and available exact publication or claim

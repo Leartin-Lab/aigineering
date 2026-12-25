@@ -17,6 +17,9 @@ For the retired cache alias and read-only recovery listing, see
 [query maintenance](../../changes/179-query-maintenance-surface.md).
 Redis reads use [graph deltas](../../changes/181-redis-graph-deltas.md)
 and [verified query windows](../../changes/182-query-prefix-windows.md).
+Application callers, the synchronous `WorkerClient` SDK, and the tightened
+HTTP boundary are summarized in
+[change 184](../../changes/184-public-app-contract-worker-client-http.md).
 
 | Area | Current scope |
 | --- | --- |
