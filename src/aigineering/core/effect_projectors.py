@@ -261,6 +261,7 @@ def project_worker_registration(
         worker_id=str(data.get("worker_id", "")),
         capabilities=tuple(data.get("capabilities", ())),
         pools=tuple(data.get("pools", ())),
+        profile_id=str(data.get("profile_id", "")),
         capacity=int(data.get("capacity", 1)),
         enabled=bool(data.get("enabled", True)),
         version=str(data.get("version", "1")),
@@ -271,10 +272,13 @@ def project_worker_registration(
         raise ValueError("worker.register requires actor_id and key_id binding")
     if registration.worker_id != registration.actor_id:
         raise ValueError("worker.register worker_id must equal its actor_id")
+    registration_payload = worker_registration_payload(registration)
+    if "profile_id" in data:
+        registration_payload["profile_id"] = registration.profile_id
     record = create_runtime_record(
         "worker.registered",
         {
-            **worker_registration_payload(registration),
+            **registration_payload,
             "registered_by": candidate.actor_id,
         },
         causal_parents=(receipt_id,),

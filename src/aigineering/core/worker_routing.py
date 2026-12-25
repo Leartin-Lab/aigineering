@@ -92,6 +92,8 @@ def registration_is_replay(
             existing.worker_id == registration.worker_id
             and existing.version == registration.version
         ):
+            # New registration facts omit profile_id, so it is not part of
+            # their replay identity. Legacy facts with it remain exact.
             profile_matches = (
                 "profile_id" not in record.payload
                 or existing.profile_id == registration.profile_id

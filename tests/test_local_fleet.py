@@ -1626,7 +1626,8 @@ def test_local_cycle_rejects_stale_signed_host_registration(tmp_path, monkeypatc
         )
         updated_worker.registration = lambda: WorkerRegistration(
             worker.worker_id,
-            profile_id="test:updated-profile",
+            capabilities=("text.extract",),
+            capacity=2,
         )
         current_host = ensure_local_worker_host(store, updated_worker)
         assert current_host.registration_version != stale_host.registration_version

@@ -74,7 +74,7 @@ def test_delete_and_rebuild_all_runtime_materializations(tmp_path):
     assert after_view.terminal == "complete"
     assert store.get_assets_by_name("report")[0].content == "done"
     assert store.get_claim(contract.id)["status"] == "submitted"
-    assert store.get_worker_registration("worker").profile_id == "profile:test"
+    assert store.get_worker_registration("worker").profile_id == ""
     rebuilt_claim = store.get_claims_for_asset(source.id)[0]
     assert rebuilt_claim.id == replacement_claim.id
     assert rebuilt_claim.source_asset_id == replacement_claim.source_asset_id
