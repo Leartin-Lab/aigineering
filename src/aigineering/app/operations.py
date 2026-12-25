@@ -10,6 +10,11 @@ from typing import Protocol as TypingProtocol
 from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.app.results import AppResult, Outcome
 from aigineering.core.commitment import CandidateCommitRejected, CandidateCommitter
+from aigineering.core.domain import load_genesis
+from aigineering.core.publication_history import (
+    read_effect_types,
+    validate_published_member,
+)
 from aigineering.core.sqlite_store import WorkerBindingConflict
 from aigineering.protocol.immutability import deep_thaw
 from aigineering.protocol.candidate import (
@@ -23,6 +28,7 @@ from aigineering.protocol.effect_builders import contract_cancellation_effect
 from aigineering.protocol.runtime_record import RuntimeRecord
 from aigineering.protocol.signing import Signer
 from aigineering.protocol.types import Asset, Contract
+from aigineering.protocol.wire import contract_from_dict, contract_to_dict
 
 
 class CancellationDecision(TypingProtocol):
@@ -655,6 +661,277 @@ def _worker_unknown(candidate_id: str) -> AppResult:
     )
 
 
+def retry_task(
+    store: Any,
+    contract_id: str,
+    candidate: CandidateProposal,
+    *,
+    genesis: GenesisManifest | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish a canonical signed retry successor for one published Contract."""
+    if not isinstance(contract_id, str) or not contract_id.strip():
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="invalid_request",
+            reason="contract_id must be a non-empty string",
+        )
+    failure = _typed_effect_failure(candidate, ("contract.declare",))
+    if failure is not None:
+        return failure
+    if (
+        candidate.claim_binding is not None
+        or candidate.effects[0].atomic_group
+        or candidate.metadata.get("purpose") == "operator-funded-recovery"
+    ):
+        return _typed_business_failure(
+            "Retry Candidate must be a standalone contract.declare action"
+        )
+    if tuple(candidate.causal_parents) != (contract_id,):
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="invalid_retry_relation",
+            reason="Retry Candidate must name exactly the target source Contract",
+            identifiers={"candidate_id": candidate.id},
+        )
+
+    def validate_fresh() -> None:
+        from aigineering.plugins.task_semantics import retry_contract
+
+        try:
+            effective_genesis = genesis if genesis is not None else load_genesis(store)
+            source = store.get_contract(contract_id)
+            if source is None:
+                raise ValueError("retry source Contract is unavailable")
+            _verify_contract_publication(store, source, domain_id=effective_genesis.id)
+            effect_payload = candidate.effects[0].payload
+            if not isinstance(effect_payload, Mapping) or set(effect_payload) != {
+                "contract"
+            }:
+                raise ValueError("retry declaration payload is not canonical")
+            declared = effect_payload.get("contract")
+            if not isinstance(declared, Mapping):
+                raise ValueError("retry declaration Contract is malformed")
+            target = contract_from_dict(declared)
+            expected = retry_contract(source)
+            expected_fields = deep_thaw(contract_to_dict(expected))
+            if (
+                target.origin != "retry"
+                or expected.id != target.id
+                or deep_thaw(declared) != expected_fields
+                or deep_thaw(contract_to_dict(target)) != expected_fields
+            ):
+                raise ValueError("retry Contract differs from canonical successor")
+            if store.get_contract(expected.id) is not None or store.read_task_facts(
+                expected.id, ("contract.declared",)
+            ):
+                raise ValueError("retry successor Contract already exists")
+        except (
+            LookupError,
+            TypeError,
+            ValueError,
+            RuntimeError,
+            AttributeError,
+        ) as exc:
+            raise _FreshPublicationError from exc
+
+    try:
+        decision = CandidateCommitter(store, store).commit(
+            candidate, genesis, validate_fresh=validate_fresh
+        )
+    except CandidateCommitRejected as exc:
+        decision = exc.decision
+    except _FreshPublicationError:
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="invalid_retry_relation",
+            reason="Retry Candidate does not match current source Contract",
+            identifiers={"candidate_id": candidate.id},
+        )
+    except Exception:
+        return AppResult(
+            Outcome.UNKNOWN_ERROR,
+            error_code="result_unknown",
+            message="Retry publication result is unknown",
+            identifiers={"candidate_id": candidate.id},
+        )
+
+    if not decision.accepted:
+        return _decision_result(
+            decision,
+            collaboration=collaboration,
+            classify_capability_rejection_as_auth=True,
+        )
+
+    try:
+        with store.read_snapshot():
+            effective_genesis = genesis if genesis is not None else load_genesis(store)
+            revision = store.get_runtime_revision()
+            try:
+                data, identifiers = _verify_retry_witness(
+                    store,
+                    contract_id,
+                    decision.candidate_id,
+                    domain_id=effective_genesis.id,
+                    replayed=bool(decision.replayed),
+                )
+            except (LookupError, TypeError, ValueError, RuntimeError, AttributeError):
+                return AppResult(
+                    Outcome.BUSINESS_FAILURE,
+                    data={"candidate_accepted": True, "facts_retained": True},
+                    error_code="retry_relation_invalid",
+                    reason=(
+                        "Committed Candidate does not prove the requested retry relation"
+                    ),
+                    revision=revision,
+                    identifiers=_decision_identifiers(decision),
+                )
+    except Exception:
+        return AppResult(
+            Outcome.UNKNOWN_ERROR,
+            error_code="result_unknown",
+            message="Retry publication result is unknown",
+            identifiers=_decision_identifiers(decision),
+        )
+
+    return _relay_committed_result(
+        data,
+        identifiers,
+        revision=revision,
+        collaboration=collaboration,
+    )
+
+
+def _verify_contract_publication(
+    store: Any, contract: Contract, *, domain_id: str
+) -> tuple[RuntimeRecord, RuntimeRecord, RuntimeRecord]:
+    declarations = tuple(
+        record
+        for record in store.read_task_facts(contract.id, ("contract.declared",))
+        if record.record_type == "contract.declared"
+    )
+    if len(declarations) != 1:
+        raise ValueError("Contract declaration is missing or ambiguous")
+    declaration = declarations[0]
+    if deep_thaw(declaration.payload.get("contract")) != deep_thaw(
+        contract_to_dict(contract)
+    ):
+        raise ValueError("Contract declaration differs from materialized Contract")
+    source_candidate = declaration.payload.get("candidate_id")
+    if not isinstance(source_candidate, str) or not source_candidate:
+        raise ValueError("Contract declaration lacks Candidate identity")
+    history = store.read_candidate_publication(source_candidate)
+    receipt, head = validate_published_member(
+        history,
+        declaration,
+        expected_candidate=source_candidate,
+        domain_id=domain_id,
+    )
+    return declaration, receipt, head
+
+
+def _verify_retry_witness(
+    store: Any,
+    source_contract_id: str,
+    candidate_id: str,
+    *,
+    domain_id: str,
+    replayed: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    from aigineering.plugins.task_semantics import retry_contract
+
+    source = store.get_contract(source_contract_id)
+    if source is None:
+        raise ValueError("retry source Contract is missing")
+    source_decl, source_receipt, source_head = _verify_contract_publication(
+        store, source, domain_id=domain_id
+    )
+    expected = retry_contract(source)
+    expected_fields = deep_thaw(contract_to_dict(expected))
+    target_history = store.read_candidate_publication(candidate_id)
+    target_decls = tuple(
+        record
+        for record in target_history
+        if record.record_type == "contract.declared"
+        and record.payload.get("candidate_id") == candidate_id
+    )
+    if len(target_decls) != 1:
+        raise ValueError("retry target declaration is missing or ambiguous")
+    target_decl = target_decls[0]
+    if deep_thaw(target_decl.payload.get("contract")) != expected_fields:
+        raise ValueError("retry target declaration differs from canonical successor")
+    target_receipt, target_head = validate_published_member(
+        target_history,
+        target_decl,
+        expected_candidate=candidate_id,
+        domain_id=domain_id,
+    )
+    if read_effect_types(target_receipt.payload) != ("contract.declare",):
+        raise ValueError("retry publication receipt has unexpected effects")
+    if tuple(target_receipt.causal_parents) != (source.id,):
+        raise ValueError("retry publication receipt source differs from request")
+    target = store.get_contract(expected.id)
+    if target is None or deep_thaw(contract_to_dict(target)) != expected_fields:
+        raise ValueError("retry target Contract is missing or differs from canonical")
+    identifiers = {
+        "candidate_id": candidate_id,
+        "receipt_id": target_receipt.id,
+        "head_id": target_head.id,
+        "contract_ids": [source.id, target.id],
+    }
+    data = {
+        "original_contract_id": source.id,
+        "retry_contract_id": target.id,
+        "budget": target.budget,
+        "replayed": replayed,
+        "witness": {
+            "source_contract_id": source.id,
+            "target_contract_id": target.id,
+            "source_declaration_id": source_decl.id,
+            "source_receipt_id": source_receipt.id,
+            "source_head_id": source_head.id,
+            "target_declaration_id": target_decl.id,
+            "target_receipt_id": target_receipt.id,
+            "target_head_id": target_head.id,
+            "candidate_id": candidate_id,
+        },
+    }
+    return data, identifiers
+
+
+def _relay_committed_result(
+    data: Any,
+    identifiers: dict[str, Any],
+    *,
+    revision: int | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    if collaboration is not None:
+        try:
+            synchronized = collaboration.sync()
+        except Exception:
+            synchronized = False
+            reason = "relay_unavailable"
+        else:
+            reason = "relay_not_current"
+        if synchronized is False:
+            return AppResult(
+                Outcome.PENDING_RELAY,
+                data=data,
+                error_code="redis_sync_pending",
+                reason=reason,
+                revision=revision,
+                identifiers=identifiers,
+                relay_pending=True,
+            )
+    return AppResult(
+        Outcome.COMMITTED,
+        data=data,
+        revision=revision,
+        identifiers=identifiers,
+    )
+
+
 def cancel_task(
     publisher: CancellationPublisher,
     contract_id: str,
@@ -747,7 +1024,9 @@ def _decision_result(
         rejection_reason = (
             str(rejection.payload.get("reason", "")) if rejection is not None else ""
         )
-        unauthorized = rejection_reason.startswith("actor lacks required capability")
+        unauthorized = rejection_reason.startswith(
+            ("actor lacks required capability", "actor lacks required capabilities")
+        )
         return AppResult(
             (
                 Outcome.AUTH_REJECTED
