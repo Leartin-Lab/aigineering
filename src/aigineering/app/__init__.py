@@ -22,6 +22,7 @@ from aigineering.app.audit_export import (
     export_workspace,
     read_diagnostics,
 )
+from aigineering.app.events import read_events, wait_events
 from aigineering.app.inspection import (
     read_asset_trace,
     read_task_lineage,
@@ -74,6 +75,7 @@ __all__ = [
     "read_acceptance",
     "read_asset_trace",
     "read_diagnostics",
+    "read_events",
     "read_task_lineage",
     "read_task_views",
     "reconcile_candidate",
@@ -84,4 +86,5 @@ __all__ = [
     "retry_task",
     "submit_candidate",
     "publish_candidate",
+    "wait_events",
 ]
