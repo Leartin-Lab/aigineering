@@ -104,7 +104,7 @@ def test_get_contract_worker_requires_current_exact_claim_and_hides_revision(
     assert stale.outcome is Outcome.AUTH_REJECTED
     assert stale.revision is None
     assert stale.data is None
-    assert stale.reason == "Contract is not available to this principal"
+    assert stale.reason == "Resource is not available to this principal"
 
     outside_scope = get_contract(temp_sqlite_store, "contract:other", principal)
     assert outside_scope.outcome is Outcome.AUTH_REJECTED

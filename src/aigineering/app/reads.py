@@ -10,11 +10,17 @@ from typing import Any, ContextManager, Protocol
 from aigineering.app.principals import OperatorPrincipal, WorkerPrincipal
 from aigineering.app.results import AppResult, Outcome
 from aigineering.core.actor_facts import load_effective_actor_keys
+from aigineering.core.disclosure import (
+    DisclosurePolicyError,
+    compute_disclosure,
+    redact_for_disclosure,
+)
 from aigineering.core.domain import load_genesis
+from aigineering.core.store_capabilities import AssetReader
 from aigineering.protocol.candidate import GenesisManifest
 from aigineering.protocol.runtime_record import RuntimeRecord
-from aigineering.protocol.wire import contract_to_dict
-from aigineering.protocol.types import Contract
+from aigineering.protocol.types import Asset, Contract
+from aigineering.protocol.wire import asset_to_dict, contract_to_dict
 
 
 class ContractReadStore(Protocol):
@@ -38,6 +44,12 @@ class ContractReadStore(Protocol):
     def get_claim(self, contract_id: str) -> Mapping[str, Any] | None: ...
 
     def get_runtime_revision(self) -> int: ...
+
+
+class AssetReadStore(ContractReadStore, AssetReader, Protocol):
+    """App-owned exact Asset read surface."""
+
+    def get_asset(self, asset_id: str) -> Asset | None: ...
 
 
 def get_contract(
@@ -83,6 +95,54 @@ def get_contract(
         return AppResult(
             Outcome.COMMITTED,
             data={"contract": contract_to_dict(contract)},
+        )
+
+
+def get_asset(
+    store: AssetReadStore,
+    asset_id: str,
+    principal: OperatorPrincipal | WorkerPrincipal,
+) -> AppResult:
+    """Read one exact Asset while enforcing claim disclosure and sealed redaction."""
+    with store.read_snapshot():
+        genesis = load_genesis(store)
+        if isinstance(principal, OperatorPrincipal):
+            if principal.domain_id != genesis.id:
+                return _forbidden()
+            asset = store.get_asset(asset_id)
+            if asset is None:
+                return AppResult(
+                    Outcome.BUSINESS_FAILURE,
+                    error_code="asset_not_found",
+                    reason="Asset not found",
+                )
+            return AppResult(
+                Outcome.COMMITTED,
+                data={"asset": asset_to_dict(redact_for_disclosure(asset))},
+                revision=store.get_runtime_revision(),
+            )
+
+        if not isinstance(principal, WorkerPrincipal):
+            return _forbidden()
+        if principal.domain_id != genesis.id or not _worker_claim_is_current(
+            store, principal, genesis
+        ):
+            return _forbidden()
+        contract = store.get_contract(principal.contract_id)
+        if contract is None:
+            return _forbidden()
+        try:
+            disclosed = {
+                asset.id: asset for asset in compute_disclosure(contract, store)
+            }
+        except (DisclosurePolicyError, LookupError, TypeError, ValueError):
+            return _forbidden()
+        asset = disclosed.get(asset_id)
+        if asset is None:
+            return _forbidden()
+        return AppResult(
+            Outcome.COMMITTED,
+            data={"asset": asset_to_dict(redact_for_disclosure(asset))},
         )
 
 
@@ -135,5 +195,5 @@ def _forbidden() -> AppResult:
     return AppResult(
         Outcome.AUTH_REJECTED,
         error_code="forbidden",
-        reason="Contract is not available to this principal",
+        reason="Resource is not available to this principal",
     )

@@ -8,10 +8,16 @@ from aigineering.app.operations import (
     publish_candidate,
 )
 from aigineering.app.principals import OperatorPrincipal, WorkerPrincipal
-from aigineering.app.reads import ContractReadStore, get_contract
+from aigineering.app.reads import (
+    AssetReadStore,
+    ContractReadStore,
+    get_asset,
+    get_contract,
+)
 
 __all__ = [
     "AppResult",
+    "AssetReadStore",
     "CancellationDecision",
     "CancellationPublisher",
     "ContractReadStore",
@@ -20,5 +26,6 @@ __all__ = [
     "WorkerPrincipal",
     "cancel_task",
     "get_contract",
+    "get_asset",
     "publish_candidate",
 ]
