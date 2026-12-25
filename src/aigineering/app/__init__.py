@@ -16,6 +16,12 @@ from aigineering.app.operations import (
     retry_task,
     submit_candidate,
 )
+from aigineering.app.audit_export import (
+    audit_workspace,
+    export_task,
+    export_workspace,
+    read_diagnostics,
+)
 from aigineering.app.inspection import (
     read_asset_trace,
     read_task_lineage,
@@ -49,9 +55,12 @@ __all__ = [
     "OperatorPrincipal",
     "Outcome",
     "WorkerPrincipal",
+    "audit_workspace",
     "cancel_task",
     "claim_package",
     "collaboration_status",
+    "export_task",
+    "export_workspace",
     "fund_recovery",
     "get_domain_binding",
     "publish_asset",
@@ -64,6 +73,7 @@ __all__ = [
     "list_replacement_claims",
     "read_acceptance",
     "read_asset_trace",
+    "read_diagnostics",
     "read_task_lineage",
     "read_task_views",
     "reconcile_candidate",
