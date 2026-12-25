@@ -10,6 +10,7 @@ from aigineering.core.sqlite_store import (
     CURRENT_SCHEMA_VERSION,
     ImmutableRecordConflict,
     SQLiteStore,
+    open_store_for_offline_upgrade,
 )
 from aigineering.core.store import StoreProtocol
 from aigineering.core.trace import create_entry
@@ -317,7 +318,7 @@ def test_schema21_upgrade_to23_changes_only_reader_floor(tmp_path):
     store._conn.execute("UPDATE schema_version SET version = 21")
     store.close()
 
-    upgraded = SQLiteStore(database)
+    upgraded = open_store_for_offline_upgrade(database)
     try:
         assert upgraded.schema_version == CURRENT_SCHEMA_VERSION
         after_tables = {
@@ -388,7 +389,7 @@ def test_v1_schema_migrates_to_v2(tmp_path):
     conn.commit()
     conn.close()
 
-    migrated = SQLiteStore(db_path)
+    migrated = open_store_for_offline_upgrade(db_path)
     assert migrated.schema_version == CURRENT_SCHEMA_VERSION
 
     contract_columns = {

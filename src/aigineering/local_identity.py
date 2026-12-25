@@ -213,7 +213,12 @@ def ensure_local_worker_host(
             ("worker.submit", *effect_capabilities),
         )
         return authorize_worker_host(
-            worker, genesis, actor_key, worker_signer, authority
+            worker,
+            genesis,
+            actor_key,
+            worker_signer,
+            authority,
+            registration=requested,
         )
 
     # Existing registrations must prove their local signer before any new key

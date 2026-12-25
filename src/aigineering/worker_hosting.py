@@ -57,6 +57,13 @@ def authorize_worker_host(
         actor_id=actor_key.actor_id,
         key_id=actor_key.key_id,
     )
+    host = WorkerHost(
+        worker,
+        genesis,
+        actor_key,
+        signer,
+        registration_version=selected_registration.version,
+    )
     current_registration = authority.store.get_worker_registration(worker.worker_id)
     registration_changed = current_registration is None or worker_registration_payload(
         current_registration
@@ -80,7 +87,7 @@ def authorize_worker_host(
         )
         from aigineering.runtime_services import sync_runtime
 
-        sync_runtime(authority.store, accepted=decision.accepted)
+        sync_runtime(authority.store, decision=decision)
         if not decision.accepted:
             rejection = next(
                 (
@@ -94,10 +101,4 @@ def authorize_worker_host(
             raise ValueError(
                 f"worker {worker.worker_id!r} was not authorized: {reason}"
             )
-    return WorkerHost(
-        worker,
-        genesis,
-        actor_key,
-        signer,
-        registration_version=selected_registration.version,
-    )
+    return host

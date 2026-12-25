@@ -116,3 +116,155 @@ def test_aggregate_task_views_reuse_one_explicit_read_snapshot():
         "_submitted_independent_output_assets(child, store, projection_context)"
         in descendant_risks
     )
+
+
+def test_exact_task_reads_and_retry_share_one_frozen_sqlite_query_context():
+    source_text = SOURCE.read_text(encoding="utf-8")
+    tree = ast.parse(source_text)
+
+    for helper in (
+        "_exact_snapshot_context",
+        "_retry_snapshot_context",
+        "_retry_batch_context",
+    ):
+        body = ast.unparse(_function(tree, helper))
+        assert "load_task_view_query_context(store)" in body
+        assert "query_projection" not in body
+
+    show = ast.unparse(_function(tree, "task_show"))
+    assert "_exact_snapshot_context" in show
+    assert "projection_context=query_context.effect_projection" in show
+    assert "query_context=query_context" in show
+    assert "get_child_contracts" in show
+    assert "query_projection" not in show
+    assert "projection.get_all_contracts" not in show
+
+    result = ast.unparse(_function(tree, "task_result"))
+    assert "_exact_snapshot_context" in result
+    assert "check_integrity=True" in result
+    assert "projection_context=query_context.effect_projection" in result
+    assert "query_context=query_context" in result
+    assert "_qualified_outputs(contract, query_context" in result
+    assert "query_projection" not in result
+    assert "projection.get_all_contracts" not in result
+
+    qualified = ast.unparse(_function(tree, "_qualified_outputs"))
+    assert "selected_output_assets(contract, query_context)" in qualified
+
+    retry = ast.unparse(_function(tree, "task_retry"))
+    assert "_retry_snapshot_context" in retry
+    assert "query_context.get_contract(contract_id)" in retry
+    assert "get_runtime_revision() != query_context.revision" in retry
+    assert "store.get_contract(contract_id)" in retry
+    assert "_retry_contract_matches(live, frozen)" in retry
+    assert (
+        "retry_local_task_result(store, contract_id, frozen_contract=frozen)" in retry
+    )
+    assert "query_projection" not in retry
+    assert "projection.get_contract" not in retry
+
+    batch = ast.unparse(_function(tree, "_task_retry_batch"))
+    assert "_retry_batch_context" in batch
+    assert "query_context.get_contract(contract_id)" in batch
+    assert "publication_store.get_contract(contract_id)" in batch
+    assert "_retry_contract_matches(live, frozen)" in batch
+    assert (
+        "retry_local_task_result(publication_store, contract_id, frozen_contract=frozen)"
+        in batch
+    )
+    assert "publication_store = persistent_store()" in batch
+    assert "RetryPublicationRejected" in batch
+    assert "_RetrySnapshotConflict" in batch
+    assert "_normalize_retry_batch_collection" in batch
+    assert "BatchCollection" in ast.unparse(tree)
+    assert "query_projection" not in batch
+    assert "preflight_task_batch" not in batch
+    assert "task_retry.callback._redis_protected = True" in source_text
+    assert "validate_task_ids(contract_ids)" in batch
+    assert batch.index("validate_task_ids(contract_ids)") < batch.index(
+        "_retry_batch_context()"
+    )
+
+    matches = ast.unparse(_function(tree, "_retry_contract_matches"))
+    assert "contract_to_dict(live) == contract_to_dict(frozen)" in matches
+
+    conflict_row = ast.unparse(_function(tree, "_is_retry_snapshot_conflict_row"))
+    assert '"data" not in row' in source_text
+    assert "error.get('code') == 'rejected'" in conflict_row
+    assert "_RETRY_SNAPSHOT_CONFLICT_MESSAGE" in conflict_row
+    assert "class _RetrySnapshotConflict(Exception):" in source_text
+    assert "Task retry snapshot unavailable (TaskViewQueryMismatch)" in source_text
+
+    normalize = ast.unparse(_function(tree, "_normalize_retry_batch_collection"))
+    assert "Task retry snapshot unavailable (TaskViewQueryMismatch)" in source_text
+    assert "not_attempted" in normalize
+    assert "query_unavailable" in normalize
+    assert "'revision': revision" in normalize
+    assert "success_count=succeeded" in normalize
+    assert "failed_count=len(results) - succeeded" in normalize
+    assert "not_attempted_count=not_attempted" in normalize
+    assert (
+        "BatchCollection(data, collection.revision, collection.unexpected)" in normalize
+    )
+    assert "__getattr__" not in source_text
+    assert "StoreProtocol" not in source_text
+
+
+def test_retry_frozen_contract_arguments_are_keyword_only_and_service_owned():
+    publication_text = PUBLICATION.read_text(encoding="utf-8")
+    tree = ast.parse(publication_text)
+    result_fn = _function(tree, "retry_local_task_result")
+    operation_fn = _function(tree, "_retry_local_task_operation")
+
+    for function in (result_fn, operation_fn):
+        positional = [
+            arg.arg for arg in (*function.args.posonlyargs, *function.args.args)
+        ]
+        assert "frozen_contract" not in positional
+        keyword_names = [arg.arg for arg in function.args.kwonlyargs]
+        assert keyword_names == ["frozen_contract"]
+        frozen_arg = function.args.kwonlyargs[0]
+        assert ast.unparse(frozen_arg.annotation) == "Contract | None"
+        assert ast.unparse(function.args.kw_defaults[0]) == "None"
+
+    result_source = ast.unparse(result_fn)
+    assert (
+        "_retry_local_task_operation(store, contract_id, "
+        "frozen_contract=frozen_contract)" in result_source
+    )
+
+    operation_source = ast.unparse(operation_fn)
+    assert "if frozen_contract is None:" in operation_source
+    assert "original = store.get_contract(contract_id)" in operation_source
+    assert "if frozen_contract.id != contract_id:" in operation_source
+    assert "frozen contract ID does not match target contract_id" in operation_source
+    assert "original = frozen_contract" in operation_source
+    assert "proposed = retry_contract(original)" in operation_source
+    assert "key = f'retry:{original.id}:{proposed.id}'" in operation_source
+    assert "effect = contract_declaration_effect(proposed)" in operation_source
+    assert "causal_parents=(original.id,)" in operation_source
+
+    live_lookup_branch = operation_fn.body[0]
+    assert isinstance(live_lookup_branch, ast.If)
+    assert ast.unparse(live_lookup_branch.test) == "frozen_contract is None"
+    assert "store.get_contract(contract_id)" in ast.unparse(live_lookup_branch.body)
+    assert "store.get_contract" not in ast.unparse(live_lookup_branch.orelse)
+    get_contract_calls = [
+        node
+        for node in ast.walk(operation_fn)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get_contract"
+    ]
+    assert len(get_contract_calls) == 1
+
+    compatibility = ast.unparse(_function(tree, "retry_local_task"))
+    assert "_retry_local_task_operation(store, contract_id)" in compatibility
+    assert "frozen_contract" not in compatibility
+
+    collector_text = (
+        Path(__file__).parents[2] / "src/aigineering/cli/_task_batch.py"
+    ).read_text(encoding="utf-8")
+    assert "_RetrySnapshotConflict" not in collector_text
+    assert "Task retry snapshot unavailable" not in collector_text
+    assert "query_unavailable" not in collector_text

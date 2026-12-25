@@ -791,12 +791,10 @@ def _schedule_rejected_recovery(
     publisher = candidate_publishers.get("recovery.publish.v1")
     from aigineering.plugins.recovery_history import capture_recovery_history
 
-    ancestor_source_bindings = None
     recovery_snapshot = None
     if source_binding is not None:
         from aigineering.task_diagnostics import (
             TaskDiagnosticError,
-            task_recovery_ancestor_source_bindings,
             task_recovery_source_binding,
         )
 
@@ -836,14 +834,6 @@ def _schedule_rejected_recovery(
                     raise TaskDiagnosticError("recovery_source_snapshot_mismatch")
             source_binding = proven_binding
             source_record_ids = tuple(proven_binding["witness_record_ids"])
-            try:
-                ancestor_source_bindings = task_recovery_ancestor_source_bindings(
-                    store, contract.id, query_context=query
-                )
-            except TaskDiagnosticError:
-                # The current failure is authenticated, so malformed prior history
-                # is an unsupported method disposition; it cannot authorize work.
-                ancestor_source_bindings = {}
             recovery_snapshot = snapshot
     recovery = schedule_projection_recovery(
         store,
@@ -853,7 +843,6 @@ def _schedule_rejected_recovery(
         candidate_raw=candidate_raw,
         rejections=rejections,
         source_binding=source_binding,
-        ancestor_source_bindings=ancestor_source_bindings,
         recovery_snapshot=recovery_snapshot,
         include_disposition=True,
     )

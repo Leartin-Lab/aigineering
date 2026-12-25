@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 
 from aigineering.core.activation import activation_names
 from aigineering.core.asset_versions import replacement_claim_payload
@@ -32,7 +37,165 @@ from aigineering.protocol.wire import (
     trace_entry_to_dict,
 )
 
+MIN_SUPPORTED_SCHEMA_VERSION = 24
 CURRENT_SCHEMA_VERSION = 24
+
+
+class UnsupportedSchemaVersionError(ValueError, RuntimeError):
+    """The database schema version cannot be opened by the default reader."""
+
+
+def _is_integer_version(version: object) -> bool:
+    return isinstance(version, int) and not isinstance(version, bool)
+
+
+def is_supported_schema_version(version: int) -> bool:
+    """Default open range: MIN_SUPPORTED_SCHEMA_VERSION <= version <= CURRENT."""
+    return _is_integer_version(version) and (
+        MIN_SUPPORTED_SCHEMA_VERSION <= version <= CURRENT_SCHEMA_VERSION
+    )
+
+
+def _future_schema_version_error(version: int) -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        f"SQLite schema version {version} is newer than supported "
+        f"version {CURRENT_SCHEMA_VERSION}. Refusing to open — this build "
+        "cannot read a newer database. Back up the Store and use a newer "
+        "runtime or the explicit offline upgrade entry after installing it."
+    )
+
+
+def _old_schema_version_error(version: int) -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        f"SQLite schema version {version} is older than the supported minimum "
+        f"version {MIN_SUPPORTED_SCHEMA_VERSION}. Refusing to open — back up "
+        "the Store and use the explicit offline upgrade entry "
+        "(open_store_for_offline_upgrade) to migrate it first."
+    )
+
+
+def _missing_schema_version_error() -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        "SQLite database has a missing or non-integer schema version. "
+        "Refusing to open — back up the Store, verify the database, and use "
+        "the explicit offline upgrade entry only for a supported initialized "
+        "Store."
+    )
+
+
+def _uninitialized_schema_version_error() -> UnsupportedSchemaVersionError:
+    return UnsupportedSchemaVersionError(
+        "SQLite file does not contain a supported initialized Store. "
+        "Refusing to open — back up the Store and verify the schema version "
+        "before using the explicit offline upgrade entry."
+    )
+
+
+def _unsupported_schema_version_error(version: int) -> UnsupportedSchemaVersionError:
+    if _is_integer_version(version) and version > CURRENT_SCHEMA_VERSION:
+        return _future_schema_version_error(version)
+    if _is_integer_version(version):
+        return _old_schema_version_error(version)
+    return _missing_schema_version_error()
+
+
+def _ensure_supported_schema_version(version: int) -> int:
+    if not is_supported_schema_version(version):
+        raise _unsupported_schema_version_error(version)
+    return version
+
+
+def _ensure_offline_upgrade_schema_version(version: int) -> int:
+    if not _is_integer_version(version):
+        raise _missing_schema_version_error()
+    if version > CURRENT_SCHEMA_VERSION:
+        raise _future_schema_version_error(version)
+    if version < 1:
+        raise _uninitialized_schema_version_error()
+    return version
+
+
+def _strict_schema_version(connection: sqlite3.Connection) -> int:
+    try:
+        rows = connection.execute("SELECT version FROM schema_version").fetchall()
+    except sqlite3.Error as exc:
+        raise _missing_schema_version_error() from exc
+    if not rows:
+        raise _missing_schema_version_error()
+    versions = [row[0] for row in rows]
+    if any(not _is_integer_version(version) for version in versions):
+        raise _missing_schema_version_error()
+    return max(versions)
+
+
+def _has_pending_wal(path: Path) -> bool:
+    wal = Path(f"{path}-wal")
+    try:
+        return wal.is_file() and wal.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _copy_database_for_readonly(path: Path, destination: Path) -> Path:
+    """Copy db + WAL only; never open/copy ``-shm`` in-process.
+
+    SQLite WAL locks live on the ``-shm`` inode. Reading or copying that file
+    through a plain fd and closing it can drop this process's POSIX record
+    locks, letting another connection checkpoint and delete a live WAL. The
+    copy is only used when no ``-shm`` exists (so no live SQLite WAL
+    connection can be attached), and SQLite rebuilds a private shm for the
+    copy from the copied db + WAL.
+    """
+    copy = destination / path.name
+    shutil.copyfile(path, copy)
+    wal = Path(f"{path}-wal")
+    if wal.is_file():
+        shutil.copyfile(wal, Path(f"{copy}-wal"))
+    return copy
+
+
+@contextmanager
+def safe_readonly_connection(db_path: str | Path) -> Iterator[sqlite3.Connection]:
+    """Open a read-only connection without writing into the source directory.
+
+    A clean Store (no non-empty ``-wal``) opens the original with
+    ``immutable=1``; that creates no sidecars and is safe because no pending
+    WAL frames exist. When live WAL sidecars exist, open the original with
+    ``mode=ro`` so SQLite participates in the existing WAL/SHM lock protocol
+    without creating files. Only a pending WAL without ``-shm`` (no live WAL
+    connection can exist) is copied into a private temporary directory.
+    """
+    path = Path(db_path)
+    wal = Path(f"{path}-wal")
+    shm = Path(f"{path}-shm")
+    if shm.exists() and wal.exists():
+        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    elif _has_pending_wal(path):
+        with tempfile.TemporaryDirectory(prefix="aigineering-readonly-") as tmp:
+            copy = _copy_database_for_readonly(path, Path(tmp))
+            connection = sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                yield connection
+            finally:
+                connection.close()
+        return
+    else:
+        connection = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True
+        )
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def read_schema_version_readonly(db_path: str | Path) -> int:
+    """Read the stored version without creating WAL/SHM or modifying the file."""
+    try:
+        with safe_readonly_connection(db_path) as connection:
+            return _strict_schema_version(connection)
+    except sqlite3.Error as exc:
+        raise _missing_schema_version_error() from exc
 
 
 class SQLiteMigrator:
@@ -499,34 +662,69 @@ class SQLiteMigrator:
 
 def _supported_schema_version(migrator: SQLiteMigrator) -> int:
     current = migrator.current_schema_version()
+    if not _is_integer_version(current):
+        raise _missing_schema_version_error()
     if current > CURRENT_SCHEMA_VERSION:
-        raise RuntimeError(
-            f"SQLite schema version {current} is newer than supported "
-            f"version {CURRENT_SCHEMA_VERSION}. Refusing to open — "
-            "this build cannot read a newer database."
-        )
+        raise _future_schema_version_error(current)
     return current
 
 
-def initialize_sqlite_schema(connection: sqlite3.Connection, store) -> None:
-    """Create or upgrade the Store in one transaction, including projections."""
+def _has_user_schema_objects(connection: sqlite3.Connection) -> bool:
+    """Return whether any non-internal SQLite schema object already exists.
+
+    GLOB is case-sensitive and treats ``_`` literally, so only SQLite's own
+    lowercase ``sqlite_*`` internal objects (including autoindexes and
+    ``sqlite_sequence``) are ignored.
+    """
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE name IS NOT NULL "
+        "AND name NOT GLOB 'sqlite_*' LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
+def _initialize_schema_locked(connection: sqlite3.Connection, store) -> None:
+    """Decide and apply schema initialization under the writer lock."""
     migrator = SQLiteMigrator(connection, store)
     version_table = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
     ).fetchone()
-    current = _supported_schema_version(migrator) if version_table is not None else 0
+    if version_table is None:
+        if _has_user_schema_objects(connection):
+            raise _missing_schema_version_error()
+        current = 0
+        connection.execute(DDL_CREATE_SCHEMA_VERSION)
+    else:
+        current = _strict_schema_version(connection)
+        if current > CURRENT_SCHEMA_VERSION:
+            raise _future_schema_version_error(current)
+        if current < 1:
+            raise _missing_schema_version_error()
+        if current < MIN_SUPPORTED_SCHEMA_VERSION and not getattr(
+            store, "_allow_offline_upgrade", False
+        ):
+            raise _old_schema_version_error(current)
     if current == CURRENT_SCHEMA_VERSION:
         migrator.create_tables()
         return
+    migrator.create_tables()
+    migrator.run_migrations(current)
+    store._rebuild_asset_graph_projection()
 
+
+def initialize_sqlite_schema(connection: sqlite3.Connection, store) -> None:
+    """Create or upgrade the Store in one writer transaction."""
+    migrator = SQLiteMigrator(connection, store)
+    version_table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+    ).fetchone()
+    if version_table is not None:
+        # Advisory pre-lock validation for an existing version table; the
+        # writer transaction below re-reads all schema state before deciding.
+        _supported_schema_version(migrator)
     with connection:
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute(DDL_CREATE_SCHEMA_VERSION)
-        current = _supported_schema_version(migrator)
-        if current < CURRENT_SCHEMA_VERSION:
-            migrator.create_tables()
-            migrator.run_migrations(current)
-            store._rebuild_asset_graph_projection()
+        _initialize_schema_locked(connection, store)
 
 
 def current_schema_version(connection: sqlite3.Connection) -> int:

@@ -2,15 +2,40 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 import pytest
+from conftest import candidate_runtime
 
 from aigineering.core.projection_context import EffectProjectionContext
+from aigineering.core.sqlite_store import SQLiteStore
 from aigineering.protocol.runtime_record import create_runtime_record
+from aigineering.protocol.types import Asset
 from aigineering.task_view_query import (
     TaskViewQueryMismatch,
     load_task_view_query_context,
 )
 from test_cli_task_board import _signed_fixture
+
+
+def _assert_no_open_transaction(store: SQLiteStore) -> None:
+    with store.read_transaction():
+        pass
+
+
+def _concurrent_store_pair(tmp_path):
+    path = tmp_path / "concurrent-query.sqlite"
+    store = SQLiteStore(path)
+    setup = candidate_runtime(store)
+    other = SQLiteStore(path)
+    publisher = candidate_runtime(
+        other,
+        genesis=setup.genesis,
+        actor_key=setup.actor_key,
+        signer=setup.signer,
+    )
+    return store, other, publisher
 
 
 def test_query_context_preserves_real_revision_order_and_is_read_only(
@@ -93,6 +118,156 @@ def test_query_context_rejects_change_during_claim_history_read(tmp_path, monkey
             load_task_view_query_context(store)
     finally:
         store.close()
+
+
+def test_query_context_keeps_one_snapshot_when_independent_connection_commits(
+    tmp_path, monkeypatch
+):
+    store, other, publisher = _concurrent_store_pair(tmp_path)
+    try:
+        revision = store.get_runtime_revision()
+        original = store.get_claim_history_contract_ids
+        published = []
+
+        def commit_during_capture():
+            claim_ids = original()
+            published.append(
+                publisher.accept_asset(
+                    Asset(id="ignored", name="result", content="concurrent")
+                )
+            )
+            return claim_ids
+
+        monkeypatch.setattr(
+            store, "get_claim_history_contract_ids", commit_during_capture
+        )
+        context = load_task_view_query_context(store)
+        asset = published[0]
+        assert context.revision == revision
+        assert context.get_asset(asset.id) is None
+        assert all(item <= context.revision for item, _ in context.runtime_records)
+        assert tuple(record for _, record in context.runtime_records) == (
+            context.effect_projection.runtime_records
+        )
+        assert store.get_asset(asset.id) == asset
+        assert store.get_runtime_revision() > context.revision
+        with store.read_transaction():
+            assert store.get_asset(asset.id) == asset
+    finally:
+        other.close()
+        store.close()
+
+
+def test_query_context_read_snapshot_does_not_block_independent_writer(
+    tmp_path, monkeypatch
+):
+    store, other, publisher = _concurrent_store_pair(tmp_path)
+    try:
+        revision = store.get_runtime_revision()
+        original = store.get_claim_history_contract_ids
+        started, finished = Event(), Event()
+        published = []
+
+        def writer():
+            started.set()
+            published.append(
+                publisher.accept_asset(
+                    Asset(id="ignored", name="result", content="threaded")
+                )
+            )
+            finished.set()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = []
+
+            def wait_for_concurrent_commit():
+                claim_ids = original()
+                pending.append(pool.submit(writer))
+                assert started.wait(5)
+                assert finished.wait(5)
+                pending[0].result(timeout=5)
+                return claim_ids
+
+            monkeypatch.setattr(
+                store, "get_claim_history_contract_ids", wait_for_concurrent_commit
+            )
+            context = load_task_view_query_context(store)
+        asset = published[0]
+        assert context.revision == revision
+        assert context.get_asset(asset.id) is None
+        assert store.get_asset(asset.id) == asset
+    finally:
+        other.close()
+        store.close()
+
+
+def test_query_context_reuses_outer_transaction_and_releases_own_snapshot(
+    tmp_path, monkeypatch
+):
+    store, other, publisher = _concurrent_store_pair(tmp_path)
+    try:
+        revision = store.get_runtime_revision()
+        original = store.get_claim_history_contract_ids
+        published = []
+
+        def commit_during_outer_snapshot():
+            claim_ids = original()
+            published.append(
+                publisher.accept_asset(
+                    Asset(id="ignored", name="result", content="outer")
+                )
+            )
+            return claim_ids
+
+        monkeypatch.setattr(
+            store, "get_claim_history_contract_ids", commit_during_outer_snapshot
+        )
+        with store.read_transaction():
+            context = load_task_view_query_context(store)
+            assert context.revision == revision
+            assert store.get_runtime_revision() == revision
+        asset = published[0]
+        assert context.get_asset(asset.id) is None
+        assert store.get_runtime_revision() > context.revision
+        assert store.get_asset(asset.id) == asset
+
+        def fail_capture():
+            raise LookupError("capture failed")
+
+        monkeypatch.setattr(store, "get_claim_history_contract_ids", fail_capture)
+        with pytest.raises(LookupError, match="capture failed"):
+            load_task_view_query_context(store)
+        _assert_no_open_transaction(store)
+        with store.read_transaction():
+            assert store.get_asset(asset.id) == asset
+        _assert_no_open_transaction(store)
+    finally:
+        other.close()
+        store.close()
+
+
+def test_query_context_holds_snapshot_on_memory_and_read_only_stores(tmp_path):
+    with SQLiteStore() as memory:
+        memory_setup = candidate_runtime(memory)
+        memory_setup.accept_asset(Asset(id="ignored", name="memory", content="value"))
+        revision = memory.get_runtime_revision()
+        assert load_task_view_query_context(memory).revision == revision
+        _assert_no_open_transaction(memory)
+        with memory.read_transaction():
+            assert load_task_view_query_context(memory).revision == revision
+        _assert_no_open_transaction(memory)
+
+    path = tmp_path / "read-only-query.sqlite"
+    with SQLiteStore(path) as writable:
+        setup = candidate_runtime(writable)
+        setup.accept_asset(Asset(id="ignored", name="disk", content="value"))
+        revision = writable.get_runtime_revision()
+    with SQLiteStore(path, read_only=True) as reader:
+        assert load_task_view_query_context(reader).revision == revision
+        _assert_no_open_transaction(reader)
+        with reader.read_transaction():
+            assert load_task_view_query_context(reader).revision == revision
+        _assert_no_open_transaction(reader)
 
 
 def test_snapshot_skips_absent_history_and_keeps_indexed_asset_facts(

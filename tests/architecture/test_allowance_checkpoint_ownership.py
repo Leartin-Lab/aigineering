@@ -16,7 +16,7 @@ def test_private_checkpoint_table_has_only_sqlite_adapter_owners():
     owners = {
         path.relative_to(package).as_posix()
         for path in package.rglob("*.py")
-        if "allowance_checkpoints" in path.read_text()
+        if "allowance_checkpoints" in path.read_text(encoding="utf-8")
     }
 
     assert owners == {"core/sqlite_schema.py", "core/sqlite_store.py"}
@@ -25,7 +25,7 @@ def test_private_checkpoint_table_has_only_sqlite_adapter_owners():
 def test_pure_raw_fold_has_no_store_or_sql_access():
     package, _ = _repo_paths()
     source = package / "core" / "causal_allowance.py"
-    tree = ast.parse(source.read_text())
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     fold = next(
         node
         for node in tree.body

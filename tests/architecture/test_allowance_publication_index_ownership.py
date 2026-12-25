@@ -15,8 +15,8 @@ def test_publication_relation_storage_has_only_sqlite_schema_and_store_owners():
     owners = {
         path.relative_to(package).as_posix()
         for path in package.rglob("*.py")
-        if "publication_head_members" in path.read_text()
-        or "publication_index_state" in path.read_text()
+        if "publication_head_members" in path.read_text(encoding="utf-8")
+        or "publication_index_state" in path.read_text(encoding="utf-8")
     }
 
     assert owners == {"core/sqlite_schema.py", "core/sqlite_store.py"}
@@ -25,7 +25,7 @@ def test_publication_relation_storage_has_only_sqlite_schema_and_store_owners():
 def test_pure_relation_requests_do_not_import_or_call_store_or_sql():
     package = _package()
     source = package / "core" / "allowance_publication_index.py"
-    tree = ast.parse(source.read_text())
+    tree = ast.parse(source.read_text(encoding="utf-8"))
 
     assert not any(
         isinstance(node, ast.ImportFrom)

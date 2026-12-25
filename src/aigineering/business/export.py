@@ -162,11 +162,20 @@ def export_bundle(
             with path.open("xb") as stream:
                 os.chmod(path, 0o600)
                 stream.write(data)
-        output.mkdir(mode=0o700)
-        reserved = True
-        # Rename over our own empty directory, never a preexisting user path.
-        staging.replace(output)
-        reserved = False
+        if os.name == "nt":
+            # Windows rename is an atomic no-replace publication: unlike
+            # replace(), it fails if another process already created output.
+            try:
+                staging.rename(output)
+            except FileExistsError as exc:
+                raise ValueError("export directory must not already exist") from exc
+        else:
+            # Reserve the final directory exclusively, then replace only our
+            # own empty reservation with the fully written sibling staging dir.
+            output.mkdir(mode=0o700)
+            reserved = True
+            staging.replace(output)
+            reserved = False
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         if reserved:

@@ -142,8 +142,8 @@ def test_configured_assets_and_root_share_one_candidate_and_exact_bindings(
         assets_by_name = {asset.name: asset for asset in commits[0].assets}
         source = assets_by_name["source"]
         skill = assets_by_name["_skill_content_guide"]
-        assert source.content == "input bytes: 雪\n"
-        assert skill.content == "Skill text with 雪."
+        assert source.content.replace("\r\n", "\n") == "input bytes: 雪\n"
+        assert skill.content.replace("\r\n", "\n") == "Skill text with 雪."
         assert source.promptable is False
         assert source.content_type == "text/x-configured-source"
         assert source.source_uri == "configured:test/source"

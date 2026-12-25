@@ -12,7 +12,10 @@ import json
 import logging
 import marshal
 import re
+import shutil
 import sqlite3
+import tempfile
+import time
 from contextlib import contextmanager, nullcontext
 from functools import wraps
 from threading import RLock, get_ident
@@ -57,8 +60,19 @@ from aigineering.core.store import _projection_index_digest
 from aigineering.core.sqlite_schema import FIRST_INPUT
 from aigineering.core.sqlite_migrations import (
     CURRENT_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION,
+    MIN_SUPPORTED_SCHEMA_VERSION as MIN_SUPPORTED_SCHEMA_VERSION,
+    UnsupportedSchemaVersionError as UnsupportedSchemaVersionError,
+    _copy_database_for_readonly,
+    _ensure_offline_upgrade_schema_version,
+    _ensure_supported_schema_version,
+    _has_pending_wal,
+    _strict_schema_version,
+    _unsupported_schema_version_error,
     current_schema_version,
     initialize_sqlite_schema,
+    is_supported_schema_version as is_supported_schema_version,
+    read_schema_version_readonly,
+    safe_readonly_connection,
 )
 from aigineering.core.sqlite_materialization import (
     asset_from_row,
@@ -203,6 +217,85 @@ def _connection_scope(method):
     return call
 
 
+def _readonly_connect_target(source_path: Path) -> tuple[str, str | None]:
+    """Return a read-only connect URI that never writes into source_path's dir.
+
+    A clean Store opens with ``immutable=1``. Existing WAL sidecars keep
+    ``mode=ro`` so SQLite joins the live WAL/SHM lock protocol without creating
+    files. Pending WAL without ``-shm`` uses a private temporary db+WAL copy
+    because ``mode=ro`` would create ``-shm`` next to the source.
+    """
+    if not _has_pending_wal(source_path):
+        # An open writer keeps both sidecars (possibly with an empty WAL), so
+        # use mode=ro there to keep live updates visible; a clean closed Store
+        # opens immutable=1 and creates nothing.
+        if Path(f"{source_path}-shm").exists() and Path(f"{source_path}-wal").exists():
+            return f"{source_path.as_uri()}?mode=ro", None
+        return f"{source_path.as_uri()}?mode=ro&immutable=1", None
+    if Path(f"{source_path}-shm").exists():
+        return f"{source_path.as_uri()}?mode=ro", None
+    temp_dir = tempfile.mkdtemp(prefix="aigineering-readonly-")
+    try:
+        copy = _copy_database_for_readonly(source_path, Path(temp_dir))
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    return f"{copy.resolve().as_uri()}?mode=ro", temp_dir
+
+
+def _enable_wal_mode(connection: sqlite3.Connection) -> None:
+    """Enable WAL, retrying the brief concurrent first-open mode race."""
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def _is_empty_uninitialized_database(path: Path) -> bool:
+    """Whether the file has no version table and no user schema objects yet.
+
+    A concurrent first open may observe the file created by the winning
+    initializer before its write transaction commits. Empty files and
+    internal-only SQLite objects are still safe to initialize under the
+    writer lock; a version table or any user object stays fail-closed.
+    """
+    try:
+        with safe_readonly_connection(path) as connection:
+            found = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name IS NOT NULL "
+                "AND (name = 'schema_version' OR name NOT GLOB 'sqlite_*') "
+                "LIMIT 1"
+            ).fetchone()
+    except sqlite3.Error:
+        return False
+    return found is None
+
+
+def _precheck_existing_database(path: Path, *, offline_upgrade: bool) -> None:
+    """Validate an existing database before mkdir, connect, WAL or migration."""
+    if not path.is_file():
+        raise UnsupportedSchemaVersionError(
+            f"SQLite Store path is not a regular file: {path}. Refusing to open — "
+            "back up the Store and verify the path before using the explicit "
+            "offline upgrade entry."
+        )
+    try:
+        version = read_schema_version_readonly(path)
+    except UnsupportedSchemaVersionError:
+        if not _is_empty_uninitialized_database(path):
+            raise
+        return
+    if offline_upgrade:
+        _ensure_offline_upgrade_schema_version(version)
+    else:
+        _ensure_supported_schema_version(version)
+
+
 class SQLiteStore:
     """SQLite-backed store implementing StoreProtocol.
 
@@ -217,39 +310,58 @@ class SQLiteStore:
         *,
         allowance_checkpoint_mode: str = "checkpoint",
         read_only: bool = False,
+        _allow_offline_upgrade: bool = False,
     ) -> None:
         if allowance_checkpoint_mode not in {"checkpoint", "reference"}:
             raise ValueError("unknown allowance checkpoint mode")
         self._allowance_checkpoint_mode = allowance_checkpoint_mode
         self._db_path = db_path
         self._read_only = read_only
+        self._allow_offline_upgrade = _allow_offline_upgrade
         self._read_snapshot = None
+        self._readonly_source_path: Path | None = None
+        self._readonly_temp_dir: str | None = None
 
         if read_only:
             source_path = Path(db_path).resolve()
             if not source_path.is_file():
                 raise FileNotFoundError("SQLite source database does not exist")
-            connect_path = f"{source_path.as_uri()}?mode=ro"
+            _precheck_existing_database(source_path, offline_upgrade=False)
+            self._readonly_source_path = source_path
+            connect_path, self._readonly_temp_dir = _readonly_connect_target(
+                source_path
+            )
         else:
             connect_path = db_path
-        if not read_only and db_path != ":memory:":
-            parent = Path(db_path).parent
-            if str(parent) and not parent.exists():
-                parent.mkdir(parents=True, exist_ok=True)
+            if db_path != ":memory:":
+                existing_path = Path(db_path)
+                if existing_path.exists():
+                    _precheck_existing_database(
+                        existing_path,
+                        offline_upgrade=_allow_offline_upgrade,
+                    )
+                else:
+                    parent = existing_path.parent
+                    if str(parent) and not parent.exists():
+                        parent.mkdir(parents=True, exist_ok=True)
 
-        self._conn = sqlite3.connect(
-            connect_path,
-            uri=read_only,
-            check_same_thread=False,
-            factory=_SerializedConnection,
-        )
+        try:
+            self._conn = sqlite3.connect(
+                connect_path,
+                uri=read_only,
+                check_same_thread=False,
+                factory=_SerializedConnection,
+            )
+        except Exception:
+            self._cleanup_readonly_temp_dir()
+            raise
         self._candidate_transaction_owner = None
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys=ON")
 
         # WAL only applies to file-backed databases; :memory: uses "memory" journal
         if not read_only and db_path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            _enable_wal_mode(self._conn)
 
         try:
             if read_only:
@@ -258,6 +370,7 @@ class SQLiteStore:
                 initialize_sqlite_schema(self._conn, self)
         except Exception:
             self._conn.close()
+            self._cleanup_readonly_temp_dir()
             raise
 
     @_connection_scope
@@ -292,22 +405,32 @@ class SQLiteStore:
             return source.snapshot()
 
     def _validate_read_schema(self) -> None:
+        source_path = self._readonly_source_path or Path(self._db_path).resolve()
         try:
-            version = current_schema_version(self._conn)
-            tables = {
-                str(row[0])
-                for row in self._conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                )
-            }
+            with safe_readonly_connection(source_path) as connection:
+                version = _strict_schema_version(connection)
+                tables = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+        except UnsupportedSchemaVersionError:
+            raise
         except sqlite3.Error as exc:
-            raise ValueError(
-                "SQLite source database schema is incompatible for read-only snapshot"
+            raise UnsupportedSchemaVersionError(
+                "SQLite source database schema is incompatible for read-only "
+                "snapshot. Back up the Store and verify the schema version "
+                "before retrying."
             ) from exc
+        if not is_supported_schema_version(version):
+            raise _unsupported_schema_version_error(version)
         required_tables = {"assets", "contracts", "trace_events", "runtime_records"}
-        if version != CURRENT_SCHEMA_VERSION or not required_tables <= tables:
-            raise ValueError(
-                "SQLite source database schema is incompatible for read-only snapshot"
+        if not required_tables <= tables:
+            raise UnsupportedSchemaVersionError(
+                "SQLite source database schema is incompatible for read-only "
+                "snapshot. Back up the Store and verify the schema version "
+                "before retrying."
             )
 
     # ── Immutable runtime-record envelope ────────────────────────────────
@@ -3392,6 +3515,22 @@ class SQLiteStore:
                 self._read_snapshot = None
                 self._conn.rollback()
 
+    @contextmanager
+    def read_snapshot(self):
+        """Join an active transaction or hold one read snapshot for this interval."""
+        with self._conn.mutex:
+            if self._conn.in_transaction:
+                yield
+                return
+            self._conn.execute("BEGIN")
+            if self._read_only:
+                self._read_snapshot = object()
+            try:
+                yield
+            finally:
+                self._read_snapshot = None
+                self._conn.rollback()
+
     @_connection_scope
     def pinned_read_snapshot(self):
         """An opaque identity valid only inside this read-only transaction."""
@@ -4159,12 +4298,38 @@ class SQLiteStore:
     # Lifecycle
     # ------------------------------------------------------------------
 
+    def _cleanup_readonly_temp_dir(self) -> None:
+        temp_dir = self._readonly_temp_dir
+        self._readonly_temp_dir = None
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
     @_connection_scope
     def close(self) -> None:
         self._conn.close()
+        self._cleanup_readonly_temp_dir()
 
     def __enter__(self) -> "SQLiteStore":
         return self
 
     def __exit__(self, *args: object) -> None:
         self.close()
+
+
+def open_store_for_offline_upgrade(db_path: str | Path) -> SQLiteStore:
+    """Explicit offline migration entry for an existing local Store.
+
+    Only ``runtime_upgrade.upgrade_local_store`` (after its verified read-only
+    backup) and schema/upgrade tests may call this entry. Default
+    ``SQLiteStore(path)`` remains fail-closed for schemas below the reader floor.
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        raise UnsupportedSchemaVersionError(
+            f"SQLite Store does not exist as a regular file: {path}. Refusing "
+            "to upgrade — back up the Store and verify the path before using "
+            "the explicit offline upgrade entry."
+        )
+    version = read_schema_version_readonly(path)
+    _ensure_offline_upgrade_schema_version(version)
+    return SQLiteStore(str(path), _allow_offline_upgrade=True)

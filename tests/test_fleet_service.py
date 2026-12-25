@@ -5,7 +5,11 @@ import hashlib
 import os
 import stat
 import threading
-import fcntl
+
+if os.name == "posix":
+    import fcntl
+else:
+    fcntl = None
 from pathlib import Path
 
 import pytest
@@ -25,6 +29,11 @@ from aigineering.fleet_service import (
 )
 from aigineering.cli.main import cli
 import aigineering.fleet_service as fleet_service_module
+
+_requires_posix_fleet = pytest.mark.skipif(
+    os.name != "posix",
+    reason="Fleet process service and private mode-bit state are POSIX-only",
+)
 
 
 def _enable_fixture_factory_import(monkeypatch):
@@ -47,6 +56,7 @@ def test_service_requires_the_selected_workspace_default_store(tmp_path):
         canonical_service_store_path(tmp_path, ":memory:")
 
 
+@_requires_posix_fleet
 def test_start_rejects_custom_store_before_service_setup(tmp_path):
     config = tmp_path / "fleet.toml"
     config.write_text(
@@ -59,6 +69,7 @@ def test_start_rejects_custom_store_before_service_setup(tmp_path):
     assert not (tmp_path / ".aig" / "fleet-service").exists()
 
 
+@_requires_posix_fleet
 def test_start_requires_existing_default_store_before_registration(tmp_path):
     config = tmp_path / "fleet.toml"
     config.write_text(
@@ -119,6 +130,7 @@ def test_redis_preflight_failure_writes_no_registration_then_recovers(
     assert stop_service(tmp_path, wait_timeout=10).state == "stopped"
 
 
+@_requires_posix_fleet
 def test_start_rejects_llm_without_configured_environment_credential_before_setup(
     tmp_path, monkeypatch
 ):
@@ -147,6 +159,7 @@ def test_start_rejects_llm_without_configured_environment_credential_before_setu
 
 
 @pytest.mark.parametrize("state_kind", ["malformed", "symlink"])
+@_requires_posix_fleet
 def test_start_rejects_corrupt_or_unsafe_state_before_launch(
     tmp_path, monkeypatch, state_kind
 ):
@@ -206,6 +219,7 @@ def test_start_rejects_corrupt_or_unsafe_state_before_launch(
 
 
 @pytest.mark.parametrize("child_state", ["failed", "ready"])
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_parent_does_not_overwrite_child_state_after_process_launch(
     tmp_path, monkeypatch, child_state
 ):
@@ -264,6 +278,7 @@ def test_parent_does_not_overwrite_child_state_after_process_launch(
         assert result.worker_ids == ("service-worker",)
 
 
+@_requires_posix_fleet
 def test_adapters_are_constructed_before_process_launch(tmp_path, monkeypatch):
     from aigineering.core.sqlite_store import SQLiteStore
     from aigineering.local_identity import ensure_local_domain
@@ -309,6 +324,7 @@ def test_pull_gate_stops_new_admissions_but_preserves_admitted_call():
     assert gate.drained
 
 
+@_requires_posix_fleet
 def test_service_metadata_is_private_and_contains_no_task_state(tmp_path):
     path = tmp_path / ".aig" / "fleet-service" / "state.json"
     state = {
@@ -325,7 +341,8 @@ def test_service_metadata_is_private_and_contains_no_task_state(tmp_path):
         "safe_error": None,
     }
     write_service_metadata(path, state)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     persisted = json.loads(path.read_text())
     assert persisted == state
     assert not any(
@@ -386,6 +403,7 @@ def test_local_controls_are_useful_offline_and_do_not_initialize_workspace(
         assert not Path(".aig").exists()
 
 
+@_requires_posix_fleet
 def test_corrupt_service_metadata_fails_closed(tmp_path):
     service_dir = _service_dir(tmp_path)
     path = service_dir / "state.json"
@@ -409,6 +427,7 @@ def test_corrupt_service_metadata_fails_closed(tmp_path):
         status_service(tmp_path)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_live_generation_stop_uses_metadata_request_not_pid_signal(tmp_path):
     service_dir = _service_dir(tmp_path)
     lock_fd = _open_lock(service_dir / "owner.lock")
@@ -446,8 +465,7 @@ def test_live_generation_stop_uses_metadata_request_not_pid_signal(tmp_path):
 
 
 def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypatch):
-    service_dir = _service_dir(tmp_path)
-    state_path = service_dir / "state.json"
+    state_path = tmp_path / "state.json"
     generation = "e" * 32
     initial = {
         "schema": "aig-fleet-service-v1",
@@ -458,12 +476,20 @@ def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypa
         "registration_versions": [],
         "error_code": None,
     }
-    write_service_metadata(state_path, initial)
+    persisted_state = dict(initial)
+
+    def read_state(_path):
+        return dict(persisted_state)
+
+    def write_state(_path, payload):
+        persisted_state.clear()
+        persisted_state.update(payload)
+
+    monkeypatch.setattr(fleet_service_module, "read_service_metadata", read_state)
 
     ready_writer_entered = threading.Event()
     release_ready_writer = threading.Event()
     stop_writer_started = threading.Event()
-    original_write = fleet_service_module.write_service_metadata
 
     def pause_old_ready_write(path, payload):
         if (
@@ -472,7 +498,7 @@ def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypa
         ):
             ready_writer_entered.set()
             assert release_ready_writer.wait(timeout=2)
-        original_write(path, payload)
+        write_state(path, payload)
 
     monkeypatch.setattr(
         fleet_service_module, "write_service_metadata", pause_old_ready_write
@@ -507,15 +533,14 @@ def test_state_read_merge_write_serializes_ready_and_stopping(tmp_path, monkeypa
     assert not ready_writer.is_alive()
     assert not stopping_writer.is_alive()
 
-    state = read_service_metadata(state_path)
+    state = read_state(state_path)
     assert state is not None
     assert state["state"] == "stopping"
     assert state["active_slots"] == 1
 
 
-def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
-    service_dir = _service_dir(tmp_path)
-    state_path = service_dir / "state.json"
+def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
     generation = "f" * 32
     initial = {
         "schema": "aig-fleet-service-v1",
@@ -526,13 +551,23 @@ def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
         "registration_versions": [],
         "error_code": None,
     }
-    write_service_metadata(state_path, initial)
+    persisted_state = dict(initial)
+    monkeypatch.setattr(
+        fleet_service_module,
+        "read_service_metadata",
+        lambda _path: dict(persisted_state),
+    )
+    monkeypatch.setattr(
+        fleet_service_module,
+        "write_service_metadata",
+        lambda _path, payload: persisted_state.update(payload),
+    )
 
     fleet_service_module._update_state(
         state_path, initial, state="ready", active_slots=0
     )
 
-    state = read_service_metadata(state_path)
+    state = dict(persisted_state)
     assert state is not None
     assert state["state"] == "stopping"
     # Late slot accounting remains observable without reopening admission.
@@ -548,10 +583,9 @@ def test_late_ready_update_cannot_reopen_stopping_generation(tmp_path):
     ],
 )
 def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
-    tmp_path, terminal_state, active_slots, error_code
+    tmp_path, monkeypatch, terminal_state, active_slots, error_code
 ):
-    service_dir = _service_dir(tmp_path)
-    state_path = service_dir / "state.json"
+    state_path = tmp_path / "state.json"
     generation = "a" * 32
     terminal = {
         "schema": "aig-fleet-service-v1",
@@ -562,8 +596,21 @@ def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
         "registration_versions": ["registration-v1"],
         "error_code": error_code,
     }
-    write_service_metadata(state_path, terminal)
-    before = state_path.read_bytes()
+    persisted_state = dict(terminal)
+    writes = []
+    monkeypatch.setattr(
+        fleet_service_module,
+        "read_service_metadata",
+        lambda _path: dict(persisted_state),
+    )
+
+    def capture_write(_path, payload):
+        writes.append(dict(payload))
+        persisted_state.clear()
+        persisted_state.update(payload)
+
+    monkeypatch.setattr(fleet_service_module, "write_service_metadata", capture_write)
+    before = dict(persisted_state)
     gate = PullAdmissionGate()
 
     class ImmediateStopEvent:
@@ -586,9 +633,11 @@ def test_late_watcher_cannot_rewrite_terminal_service_snapshot(
 
     assert gate.closed
     assert stop_event.was_set
-    assert state_path.read_bytes() == before
+    assert persisted_state == before
+    assert writes == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_persistent_service_claims_domain_tasks_and_drains_without_reset(
     tmp_path, monkeypatch
 ):
@@ -709,6 +758,7 @@ def test_persistent_service_claims_domain_tasks_and_drains_without_reset(
         final.close()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_duplicate_start_and_restart_keep_exact_generation(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -762,6 +812,7 @@ def test_duplicate_start_and_restart_keep_exact_generation(tmp_path, monkeypatch
     assert stop_service(tmp_path, wait_timeout=10).state == "stopped"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_stop_gate_drains_admitted_invocation_and_blocks_later_claims(
     tmp_path, monkeypatch
 ):
@@ -853,6 +904,7 @@ def test_stop_gate_drains_admitted_invocation_and_blocks_later_claims(
         assert store.get_contract(tasks[1].id) is not None
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Fleet process locking is POSIX-only")
 def test_process_crash_preserves_active_claim_across_service_restart(
     tmp_path, monkeypatch
 ):

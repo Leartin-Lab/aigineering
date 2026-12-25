@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType
@@ -174,7 +175,16 @@ class TaskViewQueryContext:
 
 
 def load_task_view_query_context(store) -> TaskViewQueryContext:
-    """Capture each persisted fact family once from the caller's read snapshot."""
+    """Capture each persisted fact family once from a fixed read snapshot."""
+    read_scope = getattr(store, "read_snapshot", None)
+    if read_scope is None:
+        read_scope = getattr(store, "read_transaction", nullcontext)
+    with read_scope():
+        return _load_task_view_query_context(store)
+
+
+def _load_task_view_query_context(store) -> TaskViewQueryContext:
+    """Read task-view inputs inside the caller's read snapshot."""
     revision = store.get_runtime_revision()
     runtime_records = tuple(store.scan_runtime_records())
     if any(item_revision > revision for item_revision, _ in runtime_records):

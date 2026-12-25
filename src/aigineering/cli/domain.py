@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import click
-import sqlite3
 
 from aigineering.cli._common import (
     _output_json,
@@ -13,7 +12,10 @@ from aigineering.cli._common import (
 from aigineering.runtime_services import sync_runtime
 from aigineering.local_domain import initialize_local_domain
 from aigineering.core.domain import load_genesis
-from aigineering.runtime_upgrade import upgrade_local_store
+from aigineering.runtime_upgrade import (
+    describe_upgrade_failure,
+    upgrade_local_store,
+)
 
 
 @click.group("domain")
@@ -94,19 +96,49 @@ def domain_show(as_json: bool) -> None:
 
 
 @domain_group.command("upgrade")
-@click.option("--json", "as_json", is_flag=True)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Output JSON. Stop old writers first and keep the Store offline/quiescent.",
+)
 def domain_upgrade(as_json: bool) -> None:
-    """Back up and migrate an existing local SQLite Store schema."""
+    """Back up and migrate an existing local SQLite Store schema.
+
+    Stop all old writers and ensure the Store is offline and quiescent before
+    running this explicit offline upgrade. Missing, malformed, future and
+    unsupported Stores are rejected before any backup or writer is created.
+    """
     try:
         result = upgrade_local_store()
-    except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
-        message = str(exc)
+    except Exception as exc:
+        failure = describe_upgrade_failure(exc)
+        reason = str(failure["reason"])
+        message = str(failure["message"])
+        hints = list(failure["hints"])
+        backup = failure.get("backup")
+        warnings = list(failure.get("warnings", []))
         if as_json:
-            _output_json(
-                {"ok": False, "error": {"code": "upgrade_failed", "message": message}}
-            )
+            error: dict[str, object] = {
+                "code": "upgrade_failed",
+                "reason": reason,
+                "message": message,
+                "hints": hints,
+            }
+            if isinstance(backup, str):
+                error["backup"] = backup
+            if warnings:
+                error["warnings"] = warnings
+            _output_json({"ok": False, "error": error})
             raise click.exceptions.Exit(1) from exc
-        raise click.ClickException(message) from exc
+        lines = [f"Offline store upgrade failed ({reason}): {message}"]
+        if isinstance(backup, str):
+            lines.append(f"Backup: {backup}")
+        for warning in warnings:
+            lines.append(f"Warning: {warning}")
+        for hint in hints:
+            lines.append(f"Hint: {hint}")
+        raise click.ClickException("\n".join(lines)) from exc
 
     if as_json:
         _output_json({"ok": True, "data": result})

@@ -442,14 +442,19 @@ class TestTransactionalSubmit:
         )
 
     def test_sqlite_schema_version_migration_from_v0(self):
-        """SQLite store must support migration from v0 schema.
+        """A v0 database (no schema_version rows) must fail closed untouched.
 
         Gate: G3
         """
         import sqlite3
         import tempfile
         import os
-        from aigineering.core.sqlite_store import SQLiteStore, CURRENT_SCHEMA_VERSION
+        from pathlib import Path
+
+        from aigineering.core.sqlite_store import (
+            SQLiteStore,
+            UnsupportedSchemaVersionError,
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, "test.db")
@@ -460,13 +465,13 @@ class TestTransactionalSubmit:
             conn.execute("DELETE FROM schema_version")
             conn.commit()
             conn.close()
+            before = Path(db_path).read_bytes()
 
-            store2 = SQLiteStore(db_path=db_path)
-            assert store2.schema_version == CURRENT_SCHEMA_VERSION, (
-                f"G3/C1: v0 DB (no schema_version row) must migrate to "
-                f"v{CURRENT_SCHEMA_VERSION}, got v{store2.schema_version}"
-            )
-            store2.close()
+            with pytest.raises(UnsupportedSchemaVersionError) as info:
+                SQLiteStore(db_path=db_path)
+            assert isinstance(info.value, ValueError)
+            assert isinstance(info.value, RuntimeError)
+            assert Path(db_path).read_bytes() == before
 
     def test_unknown_schema_version_fails_closed(self):
         """SQLite store must fail closed on unknown schema version.
@@ -476,7 +481,12 @@ class TestTransactionalSubmit:
         import sqlite3
         import tempfile
         import os
-        from aigineering.core.sqlite_store import SQLiteStore
+        from pathlib import Path
+
+        from aigineering.core.sqlite_store import (
+            SQLiteStore,
+            UnsupportedSchemaVersionError,
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, "test.db")
@@ -485,17 +495,13 @@ class TestTransactionalSubmit:
             conn.execute("UPDATE schema_version SET version = 999")
             conn.commit()
             conn.close()
+            before = Path(db_path).read_bytes()
 
-            try:
+            with pytest.raises(UnsupportedSchemaVersionError) as info:
                 SQLiteStore(db_path=db_path)
-            except RuntimeError as e:
-                assert "newer than supported" in str(e), (
-                    f"G3/C1: RuntimeError must mention 'newer than supported', got: {e}"
-                )
-            else:
-                raise AssertionError(
-                    "G3/C1: SQLiteStore must raise RuntimeError on future schema version"
-                )
+            assert isinstance(info.value, RuntimeError)
+            assert "newer than supported" in str(info.value)
+            assert Path(db_path).read_bytes() == before
 
     def test_store_enforces_canonical_seal_on_write(self, store):
         """Store must verify canonical seal (not just non-empty check).

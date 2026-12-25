@@ -19,7 +19,7 @@ from aigineering.core.provenance import sign_asset
 from aigineering.core.ids import hash_asset_content, hash_asset_definition
 from aigineering.core.signing import Ed25519Signer
 from aigineering.core.sqlite_migrations import CURRENT_SCHEMA_VERSION
-from aigineering.core.sqlite_store import SQLiteStore
+from aigineering.core.sqlite_store import SQLiteStore, open_store_for_offline_upgrade
 from aigineering.core.verification import check_sensitive_input_policy
 from aigineering.plugins.task_semantics import continuation_contract, method_contract
 from aigineering.protocol.actions import WorkerAction
@@ -429,7 +429,7 @@ def test_schema_18_marker_preserves_schema_17_facts_and_materializations(tmp_pat
     store._conn.commit()
     store.close()
 
-    reopened = SQLiteStore(path)
+    reopened = open_store_for_offline_upgrade(path)
     try:
         assert reopened.schema_version == CURRENT_SCHEMA_VERSION == 24
         assert (

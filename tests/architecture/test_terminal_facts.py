@@ -94,7 +94,7 @@ def test_lifecycle_module_is_the_only_terminal_record_constructor():
     for path in package_root.rglob("*.py"):
         if path == owner:
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.Call):
                 continue
             name = getattr(node.func, "id", getattr(node.func, "attr", ""))

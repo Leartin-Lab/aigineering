@@ -69,6 +69,51 @@ def _set_phase(phase: str) -> None:
     _ACTIVE_PHASE = phase if phase in _FAILURE_PHASES else "unknown"
 
 
+def _smoke_environment(mode: str, source: dict[str, str]) -> dict[str, str]:
+    """Keep only runtime-neutral variables, plus Redis address in Redis mode."""
+    excluded_credentials = {
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "AIGINEERING_API_KEY",
+    }
+    env = {
+        key: value
+        for key, value in source.items()
+        if key not in excluded_credentials
+        and not key.startswith(("AIG_", "AIGINEERING_", "PYTHONPATH", "PYTHONHOME"))
+    }
+    redis_url = source.get("AIGINEERING_REDIS_URL")
+    if mode == "redis" and redis_url:
+        env["AIGINEERING_REDIS_URL"] = redis_url
+    return env
+
+
+def _validate_installed_origin(
+    module_path: str,
+    site_packages: list[str],
+    *,
+    venv_dir: Path,
+    source_root: Path,
+    actual_version: str,
+    expected_version: str,
+) -> Path:
+    resolved = Path(module_path).resolve()
+    venv_resolved = venv_dir.resolve()
+    roots = [Path(item).resolve() for item in site_packages]
+    if resolved.is_relative_to(source_root.resolve()):
+        raise RuntimeError("installed import resolved inside source tree")
+    if not resolved.is_relative_to(venv_resolved) or not any(
+        resolved.is_relative_to(root) for root in roots
+    ):
+        raise RuntimeError("installed import did not resolve under venv site-packages")
+    if actual_version != expected_version:
+        raise RuntimeError(
+            f"installed version {actual_version!r} != {expected_version!r}"
+        )
+    return resolved
+
+
 def _safe_failure_payload(
     *,
     run_id: str,
@@ -999,15 +1044,259 @@ def bulk_cancel_smoke(
     }
 
 
+def local_upgrade_smoke(
+    aig: Path,
+    python: Path,
+    *,
+    legacy_wheel: Path,
+    current_wheel_sha256: str,
+    cwd: Path,
+    env: dict[str, str],
+    evidence_dir: Path,
+) -> dict:
+    """Upgrade real schema-21 signed facts created by the installed v0.5.14 wheel."""
+    workspace = cwd / "offline-upgrade-workspace"
+    workspace.mkdir()
+    database = workspace / ".aig" / "store.db"
+    database.parent.mkdir()
+    legacy_venv = cwd / "legacy-venv"
+    venv.EnvBuilder(with_pip=True, clear=True).create(legacy_venv)
+    legacy_bin = legacy_venv / ("Scripts" if os.name == "nt" else "bin")
+    suffix = ".exe" if os.name == "nt" else ""
+    legacy_python = legacy_bin / f"python{suffix}"
+    legacy_aig = legacy_bin / f"aig{suffix}"
+    run(
+        [
+            str(legacy_python),
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            str(legacy_wheel),
+        ],
+        cwd=cwd,
+        env=env,
+    )
+    legacy_env = dict(env)
+    legacy_env["AIG_ACTOR_KEY_FILE"] = str(
+        workspace / ".aig" / "identity" / "root.ed25519"
+    )
+    seed = (
+        "import aigineering,json,site,sys\n"
+        "from aigineering.core.control_plane import "
+        "build_control_plane_asset,build_control_plane_contract\n"
+        "from aigineering.core.candidate_publisher import publish_effects\n"
+        "from aigineering.core.sqlite_store import SQLiteStore\n"
+        "from aigineering.local_identity import ensure_local_domain,load_actor_signer\n"
+        "from aigineering.protocol.effect_builders import "
+        "asset_proposal_effect,contract_declaration_effect\n"
+        "path=sys.argv[1]\n"
+        "with SQLiteStore(path) as store:\n"
+        "    genesis=ensure_local_domain(store)\n"
+        "    signer=load_actor_signer()\n"
+        "    actor_key=next(k for k in genesis.root_keys if k.public_key==signer.signer_id)\n"
+        "    asset=build_control_plane_asset(name='legacy-source',"
+        "content='signed by installed v0.5.14 wheel')\n"
+        "    asset_decision=publish_effects(store,store,genesis,actor_key,signer,"
+        "(asset_proposal_effect(asset),),idempotency_key='installed-smoke-legacy-asset')\n"
+        "    task=build_control_plane_contract(name='installed-legacy-upgrade',"
+        "inputs=('legacy-source',),outputs=('legacy-result',),activation='legacy-source')\n"
+        "    effect=contract_declaration_effect(task)\n"
+        "    decision=publish_effects(store,store,genesis,actor_key,signer,(effect,),"
+        "idempotency_key='installed-smoke-legacy-task')\n"
+        "    revision=store.get_runtime_revision()\n"
+        "    replay=publish_effects(store,store,genesis,actor_key,signer,(effect,),"
+        "idempotency_key='installed-smoke-legacy-task')\n"
+        "    records=[r.id for _,r in store.scan_runtime_records()]\n"
+        "    if not asset_decision.accepted or not decision.accepted:\n"
+        "        raise RuntimeError('legacy signed fixture publication failed')\n"
+        "    if not replay.accepted or replay.candidate_id!=decision.candidate_id:\n"
+        "        raise RuntimeError('legacy signed fixture publication/replay failed')\n"
+        "    if store.get_runtime_revision()!=revision:\n"
+        "        raise RuntimeError('legacy exact replay appended runtime records')\n"
+        "    print(json.dumps({'producer_version':aigineering.__version__,"
+        "'producer_module':aigineering.__file__,'site_packages':site.getsitepackages(),"
+        "'schema_version':store.schema_version,"
+        "'contract_id':task.id,'runtime_revision':revision,"
+        "'runtime_record_ids':records,'exact_replay':'passed'}))\n"
+    )
+    seeded = json.loads(
+        run(
+            [str(legacy_python), "-c", seed, str(database)],
+            cwd=cwd,
+            env=legacy_env,
+        )
+    )
+    legacy_module = Path(seeded.get("producer_module", "")).resolve()
+    legacy_site_packages = [
+        Path(path).resolve() for path in seeded.get("site_packages", [])
+    ]
+    if (
+        seeded.get("producer_version") != "0.5.14"
+        or not legacy_module.is_relative_to(legacy_venv.resolve())
+        or not any(
+            legacy_module.is_relative_to(site_path)
+            for site_path in legacy_site_packages
+        )
+        or seeded.get("schema_version") != 21
+        or not seeded.get("runtime_record_ids")
+    ):
+        raise RuntimeError("v0.5.14 wheel did not create a populated schema-21 Store")
+    if not legacy_aig.is_file():
+        raise RuntimeError("v0.5.14 wheel did not install its CLI entry point")
+    contract_id = seeded["contract_id"]
+    upgraded = json_command(
+        aig,
+        ["-C", str(workspace), "domain", "upgrade"],
+        cwd=cwd,
+        env=env,
+    )
+    data = upgraded.get("data", {})
+    backup_value = data.get("backup")
+    if not isinstance(backup_value, str) or not backup_value:
+        raise RuntimeError("installed offline upgrade omitted its backup identity")
+    backup = Path(backup_value)
+    if not backup.is_absolute():
+        backup = workspace / backup
+    if (
+        upgraded.get("ok") is not True
+        or data.get("from_version") != seeded["schema_version"]
+        or not backup.is_file()
+        or backup.parent != database.parent / "backups"
+    ):
+        raise RuntimeError("installed offline upgrade did not create its backup")
+    check = (
+        "import json,sqlite3,sys\n"
+        "from aigineering.core.sqlite_migrations import CURRENT_SCHEMA_VERSION\n"
+        "from aigineering.core.sqlite_store import SQLiteStore\n"
+        "database,backup,contract_id=sys.argv[1:]\n"
+        "def version(path):\n"
+        " c=sqlite3.connect(path); v=c.execute('SELECT MAX(version) FROM schema_version').fetchone()[0]; c.close(); return v\n"
+        "with SQLiteStore(database) as store:\n"
+        " assert store.get_contract(contract_id) is not None\n"
+        " ids=[r.id for _,r in store.scan_runtime_records()]\n"
+        "print(json.dumps({'version':version(database),'backup_version':version(backup),"
+        "'contract_present':True,'record_count':len(ids)}))\n"
+    )
+    checked = json.loads(
+        run(
+            [str(python), "-c", check, str(database), str(backup), contract_id],
+            cwd=cwd,
+            env=env,
+        )
+    )
+    if (
+        checked.get("version") != 24
+        or checked.get("backup_version") != seeded["schema_version"]
+        or checked.get("contract_present") is not True
+        or checked.get("record_count", 0) < 1
+    ):
+        raise RuntimeError("offline upgrade did not preserve schema-21 facts")
+    verify_records = (
+        "import json,sys; from aigineering.core.sqlite_store import SQLiteStore; "
+        "s=SQLiteStore(sys.argv[1]); print(json.dumps([r.id for _,r in "
+        "s.scan_runtime_records()])); s.close()"
+    )
+    expected_records = seeded["runtime_record_ids"]
+    actual_records = json.loads(
+        run([str(python), "-c", verify_records, str(database)], cwd=cwd, env=env)
+    )
+    if actual_records != expected_records:
+        raise RuntimeError("offline upgrade changed signed runtime record identities")
+    audit = json_command(
+        aig,
+        ["-C", str(workspace), "task", "audit", contract_id],
+        cwd=cwd,
+        env=env,
+    )
+    if (
+        audit.get("task", {}).get("contract_id") != contract_id
+        or audit.get("task", {}).get("status") != "ready"
+        or audit.get("task", {}).get("integrity", {}).get("status") != "passed"
+    ):
+        raise RuntimeError("upgraded Store audit did not preserve the signed task")
+    rebuilt = diagnostic(
+        python,
+        database,
+        evidence_dir / "local-upgrade-rebuild",
+        cwd=cwd,
+        env=env,
+    )
+    if rebuilt.get("status") != "passed":
+        raise RuntimeError("upgraded Store reconstruction did not pass")
+    reopened_records = json.loads(
+        run([str(python), "-c", verify_records, str(database)], cwd=cwd, env=env)
+    )
+    if reopened_records != expected_records:
+        raise RuntimeError("reopened upgraded Store changed signed runtime records")
+    legacy_digest = hashlib.sha256(legacy_wheel.read_bytes()).hexdigest()
+    return {
+        "offline_upgrade": "passed",
+        "backup_schema": checked["backup_version"],
+        "upgraded_schema": checked["version"],
+        "legacy_wheel_version": "0.5.14",
+        "legacy_wheel_sha256": legacy_digest,
+        "legacy_schema": seeded["schema_version"],
+        "current_wheel_sha256": current_wheel_sha256,
+        "signed_facts_preserved": len(expected_records),
+        "exact_replay": seeded["exact_replay"],
+        "audit": "passed",
+        "reconstruction": "passed",
+        "reopen": "passed",
+    }
+
+
+def run_offline_upgrade_smoke(
+    aig: Path,
+    python: Path,
+    *,
+    mode: str,
+    legacy_wheel: Path,
+    current_wheel_sha256: str,
+    cwd: Path,
+    env: dict[str, str],
+    evidence_dir: Path,
+) -> dict:
+    """Run the local-file upgrade case in either installed-smoke mode."""
+    if mode not in {"local", "redis"}:
+        raise ValueError(f"unsupported installed-smoke mode: {mode}")
+    local_env = _smoke_environment("local", env)
+    result = local_upgrade_smoke(
+        aig,
+        python,
+        legacy_wheel=legacy_wheel,
+        current_wheel_sha256=current_wheel_sha256,
+        cwd=cwd,
+        env=local_env,
+        evidence_dir=evidence_dir,
+    )
+    _write_result_evidence(
+        evidence_dir=evidence_dir,
+        private_results_dir=cwd.parent / f"{cwd.name}-private-results",
+        workdir=cwd,
+        scenario="local-offline-upgrade",
+        payload=result,
+    )
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--legacy-wheel", type=Path, required=True)
     parser.add_argument("--expected-version", required=True)
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path)
+    parser.add_argument(
+        "--mode",
+        choices=("local", "redis"),
+        default="redis",
+        help="run core local Store checks only, or include Redis-specific helpers",
+    )
     options = parser.parse_args()
 
     wheel = options.wheel
+    legacy_wheel = options.legacy_wheel
     source_root = options.source_root
     run_id = uuid.uuid4().hex
     revision = os.environ.get("GITHUB_SHA", "")
@@ -1023,6 +1312,7 @@ def main() -> int:
         _set_phase("input_validation")
         try:
             wheel = wheel.resolve()
+            legacy_wheel = legacy_wheel.resolve()
             source_root = source_root.resolve()
         except (OSError, RuntimeError) as error:
             raise SmokeFailure(
@@ -1031,6 +1321,10 @@ def main() -> int:
             ) from error
         if not wheel.is_file():
             raise SmokeFailure("required wheel is missing", error_code="missing_input")
+        if not legacy_wheel.is_file():
+            raise SmokeFailure(
+                "required legacy wheel is missing", error_code="missing_input"
+            )
         digest = hashlib.sha256()
         try:
             with wheel.open("rb") as wheel_stream:
@@ -1048,45 +1342,55 @@ def main() -> int:
         executable_suffix = ".exe" if os.name == "nt" else ""
         python = venv_bin / f"python{executable_suffix}"
         aig = venv_bin / f"aig{executable_suffix}"
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith(("AIG_", "AIGINEERING_", "PYTHONPATH", "PYTHONHOME"))
-        }
-        # Preserve only the infrastructure address, never provider credentials.
-        if os.environ.get("AIGINEERING_REDIS_URL"):
-            env["AIGINEERING_REDIS_URL"] = os.environ["AIGINEERING_REDIS_URL"]
+        # Preserve the Redis address only in Redis mode, never in local mode
+        # and never preserve provider credentials.
+        env = _smoke_environment(options.mode, dict(os.environ))
 
         _set_phase("wheel_install")
         install = [str(python), "-m", "pip", "install", "--disable-pip-version-check"]
         run([*install, str(wheel)], cwd=workdir, env=env)
         _set_phase("installed_import")
-        module_path = run(
-            [
-                str(python),
-                "-c",
-                "import aigineering; print(aigineering.__file__); print(aigineering.__version__)",
-            ],
-            cwd=workdir,
-            env=env,
-        ).splitlines()
-        if len(module_path) != 2 or Path(module_path[0]).resolve().is_relative_to(
-            source_root
-        ):
-            raise RuntimeError(
-                f"installed import resolved inside source tree: {module_path}"
+        origin_command = (
+            "import aigineering,json,site,sys; "
+            "print(json.dumps({'module':aigineering.__file__,"
+            "'version':aigineering.__version__,'site_packages':site.getsitepackages()}))"
+        )
+        origin = json.loads(
+            run(
+                [str(python), "-c", origin_command],
+                cwd=workdir,
+                env=env,
             )
-        if module_path[1] != options.expected_version:
-            raise RuntimeError(
-                f"installed version {module_path[1]!r} != {options.expected_version!r}"
-            )
+        )
+        module_path = _validate_installed_origin(
+            origin["module"],
+            origin["site_packages"],
+            venv_dir=venv_dir,
+            source_root=source_root,
+            actual_version=origin["version"],
+            expected_version=options.expected_version,
+        )
 
         from installed_acceptance_smoke import installed_acceptance_smoke
 
         _set_phase("feature_acceptance")
         acceptance = installed_acceptance_smoke(aig, python, cwd=workdir, env=env)
-        _set_phase("wheel_install")
-        run([*install, f"{wheel}[redis]"], cwd=workdir, env=env)
+        if options.mode == "redis":
+            _set_phase("wheel_install")
+            run([*install, f"{wheel}[redis]"], cwd=workdir, env=env)
+            redis_origin = json.loads(
+                run([str(python), "-c", origin_command], cwd=workdir, env=env)
+            )
+            verified_path = _validate_installed_origin(
+                redis_origin["module"],
+                redis_origin["site_packages"],
+                venv_dir=venv_dir,
+                source_root=source_root,
+                actual_version=redis_origin["version"],
+                expected_version=options.expected_version,
+            )
+            if verified_path != module_path:
+                raise RuntimeError("Redis extra installation changed package origin")
         _set_phase("domain_init")
         domain = json_command(aig, ["domain", "init"], cwd=workdir, env=env)
         if not domain.get("domain_id"):
@@ -1147,6 +1451,52 @@ def main() -> int:
             or contract_id not in productivity.get("contract_ids", [])
         ):
             raise RuntimeError("task audit did not contain the completed root lineage")
+        if options.mode == "local":
+            _set_phase("reconstruction")
+            evidence_dir = (
+                options.evidence_dir.resolve()
+                if options.evidence_dir
+                else workdir.parent / f"{workdir.name}-evidence"
+            )
+            report = diagnostic(
+                python,
+                workdir / ".aig" / "store.db",
+                evidence_dir,
+                cwd=workdir,
+                env=env,
+            )
+            if report.get("status") != "passed":
+                raise RuntimeError("local Store reconstruction did not pass")
+            reopened = run(
+                [
+                    str(python),
+                    "-c",
+                    "import json,sys; from aigineering.core.sqlite_store import SQLiteStore; "
+                    "s=SQLiteStore(sys.argv[1]); assert s.get_contract(sys.argv[2]) is not None; "
+                    "s.close(); s=SQLiteStore(sys.argv[1]); "
+                    "assert s.get_contract(sys.argv[2]) is not None; s.close(); print('reopened')",
+                    str(workdir / ".aig" / "store.db"),
+                    contract_id,
+                ],
+                cwd=workdir,
+                env=env,
+            )
+            if reopened != "reopened":
+                raise RuntimeError("local Store close/reopen check did not complete")
+            _set_phase("reconstruction")
+            run_offline_upgrade_smoke(
+                aig,
+                python,
+                mode=options.mode,
+                legacy_wheel=legacy_wheel,
+                current_wheel_sha256=digest.hexdigest(),
+                cwd=workdir,
+                env=env,
+                evidence_dir=evidence_dir,
+            )
+            if not (evidence_dir / "manifest.json").is_file():
+                raise RuntimeError("local reconstruction evidence is missing")
+            return 0
         _set_phase("feature_smokes")
         task_cli_result = task_cli_smoke(aig, python, contract_id, cwd=workdir, env=env)
         bulk_cancel_result = bulk_cancel_smoke(aig, python, cwd=workdir, env=env)
@@ -1217,6 +1567,17 @@ def main() -> int:
             or report.get("status") != "passed"
         ):
             raise RuntimeError("reconstruction evidence is missing or incomplete")
+        _set_phase("reconstruction")
+        run_offline_upgrade_smoke(
+            aig,
+            python,
+            mode=options.mode,
+            legacy_wheel=legacy_wheel,
+            current_wheel_sha256=digest.hexdigest(),
+            cwd=workdir,
+            env=env,
+            evidence_dir=evidence_dir,
+        )
         private_results_dir = workdir.parent / f"{workdir.name}-private-results"
         _set_phase("configured_run")
         configured_result = configured_run_smoke(

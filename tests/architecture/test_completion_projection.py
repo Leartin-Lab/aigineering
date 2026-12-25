@@ -16,7 +16,7 @@ def test_completion_controller_and_postcompletion_writers_are_removed():
         "plugins/tool_completion.py",
     )
     assert all(not (root / path).exists() for path in removed_modules)
-    source = (root / "runtime.py").read_text()
+    source = (root / "runtime.py").read_text(encoding="utf-8")
     for symbol in (
         "TaskCompletionContext",
         "TaskCompletionProjector",
@@ -29,7 +29,7 @@ def test_completion_controller_and_postcompletion_writers_are_removed():
 
 
 def test_maintenance_is_limited_to_failure_and_rejection_replay():
-    tree = ast.parse(Path("src/aigineering/runtime.py").read_text())
+    tree = ast.parse(Path("src/aigineering/runtime.py").read_text(encoding="utf-8"))
     maintenance = next(
         node
         for node in tree.body
@@ -49,7 +49,9 @@ def test_maintenance_is_limited_to_failure_and_rejection_replay():
 
 
 def test_recovery_publication_is_not_followed_by_runtime_marker_writes():
-    tree = ast.parse(Path("src/aigineering/plugins/recovery.py").read_text())
+    tree = ast.parse(
+        Path("src/aigineering/plugins/recovery.py").read_text(encoding="utf-8")
+    )
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef):
             continue
@@ -64,4 +66,7 @@ def test_recovery_publication_is_not_followed_by_runtime_marker_writes():
 def test_budget_is_not_owned_by_a_separate_production_manager():
     root = Path("src/aigineering")
     assert not (root / "core/budget_manager.py").exists()
-    assert all("BudgetManager" not in path.read_text() for path in root.rglob("*.py"))
+    assert all(
+        "BudgetManager" not in path.read_text(encoding="utf-8")
+        for path in root.rglob("*.py")
+    )

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "installed_smoke.py"
 SPEC = importlib.util.spec_from_file_location("installed_smoke_under_test", SCRIPT)
@@ -25,6 +27,99 @@ def _payload(**overrides):
     }
     fields.update(overrides)
     return installed_smoke._safe_failure_payload(**fields)
+
+
+def test_local_smoke_environment_drops_ambient_redis_configuration():
+    source = {
+        "PATH": "/bin",
+        "AIGINEERING_REDIS_URL": "redis://private-host:6379/14",
+        "AIG_REDIS_TEST_URL": "redis://private-host:6379/15",
+        "AIGINEERING_COLLABORATION": "redis",
+        "OPENAI_API_KEY": "not-forwarded-by-mode",
+    }
+
+    local = installed_smoke._smoke_environment("local", source)
+    redis = installed_smoke._smoke_environment("redis", source)
+
+    assert "AIGINEERING_REDIS_URL" not in local
+    assert "AIG_REDIS_TEST_URL" not in local
+    assert local["PATH"] == "/bin"
+    assert redis["AIGINEERING_REDIS_URL"] == source["AIGINEERING_REDIS_URL"]
+    assert "AIG_REDIS_TEST_URL" not in redis
+    assert "OPENAI_API_KEY" not in local
+    assert "OPENAI_API_KEY" not in redis
+
+
+def test_installed_import_must_be_inside_venv_site_packages(tmp_path):
+    venv_dir = tmp_path / "venv"
+    site_packages = venv_dir / "Lib" / "site-packages"
+    module = site_packages / "aigineering" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.touch()
+
+    resolved = installed_smoke._validate_installed_origin(
+        str(module),
+        [str(site_packages)],
+        venv_dir=venv_dir,
+        source_root=tmp_path / "source",
+        actual_version="0.5.15",
+        expected_version="0.5.15",
+    )
+
+    assert resolved == module.resolve()
+
+    with pytest.raises(RuntimeError, match="venv site-packages"):
+        installed_smoke._validate_installed_origin(
+            str(tmp_path / "outside" / "aigineering" / "__init__.py"),
+            [str(site_packages)],
+            venv_dir=venv_dir,
+            source_root=tmp_path / "source",
+            actual_version="0.5.15",
+            expected_version="0.5.15",
+        )
+
+
+@pytest.mark.parametrize("mode", ["local", "redis"])
+def test_offline_upgrade_smoke_runs_in_both_modes_without_redis(
+    monkeypatch, tmp_path, mode
+):
+    upgrade_calls = []
+    evidence_calls = []
+
+    def upgrade(*args, **kwargs):
+        upgrade_calls.append(kwargs)
+        return {"offline_upgrade": "passed"}
+
+    def write_evidence(**kwargs):
+        evidence_calls.append(kwargs)
+
+    monkeypatch.setattr(installed_smoke, "local_upgrade_smoke", upgrade)
+    monkeypatch.setattr(installed_smoke, "_write_result_evidence", write_evidence)
+    env = {
+        "PATH": "/bin",
+        "AIGINEERING_REDIS_URL": "redis://redis:6379/14",
+        "AIG_REDIS_TEST_URL": "redis://redis:6379/15",
+        "AIGINEERING_COLLABORATION": "redis",
+    }
+
+    result = installed_smoke.run_offline_upgrade_smoke(
+        tmp_path / "aig",
+        tmp_path / "python",
+        mode=mode,
+        legacy_wheel=tmp_path / "legacy.whl",
+        current_wheel_sha256="current-wheel-digest",
+        cwd=tmp_path / "workspace",
+        env=env,
+        evidence_dir=tmp_path / "evidence",
+    )
+
+    assert result == {"offline_upgrade": "passed"}
+    assert len(upgrade_calls) == 1
+    assert upgrade_calls[0]["env"] == {"PATH": "/bin"}
+    assert upgrade_calls[0]["legacy_wheel"] == tmp_path / "legacy.whl"
+    assert upgrade_calls[0]["current_wheel_sha256"] == "current-wheel-digest"
+    assert len(evidence_calls) == 1
+    assert evidence_calls[0]["scenario"] == "local-offline-upgrade"
 
 
 def test_safe_failure_schema_is_closed_and_sanitizes_untrusted_values():
@@ -108,6 +203,8 @@ def test_missing_wheel_is_captured_as_safe_nonzero_failure(monkeypatch, tmp_path
             "installed_smoke.py",
             "--wheel",
             str(tmp_path / "missing.whl"),
+            "--legacy-wheel",
+            str(tmp_path / "legacy.whl"),
             "--expected-version",
             "0.5.dev0",
             "--source-root",
@@ -136,7 +233,8 @@ def test_missing_wheel_is_captured_as_safe_nonzero_failure(monkeypatch, tmp_path
     assert len(private_files) == 1
     private = json.loads(private_files[0].read_text())
     assert "required wheel is missing" in private["error"]
-    assert os.stat(private_files[0]).st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert os.stat(private_files[0]).st_mode & 0o777 == 0o600
 
 
 def test_invalid_wheel_resolution_is_captured_as_safe_failure(monkeypatch, tmp_path):
@@ -154,6 +252,8 @@ def test_invalid_wheel_resolution_is_captured_as_safe_failure(monkeypatch, tmp_p
             "installed_smoke.py",
             "--wheel",
             str(wheel),
+            "--legacy-wheel",
+            str(tmp_path / "legacy.whl"),
             "--expected-version",
             "0.5.dev0",
             "--source-root",
@@ -298,7 +398,8 @@ def test_diagnostic_failure_retains_raw_private_record_without_overwriting_evide
     assert raw_out in record["stdout"]
     assert record["stderr"] == raw_err
     assert record["command"][-2:] == ["--output-dir", str(evidence)]
-    assert os.stat(private).st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert os.stat(private).st_mode & 0o777 == 0o600
     assert sentinel.read_bytes() == b"preserve\n"
     assert list(caller.iterdir()) == []
 
@@ -373,7 +474,8 @@ def test_reconstruction_diagnostic_failure_is_safely_captured_end_to_end(
     assert private["stderr"] == raw_err
     assert str(workdir) in private["cwd"]
     assert str(evidence) in private["evidence_dir"]
-    assert os.stat(private_diagnostics[0]).st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert os.stat(private_diagnostics[0]).st_mode & 0o777 == 0o600
 
     private_runs = list(workdir.glob("failed-installed-run-*.json"))
     assert len(private_runs) == 1

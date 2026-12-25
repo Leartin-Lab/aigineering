@@ -355,7 +355,7 @@ def test_rejected_retry_reports_only_exact_rejection_ids(
     rejection_id = "record:retry-rejected"
     actual_key = f"retry:{original.id}:{retry_contract(original).id}"
 
-    def reject(_store, _contract_id):
+    def reject(_store, _contract_id, *, frozen_contract=None):
         raise RetryPublicationRejected(
             {
                 "rejection_fact_id": rejection_id,
@@ -390,7 +390,7 @@ def test_unexpected_retry_error_is_safe_and_stops(tmp_path, monkeypatch, spellin
     _database, original = _workspace(tmp_path, monkeypatch)
     marker = "retry-private-internal-marker"
 
-    def fail(_store, _contract_id):
+    def fail(_store, _contract_id, *, frozen_contract=None):
         try:
             raise KeyError(marker)
         except KeyError as cause:

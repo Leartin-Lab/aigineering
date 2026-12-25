@@ -13,7 +13,7 @@ from aigineering.protocol.candidate import (
 
 def test_legacy_review_vector_candidates_keep_canonical_signing_bytes():
     vectors = json.loads(
-        Path("conformance/v0.5.13/task-review-vectors.json").read_text()
+        Path("conformance/v0.5.13/task-review-vectors.json").read_text(encoding="utf-8")
     )
     genesis = genesis_manifest_from_dict(vectors["genesis"])
     for item in vectors["effect_vectors"]:

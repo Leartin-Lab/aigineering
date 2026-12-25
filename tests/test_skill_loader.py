@@ -135,6 +135,22 @@ class TestSkillLoaderScan:
 class TestSkillLoaderBuild:
     """Tests for pure SkillLoader Asset construction."""
 
+    def test_load_content_uses_utf8_on_every_platform(self, tmp_path: Path):
+        skill_dir = tmp_path / "utf8_skill"
+        skill_dir.mkdir()
+        _write_skill_toml(skill_dir, "utf8_skill", version="0.1.0")
+        (skill_dir / "skill.md").write_text("Skill text with 雪.", encoding="utf-8")
+
+        loader = SkillLoader()
+        loader.scan([str(tmp_path)])
+        content_asset = next(
+            asset
+            for asset in loader.build_assets()
+            if asset.name == "_skill_content_utf8_skill"
+        )
+
+        assert content_asset.content == "Skill text with 雪."
+
     def test_load_creates_descriptor_and_content_assets(self, tmp_path: Path):
         """SkillLoader builds both descriptor and content assets."""
         skill_dir = tmp_path / "test_skill"

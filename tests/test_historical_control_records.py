@@ -170,7 +170,8 @@ def test_historical_signed_attachment_is_readable_and_exports_exact_bytes(
     destination = tmp_path / "export.bin"
     exported = export_task_attachment(store, contract.id, asset.id, destination)
     assert destination.read_bytes() == marker
-    assert os.stat(destination).st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert os.stat(destination).st_mode & 0o777 == 0o600
     assert exported["data"]["sha256"] == metadata["sha256"]
     assert _record_snapshot(store) == before
     assert store.get_runtime_revision() == before_revision

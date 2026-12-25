@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from copy import copy
+from dataclasses import replace
 from inspect import unwrap
 from types import SimpleNamespace
 
 import pytest
+import click
 from click.testing import CliRunner
 
 from aigineering.cli import task_board as board
@@ -26,6 +28,17 @@ from aigineering.protocol.candidate import (
     create_candidate_proposal,
     create_genesis_manifest,
 )
+from aigineering.core.output_satisfaction import selected_output_assets
+from aigineering.local_identity import ensure_local_domain
+from aigineering.plugins.task_semantics import retry_contract
+from aigineering.protocol.identity import contract_from_fields
+from aigineering.protocol.runtime_record import create_runtime_record
+from aigineering.task_publication import (
+    publish_task_contract,
+    retry_local_task_result,
+)
+from aigineering.task_views import project_task_status
+from aigineering.task_view_query import load_task_view_query_context
 from aigineering.protocol.effect_builders import (
     asset_attestation_effect,
     asset_proposal_effect,
@@ -155,6 +168,101 @@ def _attach_cli(monkeypatch, db_path):
 
 def _invoke(args):
     return CliRunner().invoke(_cli_group(), args)
+
+
+def _funded_retry_workspace(
+    tmp_path, monkeypatch, *, names=("first", "second"), parent_budget=20
+):
+    database = tmp_path / "funded-retry.db"
+    monkeypatch.setenv(
+        "AIG_ACTOR_KEY_FILE", str(tmp_path / "identity" / "root.ed25519")
+    )
+    monkeypatch.setattr(
+        "aigineering.local_publication.require_collaboration", lambda: None
+    )
+    monkeypatch.setattr(
+        "aigineering.local_publication.sync_runtime", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        "aigineering.task_publication.sync_runtime", lambda *_a, **_kw: None
+    )
+    store = SQLiteStore(database)
+    ensure_local_domain(store)
+    parent = publish_task_contract(
+        store,
+        build_control_plane_contract(
+            name="batch retry funder",
+            description="Funds retry targets.",
+            outputs=("result",),
+            budget=parent_budget,
+        ),
+    )
+    children = tuple(
+        publish_task_contract(
+            store,
+            contract_from_fields(
+                name=f"{name} retry target",
+                description=f"Funded retry target {name}.",
+                inputs=(),
+                outputs=(f"{name}-result",),
+                activation="",
+                budget=3,
+                tool_scope=(),
+                labels=(),
+                origin="human",
+                parent_id=parent.id,
+                minting_authority=(),
+            ),
+        )
+        for name in names
+    )
+    store.close()
+    monkeypatch.setattr(board, "require_collaboration", lambda: None)
+    monkeypatch.setattr(board, "query_projection", lambda live: live)
+    monkeypatch.setattr(board, "collaboration_service", lambda _store: _Collaboration())
+
+    def open_store():
+        return SQLiteStore(database)
+
+    monkeypatch.setattr(board, "_persistent_snapshot", open_store)
+    monkeypatch.setattr(board, "persistent_store", open_store)
+    return database, parent, children
+
+
+def _retry_reference(database, contract_id):
+    with SQLiteStore.snapshot_from_path(database) as store:
+        query_context = load_task_view_query_context(store)
+        original = query_context.get_contract(contract_id)
+        assert original is not None
+        proposed = retry_contract(original)
+        declarations = [
+            (revision, record)
+            for revision, record in store.scan_runtime_records(
+                record_type="contract.declared"
+            )
+            if record.payload.get("contract", {}).get("id") == proposed.id
+        ]
+        assert len(declarations) == 1
+        record_revision, record = declarations[0]
+        return (
+            {
+                "original_contract_id": original.id,
+                "retry_contract_id": proposed.id,
+                "budget": proposed.budget,
+                "status": "declared",
+                "record_id": record.id,
+                "record_revision": record_revision,
+                "candidate_id": record.payload["candidate_id"],
+                "idempotency_key": f"retry:{original.id}:{proposed.id}",
+                "fact_ids": [record.id],
+            },
+            store.get_runtime_revision(),
+        )
+
+
+def _retry_frozen_contract(database, contract_id):
+    with SQLiteStore.snapshot_from_path(database) as store:
+        return load_task_view_query_context(store).get_contract(contract_id)
 
 
 def test_list_board_stats_and_show_use_signed_committed_facts(tmp_path, monkeypatch):
@@ -291,9 +399,10 @@ def test_retry_and_cancel_delegate_signed_effect_publication(tmp_path, monkeypat
             10,
         )
 
-    def retry(_store, contract_id):
+    def retry(_store, contract_id, *, frozen_contract=None):
         calls.append(("retry_local_task_result", contract_id))
-        original = _store.get_contract(contract_id)
+        original = frozen_contract
+        assert original is not None
         return (
             {
                 "original_contract_id": original.id,
@@ -404,9 +513,9 @@ def test_result_checks_fact_and_view_integrity(tmp_path, monkeypatch):
     real_project = board.project_task_status
     checks = []
 
-    def project(contract, store, *, check_integrity=False):
+    def project(contract, store, *, check_integrity=False, **context):
         checks.append(check_integrity)
-        return real_project(contract, store, check_integrity=check_integrity)
+        return real_project(contract, store, check_integrity=check_integrity, **context)
 
     monkeypatch.setattr(board, "project_task_status", project)
     result = _invoke(["result", contract.id, "--json"])
@@ -683,3 +792,1078 @@ def test_result_exports_only_exact_independently_qualified_asset(tmp_path, monke
     record = json.loads(exported.output)["data"]["outputs"][0]
     assert record["asset_id"] == output.id
     assert exported_path.read_bytes() == output.content.encode("utf-8")
+
+
+class _TamperedProjection:
+    """A stale derived projection that disagrees with the SQLite snapshot."""
+
+    def __init__(self, contracts, calls):
+        self._contracts = tuple(contracts)
+        self.calls = calls
+
+    def get_all_contracts(self):
+        self.calls.append("get_all_contracts")
+        return list(self._contracts)
+
+    def get_contract(self, contract_id):
+        self.calls.append(("get_contract", contract_id))
+        return next((item for item in self._contracts if item.id == contract_id), None)
+
+
+def _tampered_projection(open_store, calls):
+    with open_store() as store:
+        contracts = store.get_all_contracts()
+    return _TamperedProjection(
+        [
+            replace(
+                contract,
+                name="TAMPERED",
+                outputs=("tampered-output",),
+            )
+            for contract in contracts
+        ],
+        calls,
+    )
+
+
+def _show_reference(open_store, contract_id):
+    with open_store() as store:
+        query_context = load_task_view_query_context(store)
+        contract = query_context.get_contract(contract_id)
+        assert contract is not None
+        status = project_task_status(
+            contract,
+            store,
+            projection_context=query_context.effect_projection,
+            query_context=query_context,
+        )
+        return {
+            "task": {
+                "contract_id": contract.id,
+                "name": contract.name,
+                "status": status["status"],
+                "terminal": status["terminal"],
+                "ok": status["ok"],
+                "outputs_satisfied": status["outputs_satisfied"],
+                "blockers": list(status["blockers"]),
+                "budget_remaining": status["budget_remaining"],
+                "asserted_outputs": dict(status["outputs"]),
+                "output_semantics": (
+                    "canonical policy-qualified output selection"
+                    if status["status"] == "completed"
+                    else "task-view asset-name assertions; not acceptance qualification"
+                ),
+                "recoveries": list(status["recoveries"]),
+                "rejection_count": status["rejection_count"],
+                "trace_event_count": status["trace_event_count"],
+                "failure_details": list(status.get("failure_details", ())),
+                "reported_failure_candidates_truncated": status.get(
+                    "reported_failure_candidates_truncated", False
+                ),
+            },
+            "contract": {
+                "contract_id": contract.id,
+                "parent_id": contract.parent_id,
+                "origin": contract.origin,
+                "name": contract.name,
+                "description": contract.description,
+                "inputs": list(contract.inputs),
+                "outputs": list(contract.outputs),
+                "activation": contract.activation,
+                "budget": contract.budget,
+                "tool_scope": list(contract.tool_scope),
+                "labels": list(contract.labels),
+                "worker_capabilities": list(contract.worker_capabilities),
+                "worker_pools": list(contract.worker_pools),
+                "delegation_capabilities": list(contract.delegation_capabilities),
+                "delegation_pools": list(contract.delegation_pools),
+            },
+            "children": sorted(
+                item.id
+                for item in query_context.contracts
+                if item.parent_id == contract.id
+            ),
+            "recovery_contract_ids": list(status["recoveries"]),
+        }
+
+
+def _result_reference(open_store, contract_id):
+    with open_store() as store:
+        query_context = load_task_view_query_context(store)
+        contract = query_context.get_contract(contract_id)
+        assert contract is not None
+        status = project_task_status(
+            contract,
+            store,
+            projection_context=query_context.effect_projection,
+            query_context=query_context,
+        )
+        satisfied = selected_output_assets(contract, query_context)
+        return {
+            "contract_id": contract.id,
+            "status": status["status"],
+            "outputs": [
+                {
+                    "name": name,
+                    "asset_id": satisfied[name].id,
+                    "content_type": satisfied[name].content_type,
+                    "origin": satisfied[name].origin,
+                    "created_by": satisfied[name].created_by,
+                    "content_bytes": len(satisfied[name].content.encode("utf-8")),
+                    "content_hash": satisfied[name].content_hash,
+                }
+                for name in contract.outputs
+            ],
+            "written_path": None,
+        }
+
+
+def test_show_and_result_match_sqlite_snapshot_with_stale_projection(
+    tmp_path, monkeypatch
+):
+    _root, child, _services, open_store = _signed_fixture(
+        tmp_path,
+        monkeypatch,
+        output_content="grounded\r\n",
+        legacy_output_semantics=True,
+    )
+    show_reference = _show_reference(open_store, child.id)
+    result_reference = _result_reference(open_store, child.id)
+    calls = []
+    monkeypatch.setattr(
+        board,
+        "query_projection",
+        lambda _store: _tampered_projection(open_store, calls),
+    )
+
+    shown = _invoke(["show", child.id, "--json"])
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["data"] == show_reference
+    assert "TAMPERED" not in shown.output
+    assert "tampered-output" not in shown.output
+
+    destination = tmp_path / "parity.txt"
+    exported = _invoke(["result", child.id, "--to", str(destination), "--json"])
+    assert exported.exit_code == 0, exported.output
+    assert json.loads(exported.output)["data"] == {
+        **result_reference,
+        "written_path": str(destination),
+    }
+    assert destination.read_bytes() == b"grounded\r\n"
+    assert calls == []
+
+
+@pytest.mark.parametrize("command", ["show", "result"])
+def test_show_and_result_fail_explicitly_when_snapshot_revision_advances(
+    tmp_path, monkeypatch, command
+):
+    _root, child, _services, open_store = _signed_fixture(
+        tmp_path,
+        monkeypatch,
+        output_content="grounded",
+        legacy_output_semantics=True,
+    )
+
+    def advancing_snapshot():
+        store = open_store()
+        original = store.scan_runtime_records
+        state = {"advanced": False}
+
+        def scan(**kwargs):
+            rows = original(**kwargs)
+            if not state["advanced"]:
+                state["advanced"] = True
+                store.append_runtime_record(
+                    create_runtime_record("test.snapshot.advance", {})
+                )
+            return rows
+
+        store.scan_runtime_records = scan
+        return store
+
+    monkeypatch.setattr(board, "_persistent_snapshot", advancing_snapshot)
+    result = _invoke([command, child.id, "--json"])
+    assert result.exit_code == 1, result.output
+    error = json.loads(result.output)["error"]
+    assert error["code"] == (
+        "query_unavailable" if command == "show" else "result_unavailable"
+    )
+    assert "TaskViewQueryMismatch" in error["message"]
+
+
+def test_retry_validates_and_delegates_from_frozen_snapshot_not_projection(
+    tmp_path, monkeypatch
+):
+    _root, child, _services, open_store = _signed_fixture(tmp_path, monkeypatch)
+    with open_store() as store:
+        reference = store.get_contract(child.id)
+    calls = []
+    monkeypatch.setattr(
+        board,
+        "query_projection",
+        lambda _store: _TamperedProjection((), calls),
+    )
+    contexts = []
+    original_loader = board.load_task_view_query_context
+
+    def recording_loader(store):
+        context = original_loader(store)
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", recording_loader)
+    observed = []
+
+    def retry(store, contract_id, *, frozen_contract=None):
+        observed.append((contract_id, frozen_contract))
+        assert frozen_contract is not None
+        return (
+            {
+                "original_contract_id": frozen_contract.id,
+                "retry_contract_id": "task:v6:retry-snapshot",
+                "budget": frozen_contract.budget,
+                "status": "declared",
+                "record_id": "record:retry-snapshot",
+                "record_revision": 10,
+                "candidate_id": "candidate:v1:retry-snapshot",
+                "idempotency_key": f"retry:{contract_id}:task:v6:retry-snapshot",
+                "fact_ids": ["record:retry-snapshot"],
+            },
+            10,
+        )
+
+    monkeypatch.setattr(board, "retry_local_task_result", retry)
+    retried = _invoke(["retry", child.id, "--json"])
+    assert retried.exit_code == 0, retried.output
+    assert len(contexts) == 1
+    assert observed == [(child.id, contexts[0].get_contract(child.id))]
+    assert observed[0][1] is contexts[0].get_contract(child.id)
+    assert observed[0][1] == reference
+    assert calls == []
+
+
+def test_retry_fails_explicitly_when_snapshot_revision_advances(tmp_path, monkeypatch):
+    _root, child, _services, _open_store = _signed_fixture(tmp_path, monkeypatch)
+    original_loader = board.load_task_view_query_context
+    frozen = {}
+
+    def advancing(store):
+        context = original_loader(store)
+        frozen["revision"] = context.revision
+        store.append_runtime_record(create_runtime_record("test.retry.advance", {}))
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", advancing)
+    called = []
+    monkeypatch.setattr(
+        board,
+        "retry_local_task_result",
+        lambda store, contract_id, *, frozen_contract=None: called.append(contract_id),
+    )
+    retried = _invoke(["retry", child.id, "--json"])
+    assert retried.exit_code == 1, retried.output
+    assert json.loads(retried.output) == {
+        "ok": False,
+        "error": {
+            "code": "query_unavailable",
+            "message": "Task retry snapshot unavailable (TaskViewQueryMismatch)",
+        },
+        "revision": frozen["revision"],
+    }
+    assert called == []
+
+
+def test_retry_batch_validates_targets_from_one_frozen_snapshot(tmp_path, monkeypatch):
+    root, child, _services, _open_store = _signed_fixture(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        board,
+        "query_projection",
+        lambda _store: _TamperedProjection((), calls),
+    )
+    original_loader = board.load_task_view_query_context
+    loads = []
+    contexts = []
+
+    def frozen(store):
+        loads.append(store)
+        context = original_loader(store)
+        if len(loads) == 1:
+            context = replace(
+                context,
+                contracts=tuple(
+                    item for item in context.contracts if item.id != child.id
+                ),
+            )
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", frozen)
+    publication_opens = []
+    original_persistent = board.persistent_store
+
+    def opening():
+        store = original_persistent()
+        publication_opens.append(store)
+        return store
+
+    monkeypatch.setattr(board, "persistent_store", opening)
+    observed = []
+
+    def retry(store, contract_id, *, frozen_contract=None):
+        assert frozen_contract is not None
+        observed.append((contract_id, frozen_contract))
+        return (
+            {
+                "original_contract_id": frozen_contract.id,
+                "retry_contract_id": f"task:v6:retry:{contract_id}",
+                "budget": frozen_contract.budget,
+                "status": "declared",
+                "record_id": f"record:{contract_id}",
+                "record_revision": 10,
+                "candidate_id": f"candidate:v1:{contract_id}",
+                "idempotency_key": f"retry:{contract_id}:retry",
+                "fact_ids": [f"record:{contract_id}"],
+            },
+            10,
+        )
+
+    monkeypatch.setattr(board, "retry_local_task_result", retry)
+    result = _invoke(["retry", root.id, child.id, "--json"])
+    assert result.exit_code == 1, result.output
+    rows = json.loads(result.output)["data"]["results"]
+    assert [(row["contract_id"], row["outcome"]) for row in rows] == [
+        (root.id, "accepted"),
+        (child.id, "not_found"),
+    ]
+    assert len(loads) == 1
+    assert len(contexts) == 1
+    assert len(publication_opens) == 1
+    assert [contract_id for contract_id, _ in observed] == [root.id]
+    assert observed[0][1] is contexts[0].get_contract(root.id)
+    assert observed[0][1] == root
+    assert calls == []
+
+
+def test_retry_batch_rejects_target_deleted_after_frozen_snapshot(
+    tmp_path, monkeypatch
+):
+    database, _parent, (first, second) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("first", "second")
+    )
+    opened = []
+
+    def deleting_publication_store():
+        live = SQLiteStore(database)
+        opened.append(live)
+        live._conn.execute("DELETE FROM contracts WHERE id = ?", (second.id,))
+        live._conn.commit()
+        return live
+
+    monkeypatch.setattr(board, "persistent_store", deleting_publication_store)
+    result = _invoke(["retry", first.id, second.id, "--json"])
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    data = payload["data"]
+    assert data["batch_correlation_id"].startswith("task-bulk-v1:retry-correlation:")
+    rows = data["results"]
+    assert [(row["contract_id"], row["outcome"]) for row in rows] == [
+        (first.id, "accepted"),
+        (second.id, "not_found"),
+    ]
+    assert data["success_count"] == 1
+    assert data["failed_count"] == 1
+    assert data["pending_count"] == 0
+    assert data["unknown_count"] == 0
+    assert data["not_attempted_count"] == 0
+    assert rows[0]["ok"] is True
+    assert rows[0]["data"]["original_contract_id"] == first.id
+    assert rows[1] == {
+        "contract_id": second.id,
+        "ok": False,
+        "outcome": "not_found",
+        "error": {
+            "code": "not_found",
+            "message": f"Contract '{second.id}' not found",
+        },
+    }
+    assert len(opened) == 1
+
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        retry_ids = {
+            contract.id
+            for contract in reopened.get_all_contracts()
+            if contract.origin == "retry"
+        }
+        assert retry_ids == {retry_contract(first).id}
+        declared = reopened.scan_runtime_records(record_type="contract.declared")
+        assert not any(
+            record.payload.get("contract", {}).get("id") == retry_contract(second).id
+            for _, record in declared
+        )
+
+
+def test_retry_local_task_result_requires_matching_frozen_contract_id(
+    tmp_path, monkeypatch
+):
+    from aigineering.task_publication import _retry_local_task_operation
+
+    database, _parent, (first, second) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("first", "second")
+    )
+    store = SQLiteStore(database)
+    try:
+        for call in (
+            lambda: retry_local_task_result(store, second.id, frozen_contract=first),
+            lambda: _retry_local_task_operation(
+                store, second.id, frozen_contract=first
+            ),
+        ):
+            with pytest.raises(ValueError) as excinfo:
+                call()
+            assert type(excinfo.value) is ValueError
+            assert (
+                str(excinfo.value)
+                == "frozen contract ID does not match target contract_id"
+            )
+        assert not any(
+            contract.origin == "retry" for contract in store.get_all_contracts()
+        )
+    finally:
+        store.close()
+
+
+def test_retry_compiles_from_frozen_contract_not_live_row(tmp_path, monkeypatch):
+    database, _parent, (child,) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("target",)
+    )
+    store = SQLiteStore(database)
+    try:
+        live = store.get_contract(child.id)
+        assert live is not None
+        frozen = replace(
+            live,
+            name="frozen-only-name",
+            description="Frozen-only description.",
+            labels=("frozen-label",),
+        )
+        assert frozen.id == live.id
+        assert frozen != live
+        calls = []
+        original_get = store.get_contract
+
+        def counted(contract_id):
+            calls.append(contract_id)
+            return original_get(contract_id)
+
+        monkeypatch.setattr(store, "get_contract", counted)
+        data, revision = retry_local_task_result(
+            store, child.id, frozen_contract=frozen
+        )
+        expected = retry_contract(frozen)
+        assert expected.id != retry_contract(live).id
+        assert data["retry_contract_id"] == expected.id
+        assert data["idempotency_key"] == f"retry:{frozen.id}:{expected.id}"
+        assert data["budget"] == frozen.budget
+        assert data["original_contract_id"] == frozen.id
+        assert child.id not in calls
+        assert original_get(child.id) == live
+        assert original_get(expected.id) == expected
+        assert revision == store.get_runtime_revision()
+    finally:
+        store.close()
+
+
+def test_retry_single_matches_snapshot_reference_and_freezes_contract(
+    tmp_path, monkeypatch
+):
+    database, _parent, (child,) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("target",)
+    )
+    contexts = []
+    original_loader = board.load_task_view_query_context
+
+    def recording_loader(store):
+        context = original_loader(store)
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", recording_loader)
+    captured = []
+    real_retry = retry_local_task_result
+
+    def recording_retry(store, contract_id, *, frozen_contract=None):
+        captured.append((store, contract_id, frozen_contract))
+        return real_retry(store, contract_id, frozen_contract=frozen_contract)
+
+    monkeypatch.setattr(board, "retry_local_task_result", recording_retry)
+    result = _invoke(["retry", child.id, "--json"])
+    assert result.exit_code == 0, result.output
+    expected_data, expected_revision = _retry_reference(database, child.id)
+    payload = json.loads(result.output)
+    assert payload == {
+        "ok": True,
+        "data": expected_data,
+        "revision": expected_revision,
+        "original_contract_id": child.id,
+        "retry_contract_id": expected_data["retry_contract_id"],
+    }
+    assert len(contexts) == 1
+    assert len(captured) == 1
+    _store, contract_id, frozen_contract = captured[0]
+    assert contract_id == child.id
+    assert frozen_contract is contexts[0].get_contract(child.id)
+    assert frozen_contract == child
+
+
+def test_retry_single_rejects_changed_live_contract_without_publication(
+    tmp_path, monkeypatch
+):
+    database, _parent, (child,) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("target",)
+    )
+    with SQLiteStore.snapshot_from_path(database) as snapshot:
+        frozen_revision = snapshot.get_runtime_revision()
+    original_loader = board.load_task_view_query_context
+
+    def tampered_loader(store):
+        context = original_loader(store)
+        store._conn.execute(
+            "UPDATE contracts SET name = ? WHERE id = ?",
+            ("tampered live name", child.id),
+        )
+        store._conn.commit()
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", tampered_loader)
+    called = []
+    monkeypatch.setattr(
+        board,
+        "retry_local_task_result",
+        lambda store, contract_id, *, frozen_contract=None: called.append(contract_id),
+    )
+    retried = _invoke(["retry", child.id, "--json"])
+    assert retried.exit_code == 1, retried.output
+    assert json.loads(retried.output) == {
+        "ok": False,
+        "error": {
+            "code": "query_unavailable",
+            "message": "Task retry snapshot unavailable (TaskViewQueryMismatch)",
+        },
+        "revision": frozen_revision,
+    }
+    assert called == []
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        assert not any(
+            contract.origin == "retry" for contract in reopened.get_all_contracts()
+        )
+        assert reopened.get_runtime_revision() == frozen_revision
+
+
+def test_retry_single_conflict_text_mode_uses_click_exception(tmp_path, monkeypatch):
+    database, _parent, (child,) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("target",)
+    )
+    original_loader = board.load_task_view_query_context
+
+    def tampered_loader(store):
+        context = original_loader(store)
+        store._conn.execute(
+            "UPDATE contracts SET name = ? WHERE id = ?",
+            ("tampered live name", child.id),
+        )
+        store._conn.commit()
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", tampered_loader)
+    callback = _cli_group().commands["retry"].callback
+    with pytest.raises(click.ClickException) as excinfo:
+        callback((child.id,), False)
+    assert (
+        str(excinfo.value) == "Task retry snapshot unavailable (TaskViewQueryMismatch)"
+    )
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        assert not any(
+            contract.origin == "retry" for contract in reopened.get_all_contracts()
+        )
+
+
+@pytest.mark.parametrize("case", ["frozen_missing", "live_missing"])
+def test_retry_single_reports_not_found_for_missing_target(tmp_path, monkeypatch, case):
+    database, _parent, (child,) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("target",)
+    )
+    if case == "live_missing":
+        original_loader = board.load_task_view_query_context
+
+        def deleting_loader(store):
+            context = original_loader(store)
+            store._conn.execute("DELETE FROM contracts WHERE id = ?", (child.id,))
+            store._conn.commit()
+            return context
+
+        monkeypatch.setattr(board, "load_task_view_query_context", deleting_loader)
+    target_id = "task:v6:missing-retry-target" if case == "frozen_missing" else child.id
+    result = _invoke(["retry", target_id, "--json"])
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output) == {
+        "ok": False,
+        "error": {"code": "not_found", "message": "Contract was not found."},
+        "revision": None,
+        "not_found": True,
+    }
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        assert not any(
+            contract.origin == "retry" for contract in reopened.get_all_contracts()
+        )
+
+
+def test_retry_batch_passes_one_publication_store_and_frozen_contracts(
+    tmp_path, monkeypatch
+):
+    database, _parent, (first, second) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("first", "second")
+    )
+    contexts = []
+    original_loader = board.load_task_view_query_context
+
+    def recording_loader(store):
+        context = original_loader(store)
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", recording_loader)
+    publication_opens = []
+
+    def opening():
+        store = SQLiteStore(database)
+        publication_opens.append(store)
+        return store
+
+    monkeypatch.setattr(board, "persistent_store", opening)
+    observed = []
+
+    def retry(store, contract_id, *, frozen_contract=None):
+        assert frozen_contract is not None
+        observed.append((store, contract_id, frozen_contract))
+        revision = 10 + len(observed)
+        return (
+            {
+                "original_contract_id": frozen_contract.id,
+                "retry_contract_id": f"task:v6:retry:{contract_id}",
+                "budget": frozen_contract.budget,
+                "status": "declared",
+                "record_id": f"record:{contract_id}",
+                "record_revision": revision,
+                "candidate_id": f"candidate:v1:{contract_id}",
+                "idempotency_key": f"retry:{contract_id}:task:v6:retry:{contract_id}",
+                "fact_ids": [f"record:{contract_id}"],
+            },
+            revision,
+        )
+
+    monkeypatch.setattr(board, "retry_local_task_result", retry)
+    result = _invoke(["retry", first.id, second.id, "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is True
+    data = payload["data"]
+    assert data["batch_correlation_id"].startswith("task-bulk-v1:retry-correlation:")
+    rows = data["results"]
+    assert [(row["contract_id"], row["outcome"]) for row in rows] == [
+        (first.id, "accepted"),
+        (second.id, "accepted"),
+    ]
+    assert data["success_count"] == 2
+    assert data["failed_count"] == 0
+    assert data["pending_count"] == 0
+    assert data["unknown_count"] == 0
+    assert data["not_attempted_count"] == 0
+    assert [row["revision"] for row in rows] == [11, 12]
+    assert payload["revision"] == 12
+    assert len(contexts) == 1
+    assert len(publication_opens) == 1
+    assert len(observed) == 2
+    assert observed[0][0] is publication_opens[0]
+    assert observed[1][0] is publication_opens[0]
+    assert observed[0][2] is contexts[0].get_contract(first.id)
+    assert observed[1][2] is contexts[0].get_contract(second.id)
+
+
+def test_retry_batch_two_real_retries_publish_from_frozen_contracts(
+    tmp_path, monkeypatch
+):
+    database, _parent, (first, second) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("first", "second")
+    )
+    frozen_first = _retry_frozen_contract(database, first.id)
+    frozen_second = _retry_frozen_contract(database, second.id)
+    first_successor = retry_contract(frozen_first)
+    second_successor = retry_contract(frozen_second)
+    contexts = []
+    original_loader = board.load_task_view_query_context
+
+    def recording_loader(store):
+        context = original_loader(store)
+        contexts.append(context)
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", recording_loader)
+    publication_opens = []
+    original_publication = board.persistent_store
+
+    def opening():
+        store = original_publication()
+        publication_opens.append(store)
+        return store
+
+    monkeypatch.setattr(board, "persistent_store", opening)
+    captured = []
+    real_retry = retry_local_task_result
+
+    def recording_retry(store, contract_id, *, frozen_contract=None):
+        captured.append((contract_id, frozen_contract))
+        return real_retry(store, contract_id, frozen_contract=frozen_contract)
+
+    monkeypatch.setattr(board, "retry_local_task_result", recording_retry)
+    result = _invoke(["retry", first.id, second.id, "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is True
+    data = payload["data"]
+    rows = data["results"]
+    assert data["batch_correlation_id"].startswith("task-bulk-v1:retry-correlation:")
+    assert [(row["contract_id"], row["outcome"]) for row in rows] == [
+        (first.id, "accepted"),
+        (second.id, "accepted"),
+    ]
+    assert data["success_count"] == 2
+    assert data["failed_count"] == 0
+    assert data["not_attempted_count"] == 0
+    assert data["pending_count"] == 0
+    assert data["unknown_count"] == 0
+    assert rows[0]["data"]["retry_contract_id"] == first_successor.id
+    assert rows[1]["data"]["retry_contract_id"] == second_successor.id
+    assert rows[0]["data"]["idempotency_key"] == (
+        f"retry:{frozen_first.id}:{first_successor.id}"
+    )
+    assert rows[1]["data"]["idempotency_key"] == (
+        f"retry:{frozen_second.id}:{second_successor.id}"
+    )
+    assert len(contexts) == 1
+    assert len(publication_opens) == 1
+    assert captured == [
+        (first.id, contexts[0].get_contract(first.id)),
+        (second.id, contexts[0].get_contract(second.id)),
+    ]
+    assert captured[0][1] is contexts[0].get_contract(first.id)
+    assert captured[1][1] is contexts[0].get_contract(second.id)
+    first_reference, current_revision = _retry_reference(database, first.id)
+    second_reference, _ = _retry_reference(database, second.id)
+    assert rows[0]["data"] == first_reference
+    assert rows[1]["data"] == second_reference
+    assert payload["revision"] == current_revision
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        retry_ids = {
+            contract.id
+            for contract in reopened.get_all_contracts()
+            if contract.origin == "retry"
+        }
+        assert retry_ids == {first_successor.id, second_successor.id}
+        assert reopened.get_contract(first_successor.id) == first_successor
+        assert reopened.get_contract(second_successor.id) == second_successor
+        receipts = {
+            record.payload["candidate_id"]: record
+            for _, record in reopened.scan_runtime_records(
+                record_type="candidate.received"
+            )
+        }
+        declarations = {
+            record.payload["contract"]["id"]: record
+            for _, record in reopened.scan_runtime_records(
+                record_type="contract.declared"
+            )
+            if record.payload.get("contract", {}).get("id")
+            in {first_successor.id, second_successor.id}
+        }
+        for original, successor in (
+            (frozen_first, first_successor),
+            (frozen_second, second_successor),
+        ):
+            receipt = receipts[declarations[successor.id].payload["candidate_id"]]
+            assert original.id in receipt.causal_parents
+
+
+def test_retry_batch_prefirst_revision_drift_fails_whole_batch(tmp_path, monkeypatch):
+    database, _parent, (first, second) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("first", "second")
+    )
+    original_loader = board.load_task_view_query_context
+    drift_revisions = []
+
+    def drifting_loader(store):
+        context = original_loader(store)
+        drift_revisions.append(context.revision)
+        writer = SQLiteStore(database)
+        try:
+            writer.append_runtime_record(
+                create_runtime_record(
+                    "test.retry.drift", {"sequence": len(drift_revisions)}
+                )
+            )
+        finally:
+            writer.close()
+        return context
+
+    monkeypatch.setattr(board, "load_task_view_query_context", drifting_loader)
+    collector_calls = []
+    real_collect = board.collect_task_batch
+
+    def recording_collect(*args, **kwargs):
+        collector_calls.append((args, kwargs))
+        return real_collect(*args, **kwargs)
+
+    monkeypatch.setattr(board, "collect_task_batch", recording_collect)
+    retry_calls = []
+    monkeypatch.setattr(
+        board,
+        "retry_local_task_result",
+        lambda store, contract_id, *, frozen_contract=None: retry_calls.append(
+            contract_id
+        ),
+    )
+    result = _invoke(["retry", first.id, second.id, "--json"])
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output) == {
+        "ok": False,
+        "error": {
+            "code": "query_unavailable",
+            "message": "Task retry snapshot unavailable (TaskViewQueryMismatch)",
+        },
+        "revision": drift_revisions[0],
+    }
+    assert collector_calls == []
+    assert retry_calls == []
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        assert not any(
+            contract.origin == "retry" for contract in reopened.get_all_contracts()
+        )
+    callback = _cli_group().commands["retry"].callback
+    with pytest.raises(click.ClickException) as excinfo:
+        callback((first.id, second.id), False)
+    assert (
+        str(excinfo.value) == "Task retry snapshot unavailable (TaskViewQueryMismatch)"
+    )
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        assert not any(
+            contract.origin == "retry" for contract in reopened.get_all_contracts()
+        )
+
+
+def test_retry_batch_same_id_content_change_is_item_conflict_and_keeps_success(
+    tmp_path, monkeypatch
+):
+    database, _parent, (first, second) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("first", "second")
+    )
+    with SQLiteStore.snapshot_from_path(database) as snapshot:
+        frozen_revision = snapshot.get_runtime_revision()
+
+    def tampering_publication_store():
+        store = SQLiteStore(database)
+        store._conn.execute(
+            "UPDATE contracts SET name = ? WHERE id = ?",
+            ("tampered second", second.id),
+        )
+        store._conn.commit()
+        return store
+
+    monkeypatch.setattr(board, "persistent_store", tampering_publication_store)
+    result = _invoke(["retry", first.id, second.id, "--json"])
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    data = payload["data"]
+    assert data["batch_correlation_id"].startswith("task-bulk-v1:retry-correlation:")
+    rows = data["results"]
+    assert data["success_count"] == 1
+    assert data["failed_count"] == 1
+    assert data["pending_count"] == 0
+    assert data["unknown_count"] == 0
+    assert data["not_attempted_count"] == 1
+    assert rows[0]["contract_id"] == first.id
+    assert rows[0]["ok"] is True
+    assert rows[0]["outcome"] == "accepted"
+    assert rows[0]["data"]["original_contract_id"] == first.id
+    assert rows[1] == {
+        "contract_id": second.id,
+        "ok": False,
+        "outcome": "not_attempted",
+        "candidate_accepted": None,
+        "command_attempted": False,
+        "error": {
+            "code": "query_unavailable",
+            "message": "Task retry snapshot unavailable (TaskViewQueryMismatch)",
+        },
+        "revision": frozen_revision,
+    }
+    assert "data" not in rows[1]
+    assert "idempotency_key" not in rows[1]
+    assert "facts_retained" not in rows[1]
+    assert "fact_ids" not in rows[1]
+    assert "candidate_id" not in rows[1]
+    assert "relay_pending" not in rows[1]
+    assert payload["revision"] == rows[0]["revision"]
+    assert "outcome_unknown" not in {row["outcome"] for row in rows}
+    assert "internal_error" not in {row.get("error", {}).get("code") for row in rows}
+    reference, _ = _retry_reference(database, first.id)
+    assert rows[0]["data"] == reference
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        retry_ids = {
+            contract.id
+            for contract in reopened.get_all_contracts()
+            if contract.origin == "retry"
+        }
+        assert retry_ids == {retry_contract(first).id}
+        assert retry_contract(second).id not in retry_ids
+        assert len(retry_ids) == 1
+
+
+@pytest.mark.parametrize("mode", ["changed", "deleted"])
+def test_retry_batch_after_first_commit_does_not_veto_later_targets(
+    tmp_path, monkeypatch, mode
+):
+    database, _parent, (first, second) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("first", "second")
+    )
+    with SQLiteStore.snapshot_from_path(database) as snapshot:
+        frozen_revision = snapshot.get_runtime_revision()
+    real_retry = retry_local_task_result
+    first_revision = {}
+
+    def after_first(store, contract_id, *, frozen_contract=None):
+        data, revision = real_retry(store, contract_id, frozen_contract=frozen_contract)
+        if contract_id == first.id:
+            first_revision["revision"] = revision
+            store.append_runtime_record(
+                create_runtime_record("test.retry.other-write", {})
+            )
+            if mode == "changed":
+                store._conn.execute(
+                    "UPDATE contracts SET name = ? WHERE id = ?",
+                    ("tampered second", second.id),
+                )
+            else:
+                store._conn.execute("DELETE FROM contracts WHERE id = ?", (second.id,))
+            store._conn.commit()
+        return data, revision
+
+    monkeypatch.setattr(board, "retry_local_task_result", after_first)
+    result = _invoke(["retry", first.id, second.id, "--json"])
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    data = payload["data"]
+    rows = data["results"]
+    assert data["success_count"] == 1
+    assert data["failed_count"] == 1
+    assert data["pending_count"] == 0
+    assert data["unknown_count"] == 0
+    assert rows[0]["contract_id"] == first.id
+    assert rows[0]["ok"] is True
+    assert rows[0]["outcome"] == "accepted"
+    assert rows[0]["data"]["original_contract_id"] == first.id
+    assert rows[0]["revision"] == first_revision["revision"]
+    assert payload["revision"] == first_revision["revision"]
+    if mode == "changed":
+        assert data["not_attempted_count"] == 1
+        assert rows[1] == {
+            "contract_id": second.id,
+            "ok": False,
+            "outcome": "not_attempted",
+            "candidate_accepted": None,
+            "command_attempted": False,
+            "error": {
+                "code": "query_unavailable",
+                "message": "Task retry snapshot unavailable (TaskViewQueryMismatch)",
+            },
+            "revision": frozen_revision,
+        }
+    else:
+        assert data["not_attempted_count"] == 0
+        assert rows[1] == {
+            "contract_id": second.id,
+            "ok": False,
+            "outcome": "not_found",
+            "error": {
+                "code": "not_found",
+                "message": f"Contract '{second.id}' not found",
+            },
+        }
+    assert "outcome_unknown" not in {row["outcome"] for row in rows}
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        retry_ids = {
+            contract.id
+            for contract in reopened.get_all_contracts()
+            if contract.origin == "retry"
+        }
+        assert retry_ids == {retry_contract(first).id}
+
+
+def test_retry_batch_preserves_signed_rejection_row_with_data(tmp_path, monkeypatch):
+    database, parent, (child,) = _funded_retry_workspace(
+        tmp_path, monkeypatch, names=("target",)
+    )
+    result = _invoke(["retry", parent.id, child.id, "--json"])
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    data = payload["data"]
+    rows = data["results"]
+    assert data["success_count"] == 1
+    assert data["failed_count"] == 1
+    assert data["not_attempted_count"] == 0
+    assert data["pending_count"] == 0
+    assert data["unknown_count"] == 0
+    rejected = rows[0]
+    assert rejected["contract_id"] == parent.id
+    assert rejected["ok"] is False
+    assert rejected["outcome"] == "rejected"
+    assert rejected["candidate_accepted"] is False
+    assert rejected["command_attempted"] is True
+    assert rejected["facts_retained"] is True
+    assert rejected["error"]["code"] == "rejected"
+    assert rejected["data"]["rejection_fact_id"] == rejected["data"]["fact_ids"][0]
+    successor = retry_contract(parent)
+    assert rejected["data"]["idempotency_key"] == f"retry:{parent.id}:{successor.id}"
+    assert "revision" in rejected
+    assert rows[1]["contract_id"] == child.id
+    assert rows[1]["ok"] is True
+    assert rows[1]["outcome"] == "accepted"
+    with SQLiteStore.snapshot_from_path(database) as reopened:
+        retry_ids = {
+            contract.id
+            for contract in reopened.get_all_contracts()
+            if contract.origin == "retry"
+        }
+        assert retry_ids == {retry_contract(child).id}
+
+
+def test_retry_batch_validates_ids_before_redis_and_keeps_redis_guard(
+    tmp_path, monkeypatch
+):
+    _root, child, _services, _open_store = _signed_fixture(tmp_path, monkeypatch)
+    redis_calls = []
+
+    def refuse():
+        redis_calls.append("require_collaboration")
+        raise AssertionError("Redis preflight must not run before ID validation")
+
+    monkeypatch.setattr(board, "require_collaboration", refuse)
+    duplicate = _invoke(["retry", child.id, child.id, "--json"])
+    assert duplicate.exit_code == 1, duplicate.output
+    assert json.loads(duplicate.output)["error"]["code"] == "invalid_input"
+    blank = _invoke(["retry", "", child.id, "--json"])
+    assert blank.exit_code == 1, blank.output
+    assert json.loads(blank.output)["error"]["code"] == "invalid_input"
+    assert redis_calls == []
+    assert board.task_retry.callback._redis_protected is True

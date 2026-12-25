@@ -460,7 +460,7 @@ def installed_task_context_smoke(
     if (
         "/site-packages/aigineering/" not in str(module)
         or prefix != python.parent.parent.resolve()
-        or aig.parent.resolve() != prefix / "bin"
+        or aig.parent.resolve() != prefix / ("Scripts" if os.name == "nt" else "bin")
     ):
         raise RuntimeError(
             "aig and Python do not resolve to one installed package environment"

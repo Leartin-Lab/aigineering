@@ -130,7 +130,7 @@ class SkillLoader:
         # ── Read skill body content ──────────────────────────────────────
         content = ""
         if manifest.content_path.exists():
-            content = manifest.content_path.read_text()
+            content = manifest.content_path.read_text(encoding="utf-8")
 
         # ── Create descriptor Asset (metadata only per ADR-005/007) ──────
         descriptor = create_skill_descriptor(
