@@ -27,11 +27,7 @@ def _shadow(store, worker):
                     ready.append(task.id)
                 else:
                     blocked.append((task.id, reason))
-            elif (
-                reason is None
-                and worker.enabled
-                and worker.active_claims < worker.capacity
-            ):
+            elif reason is None and worker.enabled:
                 mismatches.append(task.id)
         return ready, mismatches, blocked
 
@@ -80,7 +76,6 @@ def test_discovery_tracks_required_names_without_assuming_activation_or_output(
         store.append_runtime_record(create_terminal_record("last", "cancelled"))
         assert _shadow(store, worker)[1][0] == ["first", "other", "alternate"]
         assert not _shadow(store, replace(worker, enabled=False))[1][0]
-        assert not _shadow(store, replace(worker, active_claims=1))[1][0]
     with SQLiteStore(path, read_only=True) as reopened:
         assert _shadow(reopened, worker)[1][0] == ["first", "other", "alternate"]
 
@@ -291,7 +286,7 @@ def test_open_pulls_racing_after_discovery_share_one_claim(tmp_path, monkeypatch
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(pull, range(2)))
         assert [item.contract.id for item in results if item] == ["one"]
-        assert store.get_worker_registration(host.worker_id).active_claims == 1
+        assert store.get_active_claim_count(host.worker_id) == 1
 
 
 def test_open_pull_reads_only_until_first_match(tmp_path, monkeypatch):

@@ -30,7 +30,6 @@ class WorkerRegistration:
     pools: tuple[str, ...] = field(default_factory=tuple)
     profile_id: str = ""
     capacity: int = 1
-    active_claims: int = 0
     enabled: bool = True
     version: str = "1"
     actor_id: str = ""
@@ -41,8 +40,6 @@ class WorkerRegistration:
             raise ValueError("worker_id must not be empty")
         if self.capacity < 1:
             raise ValueError("capacity must be at least 1")
-        if self.active_claims < 0:
-            raise ValueError("active_claims must not be negative")
         object.__setattr__(self, "capabilities", tuple(sorted(set(self.capabilities))))
         object.__setattr__(self, "pools", tuple(sorted(set(self.pools))))
 
@@ -53,7 +50,6 @@ def worker_registration_payload(registration: WorkerRegistration) -> dict:
         "capacity": registration.capacity,
         "enabled": registration.enabled,
         "pools": list(registration.pools),
-        "profile_id": registration.profile_id,
         "version": registration.version,
         "worker_id": registration.worker_id,
         "actor_id": registration.actor_id,
@@ -68,9 +64,7 @@ def worker_registration_record(registration: WorkerRegistration) -> RuntimeRecor
     )
 
 
-def registration_from_record(
-    record: RuntimeRecord, *, active_claims: int = 0
-) -> WorkerRegistration:
+def registration_from_record(record: RuntimeRecord) -> WorkerRegistration:
     """Materialize a routing view from a ``worker.registered`` fact."""
     if record.record_type != "worker.registered":
         raise ValueError(f"expected worker.registered, got {record.record_type!r}")
@@ -79,9 +73,8 @@ def registration_from_record(
         worker_id=str(payload["worker_id"]),
         capabilities=tuple(payload["capabilities"]),
         pools=tuple(payload["pools"]),
-        profile_id=str(payload["profile_id"]),
+        profile_id=str(payload.get("profile_id", "")),
         capacity=int(payload["capacity"]),
-        active_claims=active_claims,
         enabled=bool(payload["enabled"]),
         version=str(payload["version"]),
         actor_id=str(payload.get("actor_id", "")),
@@ -99,7 +92,24 @@ def registration_is_replay(
             existing.worker_id == registration.worker_id
             and existing.version == registration.version
         ):
-            if existing == registration:
+            profile_matches = (
+                "profile_id" not in record.payload
+                or existing.profile_id == registration.profile_id
+            )
+            normalized_existing = WorkerRegistration(
+                worker_id=existing.worker_id,
+                capabilities=existing.capabilities,
+                pools=existing.pools,
+                profile_id=registration.profile_id
+                if "profile_id" not in record.payload
+                else existing.profile_id,
+                capacity=existing.capacity,
+                enabled=existing.enabled,
+                version=existing.version,
+                actor_id=existing.actor_id,
+                key_id=existing.key_id,
+            )
+            if profile_matches and normalized_existing == registration:
                 return True
             raise ImmutableRecordConflict(
                 "worker registration version",
@@ -123,19 +133,19 @@ def is_compatible(contract: Contract, worker: WorkerRegistration) -> bool:
 
 
 def is_eligible(contract: Contract, worker: WorkerRegistration) -> bool:
-    """Return whether *worker* is compatible and has transient capacity."""
-    return is_compatible(contract, worker) and worker.active_claims < worker.capacity
+    """Return whether *worker* meets static routing requirements."""
+    return is_compatible(contract, worker)
 
 
 def eligible_workers(
     contract: Contract,
     workers: list[WorkerRegistration] | tuple[WorkerRegistration, ...],
 ) -> tuple[WorkerRegistration, ...]:
-    """Return eligible workers in deterministic least-loaded/id order."""
+    """Return statically eligible workers in deterministic ID order."""
     return tuple(
         sorted(
             (worker for worker in workers if is_eligible(contract, worker)),
-            key=lambda worker: (worker.active_claims, worker.worker_id),
+            key=lambda worker: worker.worker_id,
         )
     )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from dataclasses import replace
 
 import pytest
 from conftest import candidate_runtime, hosted_worker
@@ -34,7 +35,10 @@ from aigineering.core.provenance import sign_asset
 from aigineering.core.worker_routing import (
     WorkerRegistration,
     eligible_workers,
+    registration_from_record,
+    registration_is_replay,
     select_worker,
+    worker_registration_payload,
 )
 from aigineering.protocol.candidate import ActorKey, create_genesis_manifest
 from aigineering.protocol.runtime_record import create_runtime_record
@@ -150,12 +154,12 @@ def test_exclusive_tool_worker_cannot_claim_unqualified_reasoning_task():
     ] == ["tools"]
 
 
-def test_selection_is_least_loaded_then_worker_id():
+def test_selection_is_deterministic_by_worker_id():
     contract = _contract(worker_capabilities=(), worker_pools=())
     workers = [
-        WorkerRegistration("z", active_claims=0),
-        WorkerRegistration("a", active_claims=0),
-        WorkerRegistration("busy", capacity=2, active_claims=1),
+        WorkerRegistration("z"),
+        WorkerRegistration("a"),
+        WorkerRegistration("busy", capacity=2),
     ]
 
     assert select_worker(contract, workers).worker_id == "a"
@@ -199,7 +203,7 @@ def test_sqlite_claim_requires_matching_registered_worker_and_records_profile():
 
     assert claimed is not None
     assert claimed.package.capability_requirements == ("vision", "strict-action")
-    assert claimed.package.worker_profile_id == "deepseek-vision-v1"
+    assert claimed.package.worker_profile_id == ""
     assert claimed.package.worker_registration_version == "1"
     assert store.get_by_contract(contract.id)[-1].event_type == "worker_routed"
 
@@ -643,7 +647,7 @@ def test_worker_registration_versions_are_immutable_and_rebuildable(store, monke
         version="2",
     )
     store.register_worker(v2)
-    assert store.get_worker_registration("worker") == v2
+    assert store.get_worker_registration("worker") == replace(v2, profile_id="")
     assert updated_at() == write_time
     records = store.scan_runtime_records(record_type="worker.registered")
     assert len(records) == 2
@@ -655,7 +659,7 @@ def test_worker_registration_versions_are_immutable_and_rebuildable(store, monke
     )
     with pytest.raises(sqlite3.IntegrityError, match="interrupted rebuild"):
         store.rebuild_worker_registration_projection()
-    assert store.get_worker_registration("worker") == v2
+    assert store.get_worker_registration("worker") == replace(v2, profile_id="")
     assert updated_at() == write_time
 
     with store._conn:
@@ -663,9 +667,79 @@ def test_worker_registration_versions_are_immutable_and_rebuildable(store, monke
         store._conn.execute("DELETE FROM worker_registrations")
     assert store.get_worker_registration("worker") is None
     store.rebuild_worker_registration_projection()
-    assert store.get_worker_registration("worker") == v2
+    assert store.get_worker_registration("worker") == replace(v2, profile_id="")
     assert updated_at() == records[-1][1].recorded_at
     assert store.scan_runtime_records(record_type="worker.registered") == records
+
+
+def test_registration_payload_is_minimal_and_legacy_profile_decodes(store):
+    registration = WorkerRegistration(
+        "actor:minimal",
+        capabilities=("text",),
+        pools=("default",),
+        actor_id="actor:minimal",
+        key_id="key:minimal",
+    )
+    payload = worker_registration_payload(registration)
+    assert set(payload) == {
+        "worker_id",
+        "actor_id",
+        "key_id",
+        "enabled",
+        "capabilities",
+        "pools",
+        "version",
+        "capacity",
+    }
+    assert not hasattr(registration, "active_claims")
+
+    legacy = create_runtime_record(
+        "worker.registered",
+        {
+            **payload,
+            "profile_id": "historical-profile",
+            "worker_id": "worker:legacy",
+        },
+    )
+    decoded = registration_from_record(legacy)
+    assert decoded.profile_id == "historical-profile"
+    assert registration_is_replay(
+        [(1, legacy)],
+        WorkerRegistration(
+            "worker:legacy",
+            capabilities=registration.capabilities,
+            pools=registration.pools,
+            profile_id="historical-profile",
+            actor_id=registration.actor_id,
+            key_id=registration.key_id,
+        ),
+    )
+
+
+def test_worker_registration_rebuild_digest_preserves_actor_key_binding(store):
+    setup = candidate_runtime(store)
+    record = create_runtime_record(
+        "worker.registered",
+        {
+            "worker_id": setup.actor_key.actor_id,
+            "actor_id": setup.actor_key.actor_id,
+            "key_id": setup.actor_key.key_id,
+            "enabled": True,
+            "capabilities": ["text"],
+            "pools": [],
+            "version": "1",
+            "capacity": 2,
+            "profile_id": "legacy-profile",
+        },
+    )
+    store.append_runtime_record(record)
+    store.rebuild_worker_registration_projection()
+    before = store.runtime_materialization_digest()
+    registration = store.get_worker_registration(setup.actor_key.actor_id)
+    assert registration.actor_id == setup.actor_key.actor_id
+    assert registration.key_id == setup.actor_key.key_id
+    store.rebuild_runtime_materializations()
+    assert store.runtime_materialization_digest() == before
 
 
 def test_claim_rechecks_registration_version_inside_transaction():

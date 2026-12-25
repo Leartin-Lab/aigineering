@@ -2230,6 +2230,17 @@ class SQLiteStore:
         return [self._row_to_worker_registration(row) for row in rows]
 
     @_connection_scope
+    def get_active_claim_count(self, worker_id: str) -> int:
+        """Count current active claims from authoritative claim facts."""
+        return int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM worker_claims "
+                "WHERE worker_id = ? AND status = 'active'",
+                (worker_id,),
+            ).fetchone()[0]
+        )
+
+    @_connection_scope
     def get_claim_history_contract_ids(self) -> frozenset[str]:
         """Return all contract IDs with any durable worker-claim row."""
         return frozenset(
@@ -2240,10 +2251,6 @@ class SQLiteStore:
         )
 
     def _row_to_worker_registration(self, row: sqlite3.Row) -> WorkerRegistration:
-        active_claims = self._conn.execute(
-            "SELECT COUNT(*) FROM worker_claims WHERE worker_id = ? AND status = 'active'",
-            (row["worker_id"],),
-        ).fetchone()[0]
         return WorkerRegistration(
             worker_id=row["worker_id"],
             actor_id=row["actor_id"],
@@ -2252,7 +2259,6 @@ class SQLiteStore:
             pools=tuple(json.loads(row["pools"])),
             profile_id=row["profile_id"],
             capacity=row["capacity"],
-            active_claims=active_claims,
             enabled=bool(row["enabled"]),
             version=row["version"],
         )

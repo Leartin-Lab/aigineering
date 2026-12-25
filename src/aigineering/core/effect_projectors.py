@@ -261,7 +261,6 @@ def project_worker_registration(
         worker_id=str(data.get("worker_id", "")),
         capabilities=tuple(data.get("capabilities", ())),
         pools=tuple(data.get("pools", ())),
-        profile_id=str(data.get("profile_id", "")),
         capacity=int(data.get("capacity", 1)),
         enabled=bool(data.get("enabled", True)),
         version=str(data.get("version", "1")),

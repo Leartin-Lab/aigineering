@@ -171,7 +171,6 @@ def worker_registrations(worker_id: str, json_output: bool) -> None:
             else:
                 click.echo(message)
             raise click.exceptions.Exit(1)
-        current_registration = store.get_worker_registration(worker_id)
         current_revision, current_record = history[-1]
 
         def record_view(revision, record):
@@ -196,11 +195,7 @@ def worker_registrations(worker_id: str, json_output: bool) -> None:
             "worker_id": worker_id,
             "current": {
                 **record_view(current_revision, current_record),
-                "active_claims": (
-                    current_registration.active_claims
-                    if current_registration is not None
-                    else 0
-                ),
+                "active_claims": store.get_active_claim_count(worker_id),
             },
             "history": history_view,
             "promotions": promotions,

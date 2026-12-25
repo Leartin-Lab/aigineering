@@ -255,11 +255,11 @@ def claim_next_package(
         process_expired_claims(store, candidate_publishers=candidate_publishers)
     # Maintenance can expire claims and therefore change the capacity snapshot.
     registered_worker = store.get_worker_registration(worker_id)
-    if registered_worker is not None and (
-        not registered_worker.enabled
-        or registered_worker.active_claims >= registered_worker.capacity
-    ):
-        return None
+    if registered_worker is not None:
+        if not registered_worker.enabled:
+            return None
+        if store.get_active_claim_count(worker_id) >= registered_worker.capacity:
+            return None
     if contract_id is not None:
         selected = store.get_contract(contract_id)
         if selected is None:

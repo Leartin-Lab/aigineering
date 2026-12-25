@@ -32,7 +32,6 @@ class WorkerRegistrationLike(Protocol):
     capacity: int
     enabled: bool
     pools: tuple[str, ...]
-    profile_id: str
     version: str
     worker_id: str
     actor_id: str
@@ -146,7 +145,6 @@ def worker_registration_effect(registration: WorkerRegistrationLike) -> Candidat
                 "capacity": registration.capacity,
                 "enabled": registration.enabled,
                 "pools": list(registration.pools),
-                "profile_id": registration.profile_id,
                 "version": registration.version,
                 "worker_id": registration.worker_id,
                 "actor_id": registration.actor_id,
