@@ -146,6 +146,67 @@ def get_asset(
         )
 
 
+def get_asset_by_name(
+    store: AssetReadStore,
+    name: str,
+    principal: OperatorPrincipal | WorkerPrincipal,
+) -> AppResult:
+    """Read all exact-name Assets visible to an authenticated principal.
+
+    The list and its order follow the Store's existing ``get_assets_by_name``
+    semantics for Operators and ``compute_disclosure`` order for Workers.
+    """
+    with store.read_snapshot():
+        genesis = load_genesis(store)
+        if isinstance(principal, OperatorPrincipal):
+            if principal.domain_id != genesis.id:
+                return _forbidden()
+            assets = store.get_assets_by_name(name)
+            if not assets:
+                return AppResult(
+                    Outcome.BUSINESS_FAILURE,
+                    error_code="asset_not_found",
+                    reason="Asset not found",
+                )
+            return AppResult(
+                Outcome.COMMITTED,
+                data={
+                    "assets": [
+                        asset_to_dict(redact_for_disclosure(asset)) for asset in assets
+                    ]
+                },
+                revision=store.get_runtime_revision(),
+            )
+
+        if not isinstance(principal, WorkerPrincipal):
+            return _forbidden()
+        if principal.domain_id != genesis.id or not _worker_claim_is_current(
+            store, principal, genesis
+        ):
+            return _forbidden()
+        contract = store.get_contract(principal.contract_id)
+        if contract is None:
+            return _forbidden()
+        try:
+            assets = [
+                asset
+                for asset in compute_disclosure(contract, store)
+                if asset.name == name
+            ]
+        except (DisclosurePolicyError, LookupError, TypeError, ValueError):
+            return _forbidden()
+        if not assets:
+            return _forbidden()
+        return AppResult(
+            Outcome.COMMITTED,
+            data={
+                "assets": [
+                    asset_to_dict(redact_for_disclosure(asset)) for asset in assets
+                ]
+            },
+        )
+
+
 def _worker_claim_is_current(
     store: ContractReadStore,
     principal: WorkerPrincipal,

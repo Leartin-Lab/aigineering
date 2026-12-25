@@ -8,6 +8,7 @@ from aigineering.app import (
     Outcome,
     WorkerPrincipal,
     get_asset,
+    get_asset_by_name,
 )
 from aigineering.core.disclosure import REDACTED_CONTENT
 from aigineering.protocol.types import Asset, Contract
@@ -261,3 +262,105 @@ def test_get_asset_hides_worker_disclosure_policy_failure(temp_sqlite_store):
     assert source.id not in rendered
     assert contract.id not in rendered
     assert "private-source-content" not in rendered
+
+
+def test_get_asset_by_name_operator_preserves_store_list_order_and_revision(
+    temp_sqlite_store,
+):
+    setup = candidate_runtime(temp_sqlite_store)
+    first = setup.accept_asset(
+        Asset(id="", name="duplicate", content="first", promptable=True)
+    )
+    second = setup.accept_asset(
+        Asset(id="", name="duplicate", content="second", promptable=True)
+    )
+
+    result = get_asset_by_name(
+        temp_sqlite_store,
+        "duplicate",
+        OperatorPrincipal(setup.genesis.id),
+    )
+
+    expected = temp_sqlite_store.get_assets_by_name("duplicate")
+    assert result.outcome is Outcome.COMMITTED
+    assert [item["id"] for item in result.data["assets"]] == [
+        asset.id for asset in expected
+    ]
+    assert {first.id, second.id} == {item["id"] for item in result.data["assets"]}
+    assert result.revision == temp_sqlite_store.get_runtime_revision()
+
+
+def test_get_asset_by_name_worker_returns_disclosed_same_name_list_redacted(
+    temp_sqlite_store,
+):
+    setup = candidate_runtime(temp_sqlite_store)
+    first = setup.accept_asset(
+        Asset(
+            id="",
+            name="dataset",
+            content="sealed first",
+            promptable=True,
+            disclosure_view="sealed",
+        )
+    )
+    second = setup.accept_asset(
+        Asset(id="", name="dataset", content="second", promptable=True)
+    )
+    hidden = setup.accept_asset(
+        Asset(id="", name="private-name", content="outside", promptable=True)
+    )
+    contract = setup.accept_contract(
+        Contract(
+            id="",
+            name="duplicate-name reader",
+            inputs=("dataset",),
+            outputs=("result",),
+            budget=2,
+        )
+    )
+    worker = MockWorker(worker_id="name-reader")
+    host = hosted_worker(
+        temp_sqlite_store,
+        worker,
+        genesis=setup.genesis,
+        authority_key=setup.actor_key,
+        authority_signer=setup.signer,
+    )
+    claimed = claim_next_package(
+        temp_sqlite_store,
+        worker_id=worker.worker_id,
+        contract_id=contract.id,
+        claim_candidate=host.claim_candidate(
+            request_id="claim-name-reader", contract_id=contract.id
+        ),
+    )
+    assert claimed is not None
+    package = claimed.package
+    principal = WorkerPrincipal(
+        domain_id=setup.genesis.id,
+        worker_id=worker.worker_id,
+        actor_id=host.actor_key.actor_id,
+        key_id=host.actor_key.key_id,
+        contract_id=contract.id,
+        claim_id=package.claim_id,
+        epoch=package.claim_epoch,
+    )
+
+    result = get_asset_by_name(temp_sqlite_store, "dataset", principal)
+    denied_existing = get_asset_by_name(temp_sqlite_store, "private-name", principal)
+    denied_missing = get_asset_by_name(temp_sqlite_store, "missing-name", principal)
+
+    expected_order = [
+        asset.id for asset in temp_sqlite_store.get_assets_by_name("dataset")
+    ]
+    assert result.outcome is Outcome.COMMITTED
+    assert [item["id"] for item in result.data["assets"]] == expected_order
+    assert {first.id, second.id} == set(expected_order)
+    content_by_id = {item["id"]: item["content"] for item in result.data["assets"]}
+    assert content_by_id[first.id] == REDACTED_CONTENT
+    assert content_by_id[second.id] == "second"
+    assert "sealed first" not in str(result.as_dict())
+    assert result.revision is None
+    assert "revision" not in result.as_dict()
+    assert hidden.id not in str(denied_existing.as_dict())
+    assert denied_existing.as_dict() == denied_missing.as_dict()

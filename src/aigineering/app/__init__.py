@@ -12,6 +12,7 @@ from aigineering.app.reads import (
     AssetReadStore,
     ContractReadStore,
     get_asset,
+    get_asset_by_name,
     get_contract,
 )
 
@@ -27,5 +28,6 @@ __all__ = [
     "cancel_task",
     "get_contract",
     "get_asset",
+    "get_asset_by_name",
     "publish_candidate",
 ]
