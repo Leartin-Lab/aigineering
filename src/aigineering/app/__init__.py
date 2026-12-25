@@ -16,6 +16,11 @@ from aigineering.app.operations import (
     retry_task,
     submit_candidate,
 )
+from aigineering.app.inspection import (
+    read_asset_trace,
+    read_task_lineage,
+    read_task_views,
+)
 from aigineering.app.principals import OperatorPrincipal, WorkerPrincipal
 from aigineering.app.reads import (
     AssetReadStore,
@@ -58,6 +63,9 @@ __all__ = [
     "list_contracts",
     "list_replacement_claims",
     "read_acceptance",
+    "read_asset_trace",
+    "read_task_lineage",
+    "read_task_views",
     "reconcile_candidate",
     "publish_contract",
     "publish_replacement_claim",
