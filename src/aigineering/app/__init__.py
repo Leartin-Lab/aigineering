@@ -18,6 +18,7 @@ from aigineering.app.reads import (
     list_assets,
     list_contracts,
     list_replacement_claims,
+    read_acceptance,
 )
 
 __all__ = [
@@ -37,5 +38,6 @@ __all__ = [
     "list_assets",
     "list_contracts",
     "list_replacement_claims",
+    "read_acceptance",
     "publish_candidate",
 ]

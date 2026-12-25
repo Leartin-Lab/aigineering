@@ -27,6 +27,7 @@ from aigineering.protocol.candidate import GenesisManifest
 from aigineering.protocol.runtime_record import RuntimeRecord
 from aigineering.protocol.types import Asset, Contract, ReplacementClaim
 from aigineering.protocol.wire import asset_to_dict, contract_to_dict
+from aigineering.task_acceptance import ContractNotFound, read_task_acceptance
 
 ASSET_VERSION_SCAN_PAGE_SIZE = 64
 MAX_ASSET_VERSION_PAGE_SIZE = 500
@@ -57,6 +58,16 @@ class ContractReadStore(Protocol):
     def get_claim(self, contract_id: str) -> Mapping[str, Any] | None: ...
 
     def get_runtime_revision(self) -> int: ...
+
+    def read_task_facts(
+        self, contract_id: str, record_types: tuple[str, ...]
+    ) -> tuple[RuntimeRecord, ...]: ...
+
+    def get_runtime_record(self, record_id: str) -> RuntimeRecord | None: ...
+
+    def read_candidate_publication(
+        self, candidate_id: str
+    ) -> tuple[RuntimeRecord, ...]: ...
 
 
 class AssetReadStore(ContractReadStore, AssetReader, Protocol):
@@ -110,6 +121,79 @@ class AssetReadStore(ContractReadStore, AssetReader, Protocol):
         after_claim_id: str = "",
         limit: int,
     ) -> list[ReplacementClaim]: ...
+
+
+def read_acceptance(
+    store: AssetReadStore,
+    contract_id: str,
+    principal: OperatorPrincipal | WorkerPrincipal,
+) -> AppResult:
+    """Read one Contract's canonical acceptance view within one SQLite snapshot."""
+    with store.read_snapshot():
+        genesis = load_genesis(store)
+        if isinstance(principal, OperatorPrincipal):
+            if principal.domain_id != genesis.id:
+                return _forbidden()
+            worker = False
+        elif isinstance(principal, WorkerPrincipal):
+            if (
+                principal.domain_id != genesis.id
+                or principal.contract_id != contract_id
+                or not _worker_claim_is_current(store, principal, genesis)
+            ):
+                return _forbidden()
+            worker = True
+        else:
+            return _forbidden()
+
+        contract = store.get_contract(contract_id)
+        if contract is None:
+            if worker:
+                return _forbidden()
+            return AppResult(
+                Outcome.BUSINESS_FAILURE,
+                error_code="contract_not_found",
+                reason="Contract not found",
+            )
+
+        revision = store.get_runtime_revision()
+        if worker:
+            try:
+                validate_disclosure_policy_in_pages(
+                    contract,
+                    store,
+                    through_revision=revision,
+                    page_size=ASSET_VERSION_SCAN_PAGE_SIZE,
+                )
+            except (DisclosurePolicyError, LookupError, TypeError, ValueError):
+                return _forbidden()
+
+        try:
+            view = read_task_acceptance(store, contract_id)
+            if (
+                not isinstance(view, dict)
+                or view.get("domain_id") != genesis.id
+                or type(view.get("revision")) is not int
+                or view["revision"] != revision
+            ):
+                raise ValueError("acceptance view is inconsistent")
+            if worker:
+                view = _scope_acceptance_view_to_worker(store, contract, view)
+        except ContractNotFound:
+            if worker:
+                return _forbidden()
+            return _acceptance_unavailable()
+        except (LookupError, TypeError, ValueError):
+            if worker:
+                return _forbidden()
+            return _acceptance_unavailable()
+
+        view.pop("revision", None)
+        return AppResult(
+            Outcome.COMMITTED,
+            data={"acceptance": view},
+            revision=None if worker else revision,
+        )
 
 
 def get_contract(
@@ -790,6 +874,118 @@ def _worker_claim_is_current(
         return False
 
 
+def _scope_acceptance_view_to_worker(
+    store: AssetReadStore, contract: Contract, view: dict
+) -> dict:
+    outputs = view.get("outputs")
+    if not isinstance(outputs, list):
+        raise ValueError("acceptance outputs are malformed")
+    asset_ids: set[str] = set()
+    for output in outputs:
+        if not isinstance(output, dict):
+            raise ValueError("acceptance output slot is malformed")
+        for key in ("evidence_asset_ids", "rubric_asset_ids"):
+            values = output.get(key)
+            if not isinstance(values, list) or not all(
+                isinstance(asset_id, str) for asset_id in values
+            ):
+                raise ValueError("acceptance references are malformed")
+            asset_ids.update(values)
+        candidates = output.get("candidates")
+        if not isinstance(candidates, list):
+            raise ValueError("acceptance candidates are malformed")
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or not isinstance(
+                candidate.get("asset_id"), str
+            ):
+                raise ValueError("acceptance candidate is malformed")
+            asset_ids.add(candidate["asset_id"])
+        selected_id = output.get("asset_id")
+        if selected_id is not None:
+            if not isinstance(selected_id, str):
+                raise ValueError("selected acceptance Asset ID is malformed")
+            asset_ids.add(selected_id)
+
+    visible_ids: set[str] = set()
+    for asset_id in asset_ids:
+        asset = store.get_asset(asset_id)
+        if asset is not None and disclosed_asset_candidates(contract, (asset,)):
+            visible_ids.add(asset_id)
+
+    for output in outputs:
+        output["evidence_asset_ids"] = [
+            asset_id
+            for asset_id in output["evidence_asset_ids"]
+            if asset_id in visible_ids
+        ]
+        output["rubric_asset_ids"] = [
+            asset_id
+            for asset_id in output["rubric_asset_ids"]
+            if asset_id in visible_ids
+        ]
+        selected_id = output.get("asset_id")
+        if selected_id is not None and selected_id not in visible_ids:
+            output["asset_id"] = None
+        candidates = []
+        for source_candidate in output["candidates"]:
+            if source_candidate["asset_id"] not in visible_ids:
+                continue
+            candidate = dict(source_candidate)
+            asset = store.get_asset(candidate["asset_id"])
+            # Acceptance predicates may depend on sealed Asset content. Do not
+            # expose a content-derived boolean to a Worker, even for a visible
+            # Asset whose body is sealed.
+            candidate["shape_matches"] = None
+            candidate["matches_requirements"] = None
+            candidate["eligible"] = None
+            selected_id = output.get("asset_id")
+            if (
+                asset is not None
+                and asset.disclosure_view == "sealed"
+                and candidate["asset_id"] != selected_id
+                and candidate.get("qualification_id") is None
+            ):
+                # The canonical view's status can encode a content-shape
+                # predicate. Keep an unqualified sealed candidate neutral.
+                candidate["status"] = "pending"
+            producer_contract_id = candidate.get("producer_contract_id")
+            producer_root_contract_id = candidate.get("producer_root_contract_id")
+            if producer_contract_id != contract.id:
+                candidate["producer_contract_id"] = None
+                candidate["producer_root_contract_id"] = None
+                candidate["cross_root"] = None
+            elif producer_root_contract_id != contract.id:
+                candidate["producer_root_contract_id"] = None
+                candidate["cross_root"] = None
+            if candidate.get("producer_domain_id") != view["domain_id"]:
+                candidate["producer_domain_id"] = None
+            candidates.append(candidate)
+        output["candidates"] = candidates
+        selected_id = output.get("asset_id")
+        if selected_id is not None and selected_id in visible_ids:
+            output["status"] = "satisfied"
+        else:
+            output["asset_id"] = None
+            if not candidates:
+                output["status"] = "missing"
+            elif any(candidate.get("status") == "pending" for candidate in candidates):
+                output["status"] = "pending"
+            elif any(candidate.get("status") == "rejected" for candidate in candidates):
+                output["status"] = "rejected"
+            else:
+                output["status"] = "ineligible"
+        output["next_action"] = (
+            None
+            if output["status"] == "satisfied"
+            else "review_output"
+            if output["status"] == "pending"
+            else "publish_output"
+        )
+    if view.get("root_contract_id") != contract.id:
+        view["root_contract_id"] = None
+    return view
+
+
 def _asset_version_scope(principal: OperatorPrincipal | WorkerPrincipal) -> dict:
     if isinstance(principal, OperatorPrincipal):
         return {"kind": "operator", "domain_id": principal.domain_id}
@@ -983,6 +1179,14 @@ def _invalid_limit() -> AppResult:
         Outcome.BUSINESS_FAILURE,
         error_code="invalid_limit",
         reason="Browse page limit is invalid",
+    )
+
+
+def _acceptance_unavailable() -> AppResult:
+    return AppResult(
+        Outcome.BUSINESS_FAILURE,
+        error_code="acceptance_unavailable",
+        reason="Acceptance evidence is unavailable or inconsistent",
     )
 
 
