@@ -1,6 +1,24 @@
 """Public application operations for local and remote adapters."""
 
 from aigineering.app.results import AppResult, Outcome
-from aigineering.app.operations import cancel_task, publish_candidate
+from aigineering.app.operations import (
+    CancellationDecision,
+    CancellationPublisher,
+    cancel_task,
+    publish_candidate,
+)
+from aigineering.app.principals import OperatorPrincipal, WorkerPrincipal
+from aigineering.app.reads import ContractReadStore, get_contract
 
-__all__ = ["AppResult", "Outcome", "cancel_task", "publish_candidate"]
+__all__ = [
+    "AppResult",
+    "CancellationDecision",
+    "CancellationPublisher",
+    "ContractReadStore",
+    "OperatorPrincipal",
+    "Outcome",
+    "WorkerPrincipal",
+    "cancel_task",
+    "get_contract",
+    "publish_candidate",
+]
