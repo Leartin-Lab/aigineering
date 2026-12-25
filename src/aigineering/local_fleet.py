@@ -17,9 +17,9 @@ import math
 from typing import Any, TypeVar
 from uuid import uuid4
 
+from aigineering import runtime as _runtime
 from aigineering.app.runtime_env import collaboration_service, require_collaboration
 from aigineering.app.runtime_env import order_application_contract_ids, sync_runtime
-from aigineering.runtime import claim_next_package as claim_next_application_package
 from aigineering.run_failure_diagnostics import (
     dispatch_skipped_detail,
     format_worker_failure_detail as _format_worker_failure_detail,
@@ -37,6 +37,11 @@ from aigineering.runtime import (
 from aigineering.task_logs import execute_captured_package
 from aigineering.task_views import project_task_status, read_contract_tree
 from aigineering.core.session import runtime_record_contract_references
+
+
+def claim_next_application_package(*args: Any, **kwargs: Any) -> Any:
+    """Look up runtime.claim_next_package dynamically on each call."""
+    return _runtime.claim_next_package(*args, **kwargs)
 
 
 @dataclass(frozen=True)
