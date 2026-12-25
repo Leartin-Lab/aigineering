@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from typing import Protocol as TypingProtocol
 
@@ -248,6 +248,154 @@ def publish_replacement_claim(
     )
 
 
+def claim_package(
+    store: Any,
+    candidate: CandidateProposal,
+    *,
+    claim_next: Callable[..., Any] | None = None,
+    collaboration: Any = None,
+    genesis: GenesisManifest | None = None,
+) -> AppResult:
+    """Authenticate and atomically claim one disclosure-bound WorkerPackage."""
+    if not callable(claim_next):
+        raise ValueError("claim_package requires a trusted claim_next composition")
+    failure = _typed_effect_failure(candidate, ("worker.claim",))
+    if failure is not None:
+        return failure
+    try:
+        from aigineering.core.worker_coordination import (
+            authenticate_worker_command,
+            parse_worker_command_payload,
+        )
+
+        payload = parse_worker_command_payload(candidate, "worker.claim")
+    except (TypeError, ValueError):
+        return _typed_business_failure("Worker claim command is malformed")
+    try:
+        if genesis is not None and genesis.id != candidate.domain_id:
+            return _worker_auth_rejected()
+        authenticate_worker_command(candidate, "worker.claim", store)
+    except ValueError:
+        return _worker_auth_rejected()
+    except Exception:
+        return _worker_unknown(candidate.id)
+
+    from aigineering.core.disclosure import DisclosurePolicyError
+
+    try:
+        claimed = claim_next(
+            store,
+            worker_id=payload["worker_id"],
+            contract_id=payload["contract_id"],
+            lease_seconds=payload["lease_seconds"],
+            claim_candidate=candidate,
+        )
+    except DisclosurePolicyError:
+        return _worker_business_failure("disclosure_policy_rejected")
+    except ValueError:
+        # The runtime repeats authentication at the writer. Distinguish an
+        # identity/registration change from a current business-side no-claim.
+        try:
+            authenticate_worker_command(candidate, "worker.claim", store)
+        except ValueError:
+            return _worker_auth_rejected()
+        except Exception:
+            return _worker_unknown(candidate.id)
+        return _worker_business_failure("no_eligible_contract")
+    except Exception:
+        return _worker_unknown(candidate.id)
+
+    if claimed is None:
+        return _worker_business_failure("no_eligible_contract")
+    if claimed.command_ids is None:
+        return _worker_unknown(candidate.id)
+    identifiers = {
+        "candidate_id": claimed.command_ids.candidate_id,
+        "receipt_id": claimed.command_ids.receipt_id,
+        "operation_record_id": claimed.command_ids.operation_record_id,
+        "claim_id": claimed.package.claim_id,
+        "contract_ids": [claimed.package.contract_id],
+    }
+    return _worker_command_result(
+        identifiers, _worker_package_data(claimed), collaboration=collaboration
+    )
+
+
+def renew_claim(
+    store: Any,
+    candidate: CandidateProposal,
+    *,
+    claim_id: str | None = None,
+    collaboration: Any = None,
+    genesis: GenesisManifest | None = None,
+) -> AppResult:
+    """Renew a signed Worker claim through Store's epoch-fenced transaction."""
+    failure = _typed_effect_failure(candidate, ("worker.claim.renew",))
+    if failure is not None:
+        return failure
+    try:
+        from aigineering.core.worker_coordination import (
+            authenticate_worker_command,
+            parse_worker_command_payload,
+        )
+
+        payload = parse_worker_command_payload(candidate, "worker.claim.renew")
+    except (TypeError, ValueError):
+        return _typed_business_failure("Worker renewal command is malformed")
+    signed_claim_id = payload["claim_id"]
+    try:
+        if genesis is not None and genesis.id != candidate.domain_id:
+            return _worker_auth_rejected()
+        command = authenticate_worker_command(candidate, "worker.claim.renew", store)
+    except ValueError:
+        return _worker_auth_rejected()
+    except Exception:
+        return _worker_unknown(candidate.id)
+    if claim_id is not None and (
+        not isinstance(claim_id, str)
+        or not claim_id.strip()
+        or claim_id != signed_claim_id
+    ):
+        return _worker_business_failure("claim_id_mismatch")
+
+    try:
+        renewed = store.renew_claim(
+            signed_claim_id,
+            payload["claim_epoch"],
+            payload["worker_id"],
+            lease_seconds=payload["lease_seconds"],
+            runtime_records=command.runtime_records,
+            claim_candidate=command.candidate,
+        )
+    except ValueError:
+        try:
+            authenticate_worker_command(candidate, "worker.claim.renew", store)
+        except ValueError:
+            return _worker_auth_rejected()
+        except Exception:
+            return _worker_unknown(candidate.id)
+        return _worker_business_failure("claim_renewal_rejected")
+    except Exception:
+        return _worker_unknown(candidate.id)
+    if renewed is None:
+        return _worker_business_failure("claim_renewal_rejected")
+
+    identifiers = {
+        "candidate_id": command.identifiers.candidate_id,
+        "receipt_id": command.identifiers.receipt_id,
+        "operation_record_id": command.identifiers.operation_record_id,
+        "claim_id": signed_claim_id,
+        "contract_ids": [renewed["contract_id"]],
+    }
+    data = {
+        "claim_id": signed_claim_id,
+        "claim_epoch": payload["claim_epoch"],
+        "lease_until": renewed["lease_until"],
+        "contract_id": renewed["contract_id"],
+    }
+    return _worker_command_result(identifiers, data, collaboration=collaboration)
+
+
 def _typed_effect_failure(
     candidate: CandidateProposal, expected: tuple[str, ...]
 ) -> AppResult | None:
@@ -286,6 +434,72 @@ def _slice_fields(candidate: CandidateProposal):
     ):
         return None
     return proposed, relation["source_asset_id"], relation["range_spec"]
+
+
+def _worker_package_data(claimed) -> dict[str, Any]:
+    import json
+
+    from aigineering.core.disclosure import redact_for_disclosure
+    from aigineering.protocol.wire import asset_to_dict
+
+    package_data = json.loads(claimed.package.to_json())
+    package_data["disclosed_assets"] = [
+        asset_to_dict(redact_for_disclosure(asset))
+        for asset in claimed.disclosed_assets
+    ]
+    package_data["method_context_assets"] = [
+        asset_to_dict(redact_for_disclosure(asset))
+        for asset in claimed.method_context_assets
+    ]
+    return package_data
+
+
+def _worker_command_result(identifiers, data, *, collaboration=None) -> AppResult:
+    if collaboration is not None:
+        try:
+            synchronized = collaboration.sync()
+            reason = "relay_not_current"
+        except QueryProjectionUnavailable:
+            synchronized = False
+            reason = "relay_unavailable"
+        except Exception:
+            synchronized = False
+            reason = "relay_unavailable"
+        if synchronized is False:
+            return AppResult(
+                Outcome.PENDING_RELAY,
+                data=data,
+                error_code="redis_sync_pending",
+                reason=reason,
+                identifiers=identifiers,
+                relay_pending=True,
+            )
+    return AppResult(Outcome.COMMITTED, data=data, identifiers=identifiers)
+
+
+def _worker_auth_rejected() -> AppResult:
+    return AppResult(
+        Outcome.AUTH_REJECTED,
+        error_code="authentication_rejected",
+        reason="Worker command authentication or authorization was rejected",
+    )
+
+
+def _worker_business_failure(error_code: str) -> AppResult:
+    return AppResult(
+        Outcome.BUSINESS_FAILURE,
+        error_code=error_code,
+        reason="Worker coordination request was rejected",
+    )
+
+
+def _worker_unknown(candidate_id: str) -> AppResult:
+    return AppResult(
+        Outcome.UNKNOWN_ERROR,
+        error_code="result_unknown",
+        message="Worker coordination result is unknown",
+        identifiers={"candidate_id": candidate_id},
+    )
 
 
 def cancel_task(
