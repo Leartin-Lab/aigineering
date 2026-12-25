@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from typing import Protocol as TypingProtocol
@@ -11,6 +12,11 @@ from aigineering.adapters.redis_query import QueryProjectionUnavailable
 from aigineering.app.results import AppResult, Outcome
 from aigineering.core.commitment import CandidateCommitRejected, CandidateCommitter
 from aigineering.core.domain import load_genesis
+from aigineering.core.funded_recovery import (
+    ORIGIN as FUNDED_RECOVERY_ORIGIN,
+    PURPOSE as FUNDED_RECOVERY_PURPOSE,
+    funded_recovery_contract,
+)
 from aigineering.core.publication_history import (
     read_effect_types,
     validate_published_member,
@@ -930,6 +936,220 @@ def _relay_committed_result(
         revision=revision,
         identifiers=identifiers,
     )
+
+
+_FUNDED_RECOVERY_NAME = re.compile(
+    r"funded-recovery-[0-9a-f]{24}-([A-Za-z0-9_-]{1,64})"
+)
+
+
+def fund_recovery(
+    store: Any,
+    source_contract_id: str,
+    candidate: CandidateProposal,
+    *,
+    genesis: GenesisManifest | None = None,
+    collaboration: Any = None,
+) -> AppResult:
+    """Publish an operator-signed funded root successor for an exhausted source."""
+    if not isinstance(source_contract_id, str) or not source_contract_id.strip():
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="invalid_request",
+            reason="source_contract_id must be a non-empty string",
+        )
+    failure = _typed_effect_failure(candidate, ("contract.declare",))
+    if failure is not None:
+        return failure
+    if (
+        candidate.claim_binding is not None
+        or candidate.effects[0].atomic_group
+        or candidate.metadata.get("purpose") != FUNDED_RECOVERY_PURPOSE
+    ):
+        return _typed_business_failure(
+            "Funded recovery Candidate must be a standalone operator-funded-recovery declaration"
+        )
+    if tuple(candidate.causal_parents) != (source_contract_id,):
+        return AppResult(
+            Outcome.BUSINESS_FAILURE,
+            error_code="invalid_funded_recovery",
+            reason="Funded recovery Candidate must name exactly the source Contract",
+            identifiers={"candidate_id": candidate.id},
+        )
+
+    try:
+        decision = CandidateCommitter(store, store).commit(candidate, genesis)
+    except CandidateCommitRejected as exc:
+        decision = exc.decision
+    except Exception:
+        return AppResult(
+            Outcome.UNKNOWN_ERROR,
+            error_code="result_unknown",
+            message="Funded recovery publication result is unknown",
+            identifiers={"candidate_id": candidate.id},
+        )
+
+    if not decision.accepted:
+        return _decision_result(
+            decision,
+            collaboration=collaboration,
+            classify_capability_rejection_as_auth=True,
+        )
+
+    try:
+        with store.read_snapshot():
+            effective_genesis = genesis if genesis is not None else load_genesis(store)
+            revision = store.get_runtime_revision()
+            try:
+                data, identifiers = _verify_funded_recovery_proof(
+                    store,
+                    source_contract_id,
+                    decision.candidate_id,
+                    domain_id=effective_genesis.id,
+                    replayed=bool(decision.replayed),
+                )
+            except (LookupError, TypeError, ValueError):
+                return AppResult(
+                    Outcome.BUSINESS_FAILURE,
+                    data={"candidate_accepted": True, "facts_retained": True},
+                    error_code="funded_recovery_invalid",
+                    reason=(
+                        "Committed Candidate does not prove the requested funded recovery"
+                    ),
+                    revision=revision,
+                    identifiers=_decision_identifiers(decision),
+                )
+    except Exception:
+        return AppResult(
+            Outcome.UNKNOWN_ERROR,
+            error_code="result_unknown",
+            message="Funded recovery publication result is unknown",
+            identifiers=_decision_identifiers(decision),
+        )
+
+    return _relay_committed_result(
+        data,
+        identifiers,
+        revision=revision,
+        collaboration=collaboration,
+    )
+
+
+def _verify_funded_recovery_proof(
+    store: Any,
+    source_contract_id: str,
+    candidate_id: str,
+    *,
+    domain_id: str,
+    replayed: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    history = store.read_candidate_publication(candidate_id)
+    declarations = tuple(
+        row
+        for row in history
+        if row.record_type == "contract.declared"
+        and row.payload.get("candidate_id") == candidate_id
+    )
+    if len(declarations) != 1:
+        raise ValueError("funded recovery declaration is missing or ambiguous")
+    declaration = declarations[0]
+    declared = declaration.payload.get("contract")
+    if not isinstance(declared, Mapping):
+        raise ValueError("funded recovery declaration payload is malformed")
+    successor = contract_from_dict(declared)
+    if (
+        successor.origin != FUNDED_RECOVERY_ORIGIN
+        or successor.parent_id is not None
+        or deep_thaw(declared) != deep_thaw(contract_to_dict(successor))
+    ):
+        raise ValueError("funded recovery declaration differs from root successor")
+    match = _FUNDED_RECOVERY_NAME.fullmatch(successor.name)
+    if match is None:
+        raise ValueError("funded recovery successor lacks request identity")
+    request_id = match.group(1)
+    source = store.get_contract(source_contract_id)
+    if source is None:
+        raise ValueError("funded recovery source Contract is missing")
+    expected = funded_recovery_contract(
+        source, budget=successor.budget, request_id=request_id
+    )
+    expected_fields = deep_thaw(contract_to_dict(expected))
+    if expected.id != successor.id or deep_thaw(declared) != expected_fields:
+        raise ValueError("funded recovery successor differs from canonical derivation")
+    receipt, head = validate_published_member(
+        history,
+        declaration,
+        expected_candidate=candidate_id,
+        domain_id=domain_id,
+    )
+    metadata = receipt.payload.get("metadata")
+    if (
+        not isinstance(metadata, Mapping)
+        or metadata.get("purpose") != FUNDED_RECOVERY_PURPOSE
+        or read_effect_types(receipt.payload) != ("contract.declare",)
+        or tuple(receipt.causal_parents) != (source_contract_id,)
+    ):
+        raise ValueError("funded recovery receipt differs from request")
+    grants = tuple(
+        row
+        for row in history
+        if row.record_type == "allowance.granted"
+        and row.payload.get("contract_id") == successor.id
+    )
+    if len(grants) != 1:
+        raise ValueError("funded recovery root grant is missing or ambiguous")
+    grant = grants[0]
+    validate_published_member(
+        history,
+        grant,
+        expected_candidate=candidate_id,
+        expected_receipt=receipt.id,
+        expected_head=head.id,
+        domain_id=domain_id,
+    )
+    expected_grant_fields = {
+        "amount",
+        "contract_id",
+        "grant_id",
+        "purpose",
+        "source_contract_id",
+    }
+    if (
+        set(grant.payload) != expected_grant_fields
+        or type(grant.payload.get("amount")) is not int
+        or grant.payload.get("amount") != successor.budget
+        or grant.payload.get("grant_id") != f"grant:{successor.id}"
+        or grant.payload.get("purpose") != "root"
+        or grant.payload.get("source_contract_id") != ""
+        or tuple(grant.causal_parents) != (receipt.id,)
+    ):
+        raise ValueError("funded recovery grant proof differs from request")
+    materialized = store.get_contract(successor.id)
+    if materialized is None or deep_thaw(contract_to_dict(materialized)) != deep_thaw(
+        contract_to_dict(successor)
+    ):
+        raise ValueError("funded recovery successor is missing or inconsistent")
+    identifiers = {
+        "candidate_id": candidate_id,
+        "receipt_id": receipt.id,
+        "head_id": head.id,
+        "declaration_id": declaration.id,
+        "grant_id": grant.id,
+        "contract_ids": [source_contract_id, successor.id],
+    }
+    data = {
+        "source_contract_id": source_contract_id,
+        "successor_contract_id": successor.id,
+        "budget": successor.budget,
+        "request_id": request_id,
+        "candidate_id": candidate_id,
+        "receipt_id": receipt.id,
+        "declaration_id": declaration.id,
+        "grant_id": grant.id,
+        "head_id": head.id,
+        "replayed": replayed,
+    }
+    return data, identifiers
 
 
 def cancel_task(
