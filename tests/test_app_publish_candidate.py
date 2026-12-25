@@ -24,7 +24,63 @@ class UnavailableRelay:
         raise QueryProjectionUnavailable("private connection details must not escape")
 
 
+def _delegate_store_method(name: str):
+    def method(self, *args, **kwargs):
+        return getattr(self.store, name)(*args, **kwargs)
+
+    method.__name__ = name
+    return method
+
+
 class RevisionReadFailure:
+    # Expose StoreProtocol/CandidateCommitStore methods statically so Python 3.12+
+    # runtime_checkable Protocol checks do not depend on __getattr__.
+    add_asset = _delegate_store_method("add_asset")
+    add_contract = _delegate_store_method("add_contract")
+    add_replacement_claim = _delegate_store_method("add_replacement_claim")
+    append_runtime_record = _delegate_store_method("append_runtime_record")
+    candidate_transaction = _delegate_store_method("candidate_transaction")
+    commit_ingress_batch = _delegate_store_method("commit_ingress_batch")
+    commit_replacement_claim = _delegate_store_method("commit_replacement_claim")
+    get_all_assets = _delegate_store_method("get_all_assets")
+    get_all_contracts = _delegate_store_method("get_all_contracts")
+    get_asset = _delegate_store_method("get_asset")
+    get_asset_definitions = _delegate_store_method("get_asset_definitions")
+    get_assets_by_contract = _delegate_store_method("get_assets_by_contract")
+    get_assets_by_definition = _delegate_store_method("get_assets_by_definition")
+    get_assets_by_name = _delegate_store_method("get_assets_by_name")
+    get_child_contracts = _delegate_store_method("get_child_contracts")
+    get_claim_history_contract_ids = _delegate_store_method(
+        "get_claim_history_contract_ids"
+    )
+    get_claims_by_definition = _delegate_store_method("get_claims_by_definition")
+    get_claims_for_asset = _delegate_store_method("get_claims_for_asset")
+    get_claims_for_replacement_asset = _delegate_store_method(
+        "get_claims_for_replacement_asset"
+    )
+    get_content_objects = _delegate_store_method("get_content_objects")
+    get_contract = _delegate_store_method("get_contract")
+    get_contracts_declaring_output = _delegate_store_method(
+        "get_contracts_declaring_output"
+    )
+    get_contracts_waiting_for = _delegate_store_method("get_contracts_waiting_for")
+    get_definition_content_assertions = _delegate_store_method(
+        "get_definition_content_assertions"
+    )
+    get_latest_asset = _delegate_store_method("get_latest_asset")
+    get_runtime_record = _delegate_store_method("get_runtime_record")
+    has_asset_named = _delegate_store_method("has_asset_named")
+    projection_index_digest = _delegate_store_method("projection_index_digest")
+    read_asset_commit_facts = _delegate_store_method("read_asset_commit_facts")
+    read_candidate_publication = _delegate_store_method("read_candidate_publication")
+    read_task_facts = _delegate_store_method("read_task_facts")
+    rebuild_projection_indexes = _delegate_store_method("rebuild_projection_indexes")
+    register_activation_refs = _delegate_store_method("register_activation_refs")
+    register_declared_outputs = _delegate_store_method("register_declared_outputs")
+    scan_runtime_records = _delegate_store_method("scan_runtime_records")
+    unregister_activation_refs = _delegate_store_method("unregister_activation_refs")
+    unregister_declared_outputs = _delegate_store_method("unregister_declared_outputs")
+
     def __init__(self, store):
         self.store = store
 
