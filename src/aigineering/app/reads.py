@@ -48,6 +48,10 @@ class ContractReadStore(Protocol):
 
     def get_contract(self, contract_id: str) -> Contract | None: ...
 
+    def get_contracts_page(
+        self, *, after_id: str = "", limit: int
+    ) -> list[Contract]: ...
+
     def get_worker_registration(self, worker_id: str) -> Any | None: ...
 
     def get_claim(self, contract_id: str) -> Mapping[str, Any] | None: ...
@@ -76,6 +80,28 @@ class AssetReadStore(ContractReadStore, AssetReader, Protocol):
         *,
         through_revision: int,
     ) -> Asset | None: ...
+
+    def get_assets_page(
+        self,
+        *,
+        after: tuple[str, str] | None,
+        through_revision: int,
+        limit: int,
+    ) -> list[Asset]: ...
+
+    def get_asset_browse_anchor(
+        self, anchor: tuple[str, str], *, through_revision: int
+    ) -> Asset | None: ...
+
+    def get_replacement_claims_page(
+        self,
+        *,
+        after_id: str = "",
+        definition_hash: str | None = None,
+        source_asset_id: str | None = None,
+        limit: int,
+        include_after: bool = False,
+    ) -> list[ReplacementClaim]: ...
 
     def get_claims_for_replacement_asset_page(
         self,
@@ -393,6 +419,332 @@ def get_asset_versions(
         )
 
 
+def list_contracts(
+    store: ContractReadStore,
+    principal: OperatorPrincipal | WorkerPrincipal,
+    *,
+    limit: int,
+    cursor: str | None = None,
+) -> AppResult:
+    """Browse Contracts without enumerating the Worker-visible contract set."""
+    with store.read_snapshot():
+        genesis = load_genesis(store)
+        if not isinstance(principal, (OperatorPrincipal, WorkerPrincipal)):
+            return _forbidden()
+        if principal.domain_id != genesis.id:
+            return _forbidden()
+        worker_contract = None
+        if isinstance(principal, WorkerPrincipal):
+            if not _worker_claim_is_current(store, principal, genesis):
+                return _forbidden()
+            worker_contract = store.get_contract(principal.contract_id)
+            if worker_contract is None:
+                return _forbidden()
+        if type(limit) is not int or not 1 <= limit <= MAX_ASSET_VERSION_PAGE_SIZE:
+            return _invalid_limit()
+
+        scope = _asset_version_scope(principal)
+        query = {}
+        anchor_id = ""
+        if cursor is not None:
+            decoded = _decode_browse_cursor("list_contracts", query, scope, cursor)
+            if decoded is None or not isinstance(decoded, str):
+                return _invalid_browse_cursor()
+            anchor_id = decoded
+        if worker_contract is not None:
+            if anchor_id and anchor_id != worker_contract.id:
+                return _forbidden()
+            entries = [] if anchor_id else [worker_contract]
+            revision = None
+        else:
+            if anchor_id and store.get_contract(anchor_id) is None:
+                return _invalid_browse_cursor()
+            entries = store.get_contracts_page(after_id=anchor_id, limit=limit)
+            revision = store.get_runtime_revision()
+        next_cursor = (
+            _encode_browse_cursor("list_contracts", query, scope, entries[-1].id)
+            if entries
+            else cursor
+        )
+        data = {
+            "entries": [contract_to_dict(contract) for contract in entries],
+            "next_cursor": next_cursor,
+        }
+        if revision is not None:
+            data["observed_revision"] = revision
+        return AppResult(Outcome.COMMITTED, data=data)
+
+
+def list_assets(
+    store: AssetReadStore,
+    principal: OperatorPrincipal | WorkerPrincipal,
+    *,
+    limit: int,
+    cursor: str | None = None,
+) -> AppResult:
+    """Browse Assets with bounded disclosure filtering for Workers."""
+    with store.read_snapshot():
+        genesis = load_genesis(store)
+        if isinstance(principal, OperatorPrincipal):
+            if principal.domain_id != genesis.id:
+                return _forbidden()
+            contract = None
+        elif isinstance(principal, WorkerPrincipal):
+            if principal.domain_id != genesis.id or not _worker_claim_is_current(
+                store, principal, genesis
+            ):
+                return _forbidden()
+            contract = store.get_contract(principal.contract_id)
+            if contract is None:
+                return _forbidden()
+        else:
+            return _forbidden()
+        if type(limit) is not int or not 1 <= limit <= MAX_ASSET_VERSION_PAGE_SIZE:
+            return _invalid_limit()
+
+        scope = _asset_version_scope(principal)
+        query = {}
+        after: tuple[str, str] | None = None
+        if cursor is not None:
+            decoded = _decode_browse_cursor("list_assets", query, scope, cursor)
+            if (
+                not isinstance(decoded, list)
+                or len(decoded) != 2
+                or not all(isinstance(value, str) and value for value in decoded)
+            ):
+                return _invalid_browse_cursor()
+            after = (decoded[0], decoded[1])
+        through_revision = store.get_runtime_revision()
+        if contract is not None:
+            try:
+                validate_disclosure_policy_in_pages(
+                    contract,
+                    store,
+                    through_revision=through_revision,
+                    page_size=ASSET_VERSION_SCAN_PAGE_SIZE,
+                )
+            except (DisclosurePolicyError, LookupError, TypeError, ValueError):
+                return _forbidden()
+            if after is not None:
+                anchor = store.get_asset_browse_anchor(
+                    after, through_revision=through_revision
+                )
+                if anchor is None or not disclosed_asset_candidates(
+                    contract, (anchor,)
+                ):
+                    return _forbidden()
+        elif after is not None:
+            anchor = store.get_asset_browse_anchor(
+                after, through_revision=through_revision
+            )
+            if anchor is None:
+                return _invalid_browse_cursor()
+
+        if contract is None:
+            entries = store.get_assets_page(
+                after=after,
+                through_revision=through_revision,
+                limit=limit,
+            )
+            next_cursor = (
+                _encode_browse_cursor(
+                    "list_assets",
+                    query,
+                    scope,
+                    [entries[-1].content_hash, entries[-1].id],
+                )
+                if entries
+                else cursor
+            )
+            return AppResult(
+                Outcome.COMMITTED,
+                data={
+                    "entries": [
+                        asset_to_dict(redact_for_disclosure(asset)) for asset in entries
+                    ],
+                    "observed_revision": through_revision,
+                    "next_cursor": next_cursor,
+                },
+            )
+
+        visible: list[Asset] = []
+        raw_after = after
+        while len(visible) < limit:
+            raw_page = store.get_assets_page(
+                after=raw_after,
+                through_revision=through_revision,
+                limit=ASSET_VERSION_SCAN_PAGE_SIZE,
+            )
+            if not raw_page:
+                break
+            visible.extend(disclosed_asset_candidates(contract, raw_page))
+            raw_after = (raw_page[-1].content_hash, raw_page[-1].id)
+            if len(visible) >= limit:
+                del visible[limit:]
+                break
+            if len(raw_page) < ASSET_VERSION_SCAN_PAGE_SIZE:
+                break
+        next_cursor = (
+            _encode_browse_cursor(
+                "list_assets",
+                query,
+                scope,
+                [visible[-1].content_hash, visible[-1].id],
+            )
+            if visible
+            else cursor
+        )
+        return AppResult(
+            Outcome.COMMITTED,
+            data={
+                "entries": [
+                    asset_to_dict(redact_for_disclosure(asset)) for asset in visible
+                ],
+                "next_cursor": next_cursor,
+            },
+        )
+
+
+def list_replacement_claims(
+    store: AssetReadStore,
+    principal: OperatorPrincipal | WorkerPrincipal,
+    *,
+    limit: int,
+    cursor: str | None = None,
+    definition_hash: str | None = None,
+    source_asset_id: str | None = None,
+) -> AppResult:
+    """Browse replacement claims without exposing hidden endpoint relationships."""
+    with store.read_snapshot():
+        genesis = load_genesis(store)
+        if isinstance(principal, OperatorPrincipal):
+            if principal.domain_id != genesis.id:
+                return _forbidden()
+            contract = None
+        elif isinstance(principal, WorkerPrincipal):
+            if principal.domain_id != genesis.id or not _worker_claim_is_current(
+                store, principal, genesis
+            ):
+                return _forbidden()
+            contract = store.get_contract(principal.contract_id)
+            if contract is None:
+                return _forbidden()
+        else:
+            return _forbidden()
+        if type(limit) is not int or not 1 <= limit <= MAX_ASSET_VERSION_PAGE_SIZE:
+            return _invalid_limit()
+        if any(
+            value is not None and not isinstance(value, str)
+            for value in (definition_hash, source_asset_id)
+        ):
+            return AppResult(
+                Outcome.BUSINESS_FAILURE,
+                error_code="invalid_argument",
+                reason="Replacement claim filters must be text",
+            )
+        definition_hash = definition_hash or None
+        source_asset_id = source_asset_id or None
+        query = {
+            "definition_hash": definition_hash,
+            "source_asset_id": source_asset_id,
+        }
+        scope = _asset_version_scope(principal)
+        after_id = ""
+        if cursor is not None:
+            decoded = _decode_browse_cursor(
+                "list_replacement_claims", query, scope, cursor
+            )
+            if not isinstance(decoded, str):
+                return _invalid_browse_cursor()
+            after_id = decoded
+
+        through_revision = store.get_runtime_revision()
+        if contract is not None:
+            try:
+                validate_disclosure_policy_in_pages(
+                    contract,
+                    store,
+                    through_revision=through_revision,
+                    page_size=ASSET_VERSION_SCAN_PAGE_SIZE,
+                )
+            except (DisclosurePolicyError, LookupError, TypeError, ValueError):
+                return _forbidden()
+        if after_id:
+            anchors = store.get_replacement_claims_page(
+                after_id=after_id,
+                definition_hash=definition_hash,
+                source_asset_id=source_asset_id,
+                limit=1,
+                include_after=True,
+            )
+            if not anchors or anchors[0].id != after_id:
+                if contract is None:
+                    return _invalid_browse_cursor()
+                return _forbidden()
+            if contract is not None and not _claim_is_disclosed(
+                store, contract, anchors[0]
+            ):
+                return _forbidden()
+
+        if contract is None:
+            claims = store.get_replacement_claims_page(
+                after_id=after_id,
+                definition_hash=definition_hash,
+                source_asset_id=source_asset_id,
+                limit=limit,
+            )
+            next_cursor = (
+                _encode_browse_cursor(
+                    "list_replacement_claims", query, scope, claims[-1].id
+                )
+                if claims
+                else cursor
+            )
+            return AppResult(
+                Outcome.COMMITTED,
+                data={
+                    "entries": [_replacement_claim_to_dict(claim) for claim in claims],
+                    "observed_revision": through_revision,
+                    "next_cursor": next_cursor,
+                },
+            )
+
+        visible: list[ReplacementClaim] = []
+        raw_after = after_id
+        while len(visible) < limit:
+            claims = store.get_replacement_claims_page(
+                after_id=raw_after,
+                definition_hash=definition_hash,
+                source_asset_id=source_asset_id,
+                limit=ASSET_VERSION_SCAN_PAGE_SIZE,
+            )
+            if not claims:
+                break
+            visible.extend(
+                claim for claim in claims if _claim_is_disclosed(store, contract, claim)
+            )
+            raw_after = claims[-1].id
+            if len(visible) >= limit:
+                del visible[limit:]
+                break
+            if len(claims) < ASSET_VERSION_SCAN_PAGE_SIZE:
+                break
+        next_cursor = (
+            _encode_browse_cursor(
+                "list_replacement_claims", query, scope, visible[-1].id
+            )
+            if visible
+            else cursor
+        )
+        return AppResult(
+            Outcome.COMMITTED,
+            data={
+                "entries": [_replacement_claim_to_dict(claim) for claim in visible],
+                "next_cursor": next_cursor,
+            },
+        )
+
+
 def _worker_claim_is_current(
     store: ContractReadStore,
     principal: WorkerPrincipal,
@@ -450,6 +802,99 @@ def _asset_version_scope(principal: OperatorPrincipal | WorkerPrincipal) -> dict
         "contract_id": principal.contract_id,
         "claim_id": principal.claim_id,
         "epoch": principal.epoch,
+    }
+
+
+def _encode_browse_cursor(
+    operation: str, query: dict, scope: dict, anchor: str | list[str]
+) -> str:
+    value = {
+        "version": 1,
+        "operation": operation,
+        "query_hash": _cursor_digest(
+            json.dumps(query, sort_keys=True, separators=(",", ":"))
+        ),
+        "scope_hash": _cursor_digest(
+            json.dumps(scope, sort_keys=True, separators=(",", ":"))
+        ),
+        "anchor": anchor,
+    }
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_browse_cursor(
+    operation: str, query: dict, scope: dict, cursor: str
+) -> str | list[str] | None:
+    if not isinstance(cursor, str) or not cursor or len(cursor) > 4096:
+        return None
+    try:
+        encoded = cursor.encode("ascii")
+        payload = base64.b64decode(
+            encoded + b"=" * (-len(encoded) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
+        value = json.loads(payload.decode("utf-8"))
+    except (
+        UnicodeEncodeError,
+        UnicodeDecodeError,
+        ValueError,
+        TypeError,
+        binascii.Error,
+    ):
+        return None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"version", "operation", "query_hash", "scope_hash", "anchor"}
+        or type(value.get("version")) is not int
+        or value["version"] != 1
+        or value.get("operation") != operation
+        or value.get("query_hash")
+        != _cursor_digest(json.dumps(query, sort_keys=True, separators=(",", ":")))
+        or value.get("scope_hash")
+        != _cursor_digest(json.dumps(scope, sort_keys=True, separators=(",", ":")))
+    ):
+        return None
+    anchor = value["anchor"]
+    if isinstance(anchor, str) and anchor:
+        return anchor
+    if (
+        isinstance(anchor, list)
+        and len(anchor) == 2
+        and all(isinstance(item, str) and item for item in anchor)
+    ):
+        return anchor
+    return None
+
+
+def _claim_is_disclosed(
+    store: AssetReadStore, contract: Contract, claim: ReplacementClaim
+) -> bool:
+    source = store.get_asset(claim.source_asset_id)
+    replacement = store.get_asset(claim.replacement_asset_id)
+    if source is None or replacement is None:
+        return False
+    visible_ids = {
+        asset.id
+        for asset in disclosed_asset_candidates(contract, (source, replacement))
+    }
+    return source.id in visible_ids and replacement.id in visible_ids
+
+
+def _replacement_claim_to_dict(claim: ReplacementClaim) -> dict[str, str]:
+    # Match the established public claim fields; provenance_seal is intentionally
+    # excluded from read responses.
+    return {
+        "id": claim.id,
+        "source_asset_id": claim.source_asset_id,
+        "replacement_asset_id": claim.replacement_asset_id,
+        "definition_hash": claim.definition_hash,
+        "claim_type": claim.claim_type,
+        "signed_by": claim.signed_by,
+        "lineage_id": claim.lineage_id,
+        "derivation_version": claim.derivation_version,
+        "range_spec": claim.range_spec,
     }
 
 
@@ -522,6 +967,22 @@ def _invalid_asset_version_cursor() -> AppResult:
         Outcome.BUSINESS_FAILURE,
         error_code="invalid_cursor",
         reason="Asset version cursor is invalid for this query",
+    )
+
+
+def _invalid_browse_cursor() -> AppResult:
+    return AppResult(
+        Outcome.BUSINESS_FAILURE,
+        error_code="invalid_cursor",
+        reason="Browse cursor is invalid for this query",
+    )
+
+
+def _invalid_limit() -> AppResult:
+    return AppResult(
+        Outcome.BUSINESS_FAILURE,
+        error_code="invalid_limit",
+        reason="Browse page limit is invalid",
     )
 
 
